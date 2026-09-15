@@ -152,6 +152,7 @@ namespace
       }
   }
 } // namespace
+
 template <int dim>
 void
 BEMProblem<dim>::reinit()
@@ -191,38 +192,35 @@ BEMProblem<dim>::reinit()
   vector_constraints.reinit();
   DoFTools::make_hanging_node_constraints(gradient_dh, vector_constraints);
   vector_constraints.close();
+  
   if (mapping_type == "FE")
-    {
-      map_vector.reinit(gradient_dh.n_dofs());
-      // Fills the euler vector with information from the Triangulation
-      VectorTools::get_position_vector(gradient_dh, map_vector);
-      vector_constraints.distribute(map_vector);
-    }
+  {
+    map_vector.reinit(gradient_dh.n_dofs());
+    // Fills the euler vector with information from the Triangulation
+    VectorTools::get_position_vector(gradient_dh, map_vector);
+    vector_constraints.distribute(map_vector);
+  }
   // mapping_degree = fe->get_degree();
   if (!mapping)
+  {
+    if (comp_dom.spheroid_bool && comp_dom.used_spherical_manifold)
     {
-      if (comp_dom.spheroid_bool && comp_dom.used_spherical_manifold)
-        {
-          for (types::global_dof_index ii = 0; ii < gradient_dh.n_dofs() / dim;
-               ++ii)
-            {
-              map_vector[vec_original_to_sub_wise[ii]] *=
-                comp_dom.spheroid_x_axis;
-              map_vector[vec_original_to_sub_wise[ii + gradient_dh.n_dofs() /
-                                                         dim]] *=
-                comp_dom.spheroid_y_axis;
-              if (dim == 3)
-                map_vector[vec_original_to_sub_wise[ii + gradient_dh.n_dofs() /
-                                                           dim]] *=
-                  comp_dom.spheroid_z_axis;
-            }
-        }
-      if (mapping_type == "FE")
-        mapping = std::make_shared<MappingFEField<dim - 1, dim>>(gradient_dh,
-                                                                 map_vector);
-      else
-        mapping = std::make_shared<MappingQ<dim - 1, dim>>(mapping_degree);
+      for (types::global_dof_index ii = 0; ii < gradient_dh.n_dofs() / dim; ++ii)
+      {
+        map_vector[vec_original_to_sub_wise[ii]] *=
+          comp_dom.spheroid_x_axis;
+        map_vector[vec_original_to_sub_wise[ii + gradient_dh.n_dofs() /dim]] *=
+          comp_dom.spheroid_y_axis;
+        if (dim == 3)
+          map_vector[vec_original_to_sub_wise[ii + gradient_dh.n_dofs() /dim]] *=
+            comp_dom.spheroid_z_axis;
+      }
     }
+    if (mapping_type == "FE")
+      mapping = std::make_shared<MappingFEField<dim - 1, dim>>(gradient_dh, map_vector);
+    else
+      mapping = std::make_shared<MappingQ<dim - 1, dim>>(mapping_degree);
+  }
 
 
 
@@ -1408,14 +1406,12 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
 
   pcout << "Computing C_ij tensor" << endl;
 
-  Assert(fe->has_support_points(),
-         ExcMessage(
-           "The FE selected has no support points. This is not supported."));
-  const std::vector<Point<dim - 1>> &ref_dofs_location =
-    fe->get_unit_support_points();
+  Assert(fe->has_support_points(), ExcMessage("The FE selected has no support points. This is not supported."));
+  
+  const std::vector<Point<dim - 1>> &ref_dofs_location = fe->get_unit_support_points();
+  
   // we use these points as quadrature points for a quadrature rule
   std::vector<double> weights(ref_dofs_location.size(), 1.0);
-
 
   // here's the quadrature rule obtained with the points and weights generated
   Quadrature<dim - 1> dofs_quadrature(ref_dofs_location, weights);
@@ -1439,7 +1435,7 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
                                                      dh,
                                                      support_points);
                                                          
-  // check which are the global dofs with on the sphere (material id 1)
+  // check which are the global dofs on the sphere (material id 1)
   std::vector<bool> dof_in_material_1(dh.n_dofs(), false);
   if( comp_dom.input_grid_name == "../grids/sphere_box_flipped" ||
               comp_dom.input_grid_name == "../grids/sphere_box_flipped_double_nodes" ||
@@ -1631,9 +1627,9 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
           hyp_alpha(i) = geom_alpha;
 
           // just in case we need to check the code
-          //const Point<dim> refinement_center(0, 0, -1);
-          //const double distance_from_center = refinement_center.distance(support_points[i]);         
-          if (std::abs(geom_alpha - alpha(i)) > 0.0003)//(true) //(distance_from_center < 0.1)
+          const Point<dim> refinement_center(0, 0, -1);
+          const double distance_from_center = refinement_center.distance(support_points[i]);         
+          if ((std::abs(geom_alpha - alpha(i)) > 0.01) && (distance_from_center < 0.4)) //(true) //(distance_from_center < 0.1)
             pcout<<i << " \t" << support_points[i] <<"->\t geom_alpha: "<<geom_alpha<<" \t alpha(i): "<<alpha(i)<<endl; 
           // if (fabs(geom_alpha-alpha(i)) > 1e-3)
           //   pcout<<"HELP! 	fabs(geom_alpha-alpha(i)) > 1e-3"<<endl;
@@ -1897,10 +1893,10 @@ BEMProblem<dim>::compute_alpha(const double kappa)
         Tensor<1,dim> local_normal;
         for (unsigned int ii = 0; ii < dim; ++ii)
 	        local_normal[ii] = 0;        
-	        
+	      
+	      // Map indices between subdivided and original systems (to obtain vec_index)  
         for (unsigned int d = 0; d < dim; ++d)
         {
-          // Map indices between subdivided and original systems (to obtain vec_index)
           types::global_dof_index dummy =
             sub_wise_to_original[local_dof_indices[j]];
                   
@@ -1910,10 +1906,8 @@ BEMProblem<dim>::compute_alpha(const double kappa)
                dummy]; 
 
           // Consistency check
-          Assert(
-            vector_this_cpu_set.is_element(vec_index),
-            ExcMessage(
-              "vector cpu set and cpu set are inconsistent"));
+          Assert(vector_this_cpu_set.is_element(vec_index),
+            ExcMessage("vector cpu set and cpu set are inconsistent"));
           
           // Build local_normal component by component  
           local_normal[d] = vector_normals_solution[vec_index]; 
@@ -3103,14 +3097,14 @@ BEMProblem<dim>::compute_gradients_hypersingular(
                 Point<dim> singularity = support_points[i];
                 double dist_to_center = (singularity - cell->center()).norm();
                 double h = cell->diameter();
-                if(dist_to_center - 0.5*h < 0.001)
+                if(dist_to_center - 0.5*h < 0.001)    //idea: dist_to_center is approx the treshold, removes cells too small
                 {
                   QuasiSingularKernelIntegral<dim> qski(cell, *fe, *mapping, singularity);
                   ref_projection = qski.get_closest_reference_point();
                   double dist_to_cell = qski.min_distance;
                   
-                  double distance_ratio = dist_to_cell / cell->diameter();
-                  if(distance_ratio < 10)
+                  double distance_ratio = dist_to_cell / (0.5*cell->diameter());
+                  if(distance_ratio < 0.1)    // 0.1 means when dist_to_cell is 10% of cell_radius
                     is_quasi_singular = true;
                 }
 
@@ -3629,6 +3623,110 @@ BEMProblem<dim>::save_bem_data() const
                             << "\n";
         }
     }
+}
+
+template <int dim>
+void 
+BEMProblem<dim>::update_mapping(const double displacement)
+{
+  Assert(fe->has_support_points(), ExcMessage("The FE selected has no support points. This is not supported."));
+  
+  const std::vector<Point<dim - 1>> &ref_dofs_location = fe->get_unit_support_points();
+  
+  // we use these points as quadrature points for a quadrature rule
+  std::vector<double> weights(ref_dofs_location.size(), 1.0);
+
+  // here's the quadrature rule obtained with the points and weights generated
+  Quadrature<dim - 1> dofs_quadrature(ref_dofs_location, weights);
+
+  // and here's the FEValues class resulting by it
+  FEValues<dim - 1, dim> dofs_fe_values(*mapping,
+                                        *fe,
+                                        dofs_quadrature,
+                                        update_values | update_gradients |
+                                          update_quadrature_points |
+                                          update_JxW_values |
+                                          update_normal_vectors |
+                                          update_jacobians |
+                                          update_jacobian_grads);
+
+  std::vector<types::global_dof_index> local_dof_indices(fe->dofs_per_cell); 
+  std::vector<bool> dof_already_moved(dh.n_dofs(), false);
+  
+  unsigned int n_moved = 0;
+
+  // move only the sphere of the prescribed displacement
+  for (auto cell = dh.begin_active(); cell != dh.end(); ++cell)
+  {
+    if (int(cell->material_id()) == 1)    //sphere is moved
+    {
+      cell->get_dof_indices(local_dof_indices);
+
+      for (const auto dof : local_dof_indices)
+      {
+        if (!dof_already_moved[dof])
+        {
+          dof_already_moved[dof] = true;
+          n_moved++;
+
+          types::global_dof_index dummy = sub_wise_to_original[dof];
+
+          // to generalize: dim-1 takes only last component, so you should get a loop be 0,..,dim-1  
+          types::global_dof_index vec_index = vec_original_to_sub_wise[gradient_dh.n_dofs() / dim * (dim - 1) + dummy];
+          
+          if(dof == 0)
+            pcout << "dof 0 before = " << map_vector[vec_index] << std::endl;
+          
+          map_vector[vec_index] -= displacement;
+
+          if(dof == 0)
+            pcout << "dof 0 after = " << map_vector[vec_index] << std::endl;
+        }
+      }
+    }
+  }
+  
+  std::ostringstream filename;
+  filename << "mesh.vtu";
+  std::ofstream output(filename.str().c_str());
+
+  DataOut<dim - 1, dim> data_out;
+  data_out.attach_dof_handler(dh);
+  data_out.build_patches(*mapping,
+                          mapping_degree,
+                          DataOut<dim - 1, dim>::curved_inner_cells);
+  data_out.write_vtu(output);
+  pcout << " dof spostati: " << n_moved << std::endl;
+}
+
+template <int dim>
+void
+BEMProblem<dim>::apply_mapping_to_triangulation()
+{
+  std::vector<bool> vertex_done(comp_dom.tria.n_vertices(), false);
+
+  for (auto cell = dh.begin_active(); cell != dh.end(); ++cell)
+  {
+    for (unsigned int v = 0; v < GeometryInfo<dim - 1>::vertices_per_cell; ++v)
+    {
+      const unsigned int vertex_index = cell->vertex_index(v);
+            
+      if (!vertex_done[vertex_index])
+      {
+        types::global_dof_index dof_index = cell->vertex_dof_index(v, 0);
+        Point<dim> new_position;
+        
+        for (unsigned int d = 0; d < dim; ++d)
+        {
+          types::global_dof_index dummy = sub_wise_to_original[dof_index];
+          types::global_dof_index vec_index = vec_original_to_sub_wise[gradient_dh.n_dofs() / dim * d + dummy]; 
+          new_position[d] = map_vector[vec_index];
+        }
+        cell->vertex(v) = new_position;   
+        vertex_done[vertex_index] = true;
+      }
+    }
+  }
 }
 
 

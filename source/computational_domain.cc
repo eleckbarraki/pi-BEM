@@ -240,32 +240,41 @@ ComputationalDomain<dim>::parse_parameters(ParameterHandler &prm)
 
 template <int dim>
 void
-ComputationalDomain<dim>::read_domain()
+ComputationalDomain<dim>::read_domain(const std::string &grid_name,
+                                       const std::string &grid_format)
 {
   std::ifstream in;
-  in.open(input_grid_name + "." + input_grid_format);
+  in.open(grid_name + "." + grid_format);
   GridIn<dim - 1, dim> gi;
   gi.attach_triangulation(tria);
-  if (input_grid_format == "vtk")
+  if (grid_format == "vtk")
     gi.read_vtk(in);
-  else if (input_grid_format == "msh")
+  else if (grid_format == "msh")
     gi.read_msh(in);
-  else if (input_grid_format == "inp")
+  else if (grid_format == "inp")
     gi.read_ucd(in, true);
   else
     Assert(false, ExcNotImplemented());
 
   //GridTools::copy_material_to_manifold_id(tria);
 
-  if (input_grid_name == "../grids/coarse_sphere" ||
-      input_grid_name == "../grids/coarse_sphere_double_nodes" ||
-      input_grid_name == "../grids/circle")
-    {
-      manifold = new SphericalManifold<dim - 1, dim>;
-      tria.set_all_manifold_ids(0);
-      tria.set_manifold(0, *manifold);
-      used_spherical_manifold = true;
-    }
+  if (grid_name == "../grids/coarse_sphere" ||
+      grid_name == "../grids/coarse_sphere_double_nodes" ||
+      grid_name == "../grids/circle")
+  {
+    manifold = new SphericalManifold<dim - 1, dim>;
+    tria.set_all_manifold_ids(0);
+    tria.set_manifold(0, *manifold);
+    used_spherical_manifold = true;
+  }
+}
+
+
+template <int dim>
+void
+ComputationalDomain<dim>::read_domain()
+{
+  read_domain(input_grid_name, input_grid_format);
 }
 
 template <>
@@ -1014,6 +1023,7 @@ ComputationalDomain<dim>::conditional_refine_and_resize(
       // compute_double_vertex_cache();
       make_edges_conformal();
     }
+  
   update_triangulation();
 }
 
@@ -1028,29 +1038,34 @@ ComputationalDomain<dim>::update_triangulation()
   pcout << "We have a tria of " << tria.n_active_cells() << " cells."
         << std::endl;
   GridTools::partition_triangulation(n_mpi_processes, tria);
-  std::string   filename0 = ("meshResult.inp");
-  std::ofstream logfile0(filename0.c_str());
-  GridOut       grid_out0;
-  grid_out0.write_ucd(tria, logfile0);
+  
+  if (this_mpi_process == 0)
+  {
+    std::string   filename0 = ("meshResult.inp");
+    std::ofstream logfile0(filename0.c_str());
+    GridOut       grid_out0;
+    grid_out0.write_ucd(tria, logfile0);
+  }
+  MPI_Barrier(mpi_communicator);
+  
+//  std::ostringstream filename;
+//  filename << "mesh.vtu";
+//  std::ofstream output(filename.str().c_str());
 
-  std::ostringstream filename;
-  filename << "mesh.vtu";
-  std::ofstream output(filename.str().c_str());
+//  FE_Q<dim - 1, dim> fe_dummy(1);
 
-  FE_Q<dim - 1, dim> fe_dummy(1);
-
-  DoFHandler<dim - 1, dim> dof_handler(tria);
-  dof_handler.distribute_dofs(fe_dummy);
-  DataOut<dim - 1, dim> data_out;
-  data_out.attach_dof_handler(dof_handler);
-  std::vector<unsigned int> partition_int(tria.n_active_cells());
-  GridTools::get_subdomain_association(tria, partition_int);
-  const Vector<double> partitioning(partition_int.begin(), partition_int.end());
-  data_out.add_data_vector(partitioning,
-                           "partitioning",
-                           DataOut<dim - 1, dim>::type_cell_data);
-  data_out.build_patches();
-  data_out.write_vtu(output);
+//  DoFHandler<dim - 1, dim> dof_handler(tria);
+//  dof_handler.distribute_dofs(fe_dummy);
+//  DataOut<dim - 1, dim> data_out;
+//  data_out.attach_dof_handler(dof_handler);
+//  std::vector<unsigned int> partition_int(tria.n_active_cells());
+//  GridTools::get_subdomain_association(tria, partition_int);
+//  const Vector<double> partitioning(partition_int.begin(), partition_int.end());
+//  data_out.add_data_vector(partitioning,
+//                           "partitioning",
+//                           DataOut<dim - 1, dim>::type_cell_data);
+//  data_out.build_patches();
+//  data_out.write_vtu(output);
 
 
   pcout << "...done refining and resizing mesh" << std::endl;
@@ -1275,7 +1290,6 @@ ComputationalDomain<dim>::compute_double_vertex_cache()
     }
   pcout << "done double_vertex cache" << std::endl;
 }
-
 
 
 template class ComputationalDomain<2>;

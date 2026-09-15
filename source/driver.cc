@@ -88,35 +88,35 @@ Driver<dim>::run()
       // computational_domain.create_initial_mesh();
       computational_domain.read_domain();
       if (global_refinement)
-        {
-          computational_domain.refine_and_resize(computational_domain.n_cycles);
-          //computational_domain.conditional_refine_and_resize(computational_domain.n_cycles);
-        }
+      {
+        computational_domain.refine_and_resize(computational_domain.n_cycles);
+        //computational_domain.conditional_refine_and_resize(computational_domain.n_cycles);
+      }
       else
-        {
-          //computational_domain.conditional_refine_and_resize(computational_domain.n_cycles);
-          //local_refinement_cycles = 0;
-          computational_domain.refine_and_resize(
-            computational_domain.pre_global_refinements);
-          local_refinement_cycles = computational_domain.n_cycles;
-        }
+      {
+        //computational_domain.conditional_refine_and_resize(computational_domain.n_cycles);
+        //local_refinement_cycles = 0;
+        computational_domain.refine_and_resize(computational_domain.pre_global_refinements);
+        local_refinement_cycles = computational_domain.n_cycles;
+      }
       // computational_domain.generate_octree_blocking();
     }
     computational_domain.update_triangulation();
+    
     for (unsigned int i = 0; i <= local_refinement_cycles; ++i)
+    {
       {
-        {
-          Teuchos::TimeMonitor LocalTimer(*SolveTime);
-          bem_problem.reinit();
-          boundary_conditions.solve_problem();
-        }
-        if (!global_refinement && i < local_refinement_cycles)
-          {
-            // Compute error estimator and local refinement strategy
-            bem_problem.adaptive_refinement(boundary_conditions.get_phi());
-            computational_domain.update_triangulation();
-          }
+        Teuchos::TimeMonitor LocalTimer(*SolveTime);
+        bem_problem.reinit();
+        boundary_conditions.solve_problem();
       }
+      if (!global_refinement && i < local_refinement_cycles)
+      {
+        // Compute error estimator and local refinement strategy
+        bem_problem.adaptive_refinement(boundary_conditions.get_phi());
+        computational_domain.update_triangulation();
+      }
+    }
 
     std::string filename = (boundary_conditions.output_file_name);
     boundary_conditions.compute_errors();
@@ -124,6 +124,71 @@ Driver<dim>::run()
     // }
   }
   // Write a summary of all timers
+  Teuchos::TimeMonitor::summarize();
+}
+
+
+template <int dim>
+void
+Driver<dim>::contact_run()
+{
+  {
+    Teuchos::TimeMonitor LocalTimer(*TotalTime);
+    unsigned int local_refinement_cycles = 0;
+
+    unsigned int n_positions = 3;
+    
+    computational_domain.read_domain();
+    
+    if (global_refinement)
+      computational_domain.refine_and_resize(computational_domain.n_cycles);
+    else
+    {
+      computational_domain.refine_and_resize(computational_domain.pre_global_refinements);
+      local_refinement_cycles = computational_domain.n_cycles;
+    }
+    
+    computational_domain.update_triangulation();  
+    
+    for (unsigned int k = 0; k < n_positions; ++k)
+    {
+      pcout << "====================================" << std::endl;
+      pcout << "Sphere position: " << k << std::endl;
+      pcout << "====================================" << std::endl;      
+                  
+      // Solve the problem for the current position
+      for (unsigned int i = 0; i <= local_refinement_cycles; ++i)
+      {
+        {
+          Teuchos::TimeMonitor LocalTimer(*SolveTime);
+
+          bem_problem.reinit();   
+          
+          // update mapping for this position
+          if (k > 0)
+          {
+            double displacement = (k * 0.005);
+            bem_problem.update_mapping(displacement);
+          }
+            
+          boundary_conditions.solve_problem();
+        }
+
+        if (!global_refinement &&  i < local_refinement_cycles)
+        {
+          bem_problem.adaptive_refinement(boundary_conditions.get_phi());
+          computational_domain.update_triangulation();
+        }
+      }
+
+      // Output solution for this position
+      std::string filename = boundary_conditions.output_file_name + "_" + std::to_string(k);
+      boundary_conditions.compute_errors();
+      boundary_conditions.output_results(filename);
+
+    }
+  }
+
   Teuchos::TimeMonitor::summarize();
 }
 

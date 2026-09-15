@@ -308,6 +308,14 @@ public:
 
   void
   adaptive_refinement(const TrilinosWrappers::MPI::Vector &error_vector);
+  
+  // updates mapping vector of prescribed displacement
+  void 
+  update_mapping(const double displacement);
+  
+  // moves the mesh of the prescribed displacement
+  void 
+  apply_mapping_to_triangulation();
 
 
 

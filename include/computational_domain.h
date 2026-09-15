@@ -130,6 +130,10 @@ public:
   /// alternative method to read initial mesh
   /// from file
 
+  void 
+  read_domain(const std::string &grid_name,
+              const std::string &grid_format);  
+
   void
   read_domain();
 

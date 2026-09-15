@@ -22,7 +22,8 @@ main(int argc, char *argv[])
       Driver<DEAL_II_DIMENSION> driver;
       dealii::ParameterAcceptor::initialize(pname, pname2);
 
-      driver.run();
+      //driver.run();
+      driver.contact_run();
     }
   catch (std::exception &exc)
     {

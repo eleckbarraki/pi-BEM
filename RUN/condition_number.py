@@ -1,5 +1,5 @@
 import numpy as np
-
+import matplotlib.pyplot as plt
 
 # ============================================================
 # 1. Read matrices
@@ -132,7 +132,7 @@ print("Data loaded.")
 P_D = np.diag(dirichlet_nodes)
 P_N = np.diag(neumann_nodes)
 
-A = -(N + np.diag(alpha)) @ P_D + D @ P_N
+A = N # -(N + np.diag(alpha)) @ P_D + D @ P_N
 
 # Apply the constraints
 # ConstrainedOperator::vmult() replaces a constrained row i by
@@ -145,13 +145,24 @@ A = -(N + np.diag(alpha)) @ P_D + D @ P_N
 #
 
 for row, constraint in constraints.items():
-  A[row, :] = 0.0
-  A[row, row] = 1.0
 
-  for column, coefficient in constraint["entries"].items():
-    A[row, column] -= coefficient
+    # 1. Empty the row
+    A[row, :] = 0.0
 
+    # 2. Put all constraint entries in the correct positions
+    for column, coefficient in constraint["entries"].items():
+        A[row, column] = coefficient
 
+    # 3. Put 1 on the diagonal
+    A[row, row] = 1.0
+
+#for row, constraint in constraints.items():
+#  A[row, :] = 0.0
+#  A[row, row] = 1.0
+
+#  for column, coefficient in constraint["entries"].items():
+#    A[row, column] -= coefficient
+    
 print()
 print("Matrix shape:", A.shape)
 
@@ -162,10 +173,19 @@ print("Maximum asymmetry:", np.max(np.abs(A - A.T)))
 
 # Compute condition number
 print()
-cond_2 = np.linalg.cond(N, 2)
-cond_inf = np.linalg.cond(N, np.inf)
+cond_2 = np.linalg.cond(A, 2)
+cond_inf = np.linalg.cond(A, np.inf)
 print("Condition number (2-norm):")
 print(cond_2)
 print("Condition number (inf-norm):")
 print(cond_inf)
 
+
+# plot matrix images
+plt.figure()
+plt.imshow(A, aspect='auto')
+plt.colorbar()
+plt.title("BEM matrix A")
+plt.xlabel("Column")
+plt.ylabel("Row")
+plt.show()

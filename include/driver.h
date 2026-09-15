@@ -111,6 +111,9 @@ public:
 
   void
   run();
+  
+  void
+  contact_run();
 
 protected:
   ConditionalOStream pcout;
