@@ -163,17 +163,32 @@ public:
   obstacle_distance_study();
 
   /// Frictionless contact of the spherical body of the obstacle distance
-  /// study with the obstacle (Driver<dim>/Half-space contact), the body an
-  /// elastic half-space near the contact (HalfSpaceContact). From the last
-  /// position of the study, the body is pressed along the obstacle normal
-  /// until the undeformed surfaces overlap by each of the indentations; the
-  /// undeformed gap at the cells of the contact grid is the exact distance
+  /// study with the obstacle (Driver<dim>/Contact, Elastic model = half-space),
+  /// the body an elastic half-space near the contact (HalfSpaceContact). From
+  /// the last position of the study, the body is pressed along the obstacle
+  /// normal until the undeformed surfaces overlap by each of the indentations;
+  /// the undeformed gap at the cells of the contact grid is the exact distance
   /// to the obstacle mesh or d_kappa, plus the rigid approach (the gap of
   /// the linearised kinematics, g0 + n.v). Both are compared with Hertz:
   /// <Output file name>_contact.txt by indentation, and
   /// _contact_pressure.csv, the pressures at the largest indentation.
   void
   half_space_contact_study(const ObstacleDistance &distance);
+
+  /// The same contact with the finite sphere (Driver<dim>/Contact, Elastic
+  /// model = kelvin): the body, refined about its contact point, by
+  /// Kelvin's boundary elements (KelvinCollocation), a cap on the far side
+  /// moved rigidly towards the obstacle and the rest free of traction. The
+  /// elastic solution is first checked on a uniform uniaxial strain. The
+  /// compliance of the cells near the contact, their normal displacements
+  /// under unit pressures, comes from one factorisation; the Signorini
+  /// conditions are then solved with the exact and the screened gaps.
+  /// Since the approach of a finite body is not Hertz's, the contact radius,
+  /// the peak pressure and the profile are compared with Hertz at the
+  /// computed force: <Output file name>_kelvin_contact.txt and
+  /// _kelvin_contact_pressure.csv.
+  void
+  kelvin_contact_study(const ObstacleDistance &distance);
 
 protected:
   ConditionalOStream pcout;
@@ -211,10 +226,14 @@ protected:
   /// half-space contact (half_space_contact_study()): off without
   /// indentations
   std::vector<double> contact_indentations;
-  double              young_modulus           = 1;
-  double              poisson_ratio           = 0.3;
-  unsigned int        contact_grid_cells      = 64;
-  double              contact_grid_half_width = 0;
+  double              young_modulus             = 1;
+  double              poisson_ratio             = 0.3;
+  unsigned int        contact_grid_cells        = 64;
+  double              contact_grid_half_width   = 0;
+  std::string         elastic_model             = "half-space";
+  unsigned int        contact_refinement_levels = 4;
+  double              contact_refinement_radius = 0.3;
+  double              cap_height                = 0.5;
 
   /// the errors of component 0 from the last output_components()
   typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;

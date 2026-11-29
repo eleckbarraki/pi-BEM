@@ -87,6 +87,13 @@ QUANTITIES = {
                             r'error (\S+)\)', 'six'),
     'contact_force_screened': (r'screened gap: force \S+ \(Hertz \S+, '
                                r'relative error (\S+)\)', 'six'),
+    'kelvin_check': (r'largest relative error of the displacement (\S+),',
+                     'six'),
+    'kelvin_radius': (r'exact gap: force \S+ \(Hertz at the indentation '
+                      r'\S+\), contact radius \S+ \(Hertz at the force \S+, '
+                      r'relative error (\S+)\)', 'six'),
+    'kelvin_peak': (r'exact gap: force .* peak pressure \S+ \(Hertz at the '
+                    r'force \S+, relative error (\S+)\)', 'six'),
 }
 
 # The mixed problem on the NACA wing: flux on the lower surface, potential
@@ -447,6 +454,12 @@ CASES = {
     # with the exact gap and with the screened one (kappa 10).
     'half_space_contact': ('sphere_box_half_space_contact.prm', {},
                            ['contact_force_exact', 'contact_force_screened']),
+    # The same contact with the finite sphere by Kelvin's boundary elements
+    # (Elastic model = kelvin, 688 constant cells refined to the contact):
+    # the check on a uniform stress, and contact radius and peak pressure
+    # against Hertz at the computed force, indentation 0.004.
+    'kelvin_contact': ('sphere_box_kelvin_contact.prm', {},
+                       ['kelvin_check', 'kelvin_radius', 'kelvin_peak']),
     'complex_galerkin_dirichlet': ('sphere_complex_galerkin.prm',
                                    dict(GALERKIN_COMPLEX,
                                         **{'Dirichlet boundary ids': '1,2',

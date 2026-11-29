@@ -2,6 +2,7 @@
 #define HALF_SPACE_CONTACT_H
 
 #include <array>
+#include <functional>
 #include <vector>
 
 /**
@@ -93,5 +94,20 @@ private:
   const double        modulus;
   std::vector<double> by_offset;
 };
+
+/**
+ * The Signorini conditions p >= 0, g = gap0 + C p >= 0, p g = 0 for any
+ * compliance C (coefficient(i, j): the gap change at i under a unit pressure
+ * on j), by the active set of HalfSpaceContact::solve(). A symmetric C is
+ * factorised by Cholesky, any other by LU (a collocation compliance is close
+ * to symmetric but not exactly). The force and the contact area sum the
+ * pressures and the areas of the cells.
+ */
+HalfSpaceContact::Solution
+solve_signorini(
+  const std::function<double(unsigned int, unsigned int)> &coefficient,
+  const std::vector<double>                               &gap0,
+  const std::vector<double>                               &area,
+  const bool                                               symmetric);
 
 #endif

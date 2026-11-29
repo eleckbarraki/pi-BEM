@@ -1,5 +1,7 @@
 #include "../include/driver.h"
 
+#include <deal.II/base/timer.h>
+
 #include <deal.II/dofs/dof_handler.h>
 
 #include <deal.II/fe/fe_q.h>
@@ -14,6 +16,7 @@
 #include <iomanip>
 
 #include "../include/half_space_contact.h"
+#include "../include/kelvin_collocation.h"
 #include "../include/obstacle_distance.h"
 #include "Teuchos_TimeMonitor.hpp"
 
@@ -136,9 +139,10 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
   }
   prm.leave_subsection();
 
-  // Frictionless contact of the spherical body with the obstacle, the body
-  // an elastic half-space near the contact, against Hertz.
-  prm.enter_subsection("Half-space contact");
+  // Frictionless contact of the spherical body with the obstacle, against
+  // Hertz: the body an elastic half-space near the contact, or the finite
+  // elastic sphere by Kelvin's boundary elements.
+  prm.enter_subsection("Contact");
   {
     prm.declare_entry(
       "Indentations",
@@ -159,6 +163,32 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       Patterns::Double(0),
                       "Half the side of the contact grid; zero: 1.25 times "
                       "the Hertz contact radius of the largest indentation.");
+    prm.declare_entry(
+      "Elastic model",
+      "half-space",
+      Patterns::Selection("half-space|kelvin"),
+      "half-space: the body an elastic half-space on a grid of the contact "
+      "plane (HalfSpaceContact); kelvin: the finite body by Kelvin's "
+      "boundary elements on its own mesh (KelvinCollocation), loaded by a "
+      "cap of prescribed displacement on the side away from the obstacle.");
+    prm.declare_entry("Contact refinement levels",
+                      "4",
+                      Patterns::Integer(0),
+                      "kelvin: local refinements of the body about its "
+                      "contact point, after the Body refinement level.");
+    prm.declare_entry("Contact refinement radius",
+                      "0.3",
+                      Patterns::Double(0),
+                      "kelvin: cells closer than this to the contact point "
+                      "are refined at the first local level, the radius "
+                      "shrinking by 0.6 at each next one.");
+    prm.declare_entry("Cap height",
+                      "0.5",
+                      Patterns::Double(-1, 1),
+                      "kelvin: cells farther from the centre than this "
+                      "fraction of the radius, on the side away from the "
+                      "obstacle, have their displacement prescribed: the "
+                      "rigid approach towards the obstacle.");
   }
   prm.leave_subsection();
 }
@@ -200,14 +230,18 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
   }
   prm.leave_subsection();
 
-  prm.enter_subsection("Half-space contact");
+  prm.enter_subsection("Contact");
   {
     contact_indentations = Utilities::string_to_double(
       Utilities::split_string_list(prm.get("Indentations")));
-    young_modulus           = prm.get_double("Young modulus");
-    poisson_ratio           = prm.get_double("Poisson ratio");
-    contact_grid_cells      = prm.get_integer("Grid cells per side");
-    contact_grid_half_width = prm.get_double("Grid half width");
+    young_modulus             = prm.get_double("Young modulus");
+    poisson_ratio             = prm.get_double("Poisson ratio");
+    contact_grid_cells        = prm.get_integer("Grid cells per side");
+    contact_grid_half_width   = prm.get_double("Grid half width");
+    elastic_model             = prm.get("Elastic model");
+    contact_refinement_levels = prm.get_integer("Contact refinement levels");
+    contact_refinement_radius = prm.get_double("Contact refinement radius");
+    cap_height                = prm.get_double("Cap height");
   }
   prm.leave_subsection();
 
@@ -776,7 +810,12 @@ Driver<dim>::obstacle_distance_study()
         }
 
       if (!contact_indentations.empty())
-        half_space_contact_study(distance);
+        {
+          if (elastic_model == "kelvin")
+            kelvin_contact_study(distance);
+          else
+            half_space_contact_study(distance);
+        }
     }
 }
 
@@ -921,6 +960,252 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
           const double r  = std::hypot(uv[0], uv[1]);
           csv << uv[0] << ',' << uv[1] << ',' << r << ','
               << last_pressures[0][i] << ',' << last_pressures[1][i] << ','
+              << (r < a_hertz ?
+                    p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
+                    0.)
+              << '\n';
+        }
+    }
+}
+
+template <int dim>
+void
+Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
+{
+  if constexpr (dim != 3)
+    {
+      (void)distance;
+      AssertThrow(false, ExcMessage("The Kelvin contact is 3d only."));
+    }
+  else
+    {
+      AssertThrow(computational_domain.body_is_sphere,
+                  ExcMessage("The Kelvin contact needs a spherical body."));
+      const std::string &name   = boundary_conditions.output_file_name;
+      const Point<3>     centre = computational_domain.body_sphere_centre;
+      const double       radius = computational_domain.body_sphere_radius;
+      const auto [to_centre, on_obstacle] =
+        computational_domain.distance_to_surface(centre);
+      const Tensor<1, 3> normal    = (centre - on_obstacle) / to_centre;
+      const double       reference = to_centre - radius;
+      AssertThrow(reference > 0,
+                  ExcMessage("The Kelvin contact starts from a position "
+                             "where the body does not touch the obstacle."));
+      const Point<3> contact_point = centre - radius * normal;
+
+      // The body refined about its contact point.
+      auto &body = computational_domain.body_tria;
+      for (unsigned int level = 0; level < contact_refinement_levels; ++level)
+        {
+          const double within =
+            contact_refinement_radius * std::pow(0.6, level);
+          for (const auto &cell : body.active_cell_iterators())
+            if (cell->center().distance(contact_point) < within)
+              cell->set_refine_flag();
+          body.execute_coarsening_and_refinement();
+        }
+      const MappingQ<2, 3> mapping(2);
+      const double         modulus =
+        young_modulus / (1 - poisson_ratio * poisson_ratio);
+      KelvinCollocation  kelvin(body, mapping, young_modulus, poisson_ratio);
+      const unsigned int n_cells = kelvin.n_cells();
+
+      // The cells that may touch: within 1.4 Hertz radii of the largest
+      // indentation from the contact point.
+      const double largest = *std::max_element(contact_indentations.begin(),
+                                               contact_indentations.end());
+      const double reach   = 1.4 * std::sqrt(radius * largest);
+      std::vector<unsigned int> candidates;
+      std::vector<bool>         dirichlet(n_cells, false);
+      double                    smallest_cell = 1e300;
+      for (unsigned int i = 0; i < n_cells; ++i)
+        {
+          if (kelvin.centre(i).distance(contact_point) < reach)
+            {
+              candidates.push_back(i);
+              smallest_cell =
+                std::min(smallest_cell, std::sqrt(kelvin.area(i)));
+            }
+          dirichlet[i] =
+            (kelvin.centre(i) - centre) * normal > cap_height * radius;
+        }
+      const unsigned int    n_candidates = candidates.size();
+      std::vector<Point<3>> points;
+      for (const unsigned int i : candidates)
+        points.push_back(kelvin.centre(i));
+      // Collective: the screened gap at the candidate centres.
+      const auto          screened = distance.evaluate(points);
+      std::vector<double> exact(n_candidates);
+      double              largest_gap_error = 0;
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          exact[k] = computational_domain.distance_to_surface(points[k]).first;
+          largest_gap_error =
+            std::max(largest_gap_error,
+                     std::abs(screened[k].distance - exact[k]));
+        }
+      pcout << "Kelvin contact: the body has " << n_cells << " cells ("
+            << 3 * n_cells << " unknowns), "
+            << std::count(dirichlet.begin(), dirichlet.end(), true)
+            << " in the cap; " << n_candidates << " candidate cells within "
+            << reach << " of the contact point, the smallest of size "
+            << smallest_cell << "; largest error of the screened gap there "
+            << largest_gap_error << std::endl;
+
+      if (this_mpi_process != 0)
+        return;
+
+      Timer timer;
+      kelvin.assemble();
+      kelvin.factorize(dirichlet);
+      pcout << "Kelvin contact: assembled and factorised in "
+            << timer.wall_time() << " s" << std::endl;
+
+      // Check: a uniform uniaxial stress E e along the normal, u = eps (x -
+      // c), eps = e (n n - nu (I - n n)), t = sigma n on the free cells, u
+      // on the cap.
+      {
+        const double e = 1e-3;
+        Tensor<2, 3> strain, stress;
+        for (unsigned int a = 0; a < 3; ++a)
+          for (unsigned int b = 0; b < 3; ++b)
+            {
+              const double nn = normal[a] * normal[b];
+              strain[a][b]    = e * (nn - poisson_ratio * ((a == b) - nn));
+              stress[a][b]    = young_modulus * e * nn;
+            }
+        std::vector<Tensor<1, 3>> prescribed(n_cells);
+        for (unsigned int i = 0; i < n_cells; ++i)
+          prescribed[i] = dirichlet[i] ? strain * (kelvin.centre(i) - centre) :
+                                         stress * kelvin.normal(i);
+        const auto solution = kelvin.solve(prescribed);
+        double     u_error = 0, u_scale = 0, t_error = 0;
+        for (unsigned int i = 0; i < n_cells; ++i)
+          if (dirichlet[i])
+            t_error =
+              std::max(t_error,
+                       (solution[i] - stress * kelvin.normal(i)).norm());
+          else
+            {
+              const Tensor<1, 3> u = strain * (kelvin.centre(i) - centre);
+              u_error = std::max(u_error, (solution[i] - u).norm());
+              u_scale = std::max(u_scale, u.norm());
+            }
+        pcout << "Kelvin contact: check on a uniform uniaxial stress, largest "
+              << "relative error of the displacement " << u_error / u_scale
+              << ", of the traction on the cap "
+              << t_error / (young_modulus * e) << std::endl;
+      }
+
+      // The response to a unit approach of the cap, and the compliance of
+      // the candidate cells: normal displacements under unit pressures
+      // (traction p n on the body, n pointing from the obstacle).
+      std::vector<Tensor<1, 3>> approach(n_cells);
+      for (unsigned int i = 0; i < n_cells; ++i)
+        if (dirichlet[i])
+          approach[i] = -normal;
+      const auto          moved = kelvin.solve(approach);
+      std::vector<double> approach_gap(n_candidates);
+      std::vector<double> areas(n_candidates);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          approach_gap[k] = normal * moved[candidates[k]];
+          areas[k]        = kelvin.area(candidates[k]);
+        }
+      const auto response =
+        kelvin.responses(candidates,
+                         std::vector<Tensor<1, 3>>(n_candidates, normal),
+                         candidates);
+      std::vector<double> compliance(n_candidates * n_candidates);
+      for (unsigned int j = 0; j < n_candidates; ++j)
+        for (unsigned int i = 0; i < n_candidates; ++i)
+          compliance[i * n_candidates + j] = normal * response[j][i];
+      pcout << "Kelvin contact: compliance of the candidate cells in "
+            << timer.wall_time() << " s" << std::endl;
+
+      // The contact plane, for the radii of the cells.
+      Tensor<1, 3> first;
+      first[std::abs(normal[0]) < 0.9 ? 0 : 1] = 1;
+      first -= (first * normal) * normal;
+      first /= first.norm();
+      const Tensor<1, 3> second = cross_product_3d(normal, first);
+
+      std::ofstream table(name + "_kelvin_contact.txt");
+      table << "# E " << young_modulus << ", nu " << poisson_ratio << ", E* "
+            << modulus << ", R " << radius << ", " << n_cells << " cells, "
+            << n_candidates << " candidates\n# indentation gap force "
+            << "hertz_force_at_indentation contact_radius "
+            << "hertz_radius_at_force peak_pressure hertz_peak_at_force "
+            << "active_cells iterations\n"
+            << std::setprecision(10);
+      std::vector<std::vector<double>> last_pressures(2);
+      double                           last_force = 0;
+      for (const double indentation : contact_indentations)
+        for (unsigned int variant = 0; variant < 2; ++variant)
+          {
+            // The cap moved by the gap of the reference position plus the
+            // indentation.
+            const double        travel = reference + indentation;
+            std::vector<double> gap(n_candidates);
+            for (unsigned int k = 0; k < n_candidates; ++k)
+              gap[k] = (variant == 0 ? exact[k] : screened[k].distance) +
+                       travel * approach_gap[k];
+            const auto solution = solve_signorini(
+              [&](const unsigned int i, const unsigned int j) {
+                return compliance[i * n_candidates + j];
+              },
+              gap,
+              areas,
+              false);
+            AssertThrow(solution.converged,
+                        ExcMessage("The contact active set did not "
+                                   "converge."));
+            const double a = std::sqrt(solution.contact_area / numbers::PI);
+            const double a_force =
+              std::cbrt(3 * solution.force * radius / (4 * modulus));
+            const double p_force =
+              3 * solution.force / (2 * numbers::PI * a_force * a_force);
+            const double f_indentation = 4. / 3. * modulus * std::sqrt(radius) *
+                                         std::pow(indentation, 1.5);
+            const char *gap_name = variant == 0 ? "exact" : "screened";
+            pcout << "Kelvin contact: indentation " << indentation << ", "
+                  << gap_name << " gap: force " << solution.force
+                  << " (Hertz at the indentation " << f_indentation
+                  << "), contact radius " << a << " (Hertz at the force "
+                  << a_force << ", relative error " << a / a_force - 1
+                  << "), peak pressure " << solution.peak_pressure
+                  << " (Hertz at the force " << p_force << ", relative error "
+                  << solution.peak_pressure / p_force - 1 << "), "
+                  << solution.active_cells << " cells in contact, "
+                  << solution.iterations << " iterations" << std::endl;
+            table << indentation << ' ' << gap_name << ' ' << solution.force
+                  << ' ' << f_indentation << ' ' << a << ' ' << a_force << ' '
+                  << solution.peak_pressure << ' ' << p_force << ' '
+                  << solution.active_cells << ' ' << solution.iterations
+                  << std::endl;
+            if (indentation == largest)
+              {
+                last_pressures[variant] = solution.pressure;
+                if (variant == 0)
+                  last_force = solution.force;
+              }
+          }
+
+      // The pressures at the largest indentation, with Hertz's profile at
+      // the force of the exact gap.
+      const double a_hertz = std::cbrt(3 * last_force * radius / (4 * modulus));
+      const double p_hertz =
+        3 * last_force / (2 * numbers::PI * a_hertz * a_hertz);
+      std::ofstream csv(name + "_kelvin_contact_pressure.csv");
+      csv << "u,v,r,area,pressure_exact_gap,pressure_screened_gap,hertz\n"
+          << std::setprecision(10);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          const Tensor<1, 3> d = points[k] - contact_point;
+          const double       u = d * first, v = d * second;
+          const double       r = std::hypot(u, v);
+          csv << u << ',' << v << ',' << r << ',' << areas[k] << ','
+              << last_pressures[0][k] << ',' << last_pressures[1][k] << ','
               << (r < a_hertz ?
                     p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
                     0.)

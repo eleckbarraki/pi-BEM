@@ -131,6 +131,11 @@
   "mixed_potential_real": "0.00813872",
   "mixed_robin_flux": "0.154855"
  },
+ "kelvin_contact": {
+  "kelvin_check": "0.0121202",
+  "kelvin_peak": "0.00161195",
+  "kelvin_radius": "-0.000389509"
+ },
  "naca_mixed_adaptive_p1_fmm": {
   "iterations": "36",
   "memory_kb": "561676",

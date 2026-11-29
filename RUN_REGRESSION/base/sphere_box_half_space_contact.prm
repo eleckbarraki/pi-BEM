@@ -363,7 +363,7 @@ end
 
 
 subsection Driver<3>
-  subsection Half-space contact
+  subsection Contact
     set Indentations        = 0.0005, 0.004
     set Young modulus       = 1
     set Poisson ratio       = 0.3

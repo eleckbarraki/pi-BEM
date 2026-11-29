@@ -83,10 +83,28 @@ HalfSpaceContact::coefficient(const unsigned int i, const unsigned int j) const
 HalfSpaceContact::Solution
 HalfSpaceContact::solve(const std::vector<double> &gap0) const
 {
-  const unsigned int N = n_cells();
-  AssertThrow(gap0.size() == N, ExcMessage("One gap per cell."));
+  AssertThrow(gap0.size() == n_cells(), ExcMessage("One gap per cell."));
+  return solve_signorini(
+    [this](const unsigned int i, const unsigned int j) {
+      return coefficient(i, j);
+    },
+    gap0,
+    std::vector<double>(n_cells(), cell_area()),
+    true);
+}
 
-  Solution solution;
+
+HalfSpaceContact::Solution
+solve_signorini(
+  const std::function<double(unsigned int, unsigned int)> &coefficient,
+  const std::vector<double>                               &gap0,
+  const std::vector<double>                               &area,
+  const bool                                               symmetric)
+{
+  const unsigned int N = gap0.size();
+  AssertThrow(area.size() == N, ExcMessage("One area per cell."));
+
+  HalfSpaceContact::Solution solution;
   solution.pressure.assign(N, 0.);
   solution.gap = gap0;
 
@@ -120,7 +138,10 @@ HalfSpaceContact::solve(const std::vector<double> &gap0) const
               for (unsigned int b = 0; b < m; ++b)
                 matrix(a, b) = coefficient(set[a], set[b]);
             }
-          matrix.compute_cholesky_factorization();
+          if (symmetric)
+            matrix.compute_cholesky_factorization();
+          else
+            matrix.compute_lu_factorization();
           matrix.solve(rhs);
           for (unsigned int a = 0; a < m; ++a)
             solution.pressure[set[a]] = rhs(a);
@@ -160,8 +181,8 @@ HalfSpaceContact::solve(const std::vector<double> &gap0) const
   for (unsigned int i = 0; i < N; ++i)
     if (solution.pressure[i] > 0)
       {
-        solution.force += solution.pressure[i] * cell_area();
-        solution.contact_area += cell_area();
+        solution.force += solution.pressure[i] * area[i];
+        solution.contact_area += area[i];
         solution.peak_pressure =
           std::max(solution.peak_pressure, solution.pressure[i]);
         ++solution.active_cells;
