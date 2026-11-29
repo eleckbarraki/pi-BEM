@@ -1037,6 +1037,20 @@ BEMProblem<2>::get_quasi_singular_quadrature(
 }
 
 template <int dim>
+void
+BEMProblem<dim>::geometry_changed()
+{
+  AssertThrow(!exact_geometry,
+              ExcMessage("A body cannot be moved with Exact geometry = true: "
+                         "its projectors stay where the surface was."));
+  // Blocks of pairs of cells and traces by cell are keyed by the cells, not
+  // by their positions.
+  near_field_cache.blocks.clear();
+  near_field_signature.clear();
+  transfer_values.clear();
+}
+
+template <int dim>
 std::shared_ptr<Mapping<dim - 1, dim>>
 BEMProblem<dim>::make_exact_geometry_mapping()
 {
@@ -3185,9 +3199,7 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
 
   // check which are the global dofs with on the sphere (material id 1)
   std::vector<bool> dof_in_material_1(dh.n_dofs(), false);
-  if (comp_dom.input_grid_name == "../grids/sphere_box_flipped" ||
-      comp_dom.input_grid_name == "../grids/sphere_box_flipped_double_nodes" ||
-      comp_dom.input_grid_name == "../grids/sphere_box_flipped_new")
+  if (comp_dom.is_sphere_box_grid())
     {
       for (auto cell = dh.begin_active(); cell != dh.end(); ++cell)
         {
@@ -3368,10 +3380,7 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
             }
 
           // for concave doimains we need the external angle
-          if (comp_dom.input_grid_name == "../grids/sphere_box_flipped" ||
-              comp_dom.input_grid_name ==
-                "../grids/sphere_box_flipped_double_nodes" ||
-              comp_dom.input_grid_name == "../grids/sphere_box_flipped_new")
+          if (comp_dom.is_sphere_box_grid())
             {
               if (dof_in_material_1[i])
                 geom_alpha = 1 - geom_alpha;
@@ -4565,6 +4574,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
         constraints.distribute(sol);
       if (galerkin_fmm)
         galerkin_fmm->print_statistics(pcout.get_stream());
+      last_solver_steps = cg_control.last_step();
       pcout << "CG iterations: " << cg_control.last_step()
             << ", final residual: " << cg_control.last_value()
             << " (relative to the right-hand side "
@@ -4680,6 +4690,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
                 solver.solve(cc, sol, system_rhs, preconditioner);
             }
         }
+      last_solver_steps = solver_control.last_step();
       pcout << "GMRES iterations: " << solver_control.last_step()
             << ", final residual: " << solver_control.last_value() << std::endl;
     }
@@ -4693,6 +4704,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       TrilinosWrappers::PreconditionBase &fma_preconditioner =
         assemble_fmm_preconditioner();
       solver.solve(cc, sol, system_rhs, fma_preconditioner);
+      last_solver_steps = solver_control.last_step();
       pcout << "GMRES iterations: " << solver_control.last_step()
             << ", final residual: " << solver_control.last_value() << std::endl;
       collocation_fmm.print_statistics(pcout.get_stream());
@@ -4804,6 +4816,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       solver.solve(cc, sol_blocked, system_rhs_blocked, precond);
     }
 
+  last_solver_steps = solver_control.last_step();
   pcout << "Solve terminated at step " << solver_control.last_step()
         << std::endl;
   if (solution_method == "FMA")

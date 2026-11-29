@@ -220,6 +220,36 @@ public:
 
   void
   update_triangulation(const bool isotropic_conformity = false);
+
+  /// Whether the grid is one of the sphere-box grids (sphere_box_flipped*):
+  /// a unit sphere of material 1 inside a box (materials 2 and 3), the
+  /// domain lying between them. The grid is recognised by the name of its
+  /// file, with or without a directory.
+  bool
+  is_sphere_box_grid() const;
+
+  /// Translate the cells of the given material ids rigidly by shift. Their
+  /// vertices move, and a spherical manifold attached to them is recentred,
+  /// so that mappings of any degree and later refinements follow the moved
+  /// surface. The moved cells must share neither vertices nor manifold ids
+  /// with the other cells, and their manifolds must be flat or spherical.
+  /// Returns the number of vertices moved. Call on every process with the
+  /// same arguments; the BEMProblem must then be told (geometry_changed())
+  /// and reinitialised.
+  unsigned int
+  translate_cells(const std::set<types::material_id> &materials,
+                  const Tensor<1, dim>               &shift);
+
+  /// The smallest distance between the surface of the cells of the given
+  /// material ids and the surface of the other cells, the cells taken as
+  /// pairs of flat triangles through their vertices. A body on a single
+  /// spherical manifold is taken as the exact sphere, so its gap to flat
+  /// cells is exact; otherwise the distances run from the vertices of either
+  /// side to the triangles of the other, which is exact when the closest
+  /// points are vertices. Returns the gap and the point of the moving body
+  /// closest to the others.
+  std::pair<double, Point<dim>>
+  gap_between(const std::set<types::material_id> &materials) const;
   /// Here are the members of the class:
   /// they are all public, as the upper level
   /// classes (bem_problem, bem_fma,

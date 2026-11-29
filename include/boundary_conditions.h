@@ -178,6 +178,21 @@ public:
   void
   compute_errors(bool complex, bool current_is_real);
 
+  /// The errors of the last compute_errors() against the exact solution, for
+  /// a summary over several solves; valid is false when that call computed
+  /// the errors by material instead.
+  struct ErrorSummary
+  {
+    bool   valid              = false;
+    double phi_nodes_linf     = 0;
+    double phi_l2             = 0;
+    double dphi_dn_nodes_linf = 0;
+    double dphi_dn_l2         = 0;
+    /// the flux error at quadrature points relative to the exact flux
+    double dphi_dn_relative_l2 = 0;
+  };
+  ErrorSummary last_errors;
+
   /// The errors of the boundary conditions material by material, for the
   /// problems compute_errors() does not cover: complex ones, Robin parts,
   /// data in more than one slot.

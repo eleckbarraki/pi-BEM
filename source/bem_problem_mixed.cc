@@ -1495,6 +1495,7 @@ BEMProblem<dim>::solve_galerkin_mixed(
               << std::sqrt(r[0] / f[0]) << ", of the potential rows "
               << std::sqrt(r[1] / f[1]) << std::endl;
       }
+      last_solver_steps = gmres_steps;
       pcout << "Mixed Galerkin problem: GMRES iterations: " << gmres_steps
             << ", in "
             << std::chrono::duration<double>(std::chrono::steady_clock::now() -

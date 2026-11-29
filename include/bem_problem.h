@@ -190,6 +190,15 @@ public:
   void
   reinit();
 
+  /// The vertices of the triangulation have moved without a change of the
+  /// mesh (ComputationalDomain::translate_cells()): forget what depends on
+  /// the old positions, the near-field blocks kept for adaptive refinement
+  /// and the transferred traces. A Q or FE mapping follows the vertices and
+  /// manifolds at the next reinit(), which must come before the next solve;
+  /// the exact geometry keeps its projectors, so it is refused.
+  void
+  geometry_changed();
+
   const Quadrature<dim - 1>
   get_quasi_singular_quadrature(
     const typename DoFHandler<dim - 1, dim>::active_cell_iterator &cell,
@@ -1032,6 +1041,10 @@ public:
   std::string   mapping_type;
   std::string   solution_method;
   SolverControl solver_control;
+
+  /// The steps of the last linear solve, whichever solver ran it (CG or
+  /// GMRES, collocation, Galerkin or mixed).
+  unsigned int last_solver_steps = 0;
 
   TrilinosWrappers::PreconditionILU preconditioner, preconditioner_complex;
   TrilinosWrappers::PreconditionAMG preconditioner_amg,

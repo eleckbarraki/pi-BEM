@@ -77,6 +77,8 @@ QUANTITIES = {
                              r'relative L2 error \S+; potential on the '
                              r'Neumann part, relative L2 error (\S+)', 'six'),
     'fmm_order': (r'FMM truncation order (\d+):', 'exact'),
+    'gap': (r'Rigid motion: position \d+, displacement \S+, gap (\S+) ',
+            'six'),
 }
 
 # The mixed problem on the NACA wing: flux on the lower surface, potential
@@ -417,6 +419,12 @@ CASES = {
                                    {'Errors': 'exact solution'},
                                    ['phi_nodes', 'flux', 'gradient',
                                     'steps']),
+    # The sphere of the sphere-box grid translated rigidly towards the box
+    # (Driver<3>/Rigid motion), from a gap of 0.02 to 0.005: the vertices,
+    # the recentred spherical manifold of the Q2 mapping and the gap; the
+    # values of the last position.
+    'rigid_motion_galerkin': ('sphere_box_rigid_motion.prm', {},
+                              ['gap', 'rhs_norm', 'flux', 'iterations']),
     'complex_galerkin_dirichlet': ('sphere_complex_galerkin.prm',
                                    dict(GALERKIN_COMPLEX,
                                         **{'Dirichlet boundary ids': '1,2',

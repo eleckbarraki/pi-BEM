@@ -181,6 +181,12 @@
   "flux": "0.00242896",
   "gradient": "0.0140551"
  },
+ "rigid_motion_galerkin": {
+  "flux": "0.0131415",
+  "gap": "0.005",
+  "iterations": "61",
+  "rhs_norm": "0.8621391314547574"
+ },
  "robin_2d": {
   "iterations": "21",
   "phi_nodes": "0",

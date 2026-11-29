@@ -694,6 +694,7 @@ BoundaryConditions<dim>::compute_errors(bool complex, bool current_is_real)
   // functions of that component; or the errors of the boundary conditions by
   // material. Without a choice, the exact solution for a real component
   // without a Robin part.
+  last_errors = ErrorSummary();
   const bool by_material =
     errors == "boundary conditions" ||
     (errors == "auto" && (complex || bem.robin_nodes.linfty_norm() > 0));
@@ -1353,6 +1354,13 @@ BoundaryConditions<dim>::compute_errors(bool complex, bool current_is_real)
       pcout << "   Number of active cells:       " << n_active_cells
             << std::endl
             << "   Number of degrees of freedom: " << n_dofs << std::endl;
+
+      last_errors.valid               = true;
+      last_errors.phi_nodes_linf      = phi_node_Linf_error;
+      last_errors.phi_l2              = L2_error;
+      last_errors.dphi_dn_nodes_linf  = dphi_dn_node_error.linfty_norm();
+      last_errors.dphi_dn_l2          = dphi_dn_L2_error;
+      last_errors.dphi_dn_relative_l2 = relative_true_dphi_dn_L2_error;
 
       pcout << "Phi Nodes error L_inf norm: " << phi_node_Linf_error
             << std::endl;

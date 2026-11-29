@@ -124,6 +124,28 @@ public:
   void
   run();
 
+  /// Solve every component on the current mesh (real ones alone, complex
+  /// ones with their imaginary part), the operators assembled for the first.
+  /// Invoke collectively after BEMProblem::reinit().
+  void
+  solve_components();
+
+  /// Compute the errors of every component and write its results, the file
+  /// names ending with suffix. Invoke collectively after a solve.
+  void
+  output_components(const std::string &suffix);
+
+  /// The rigid motion sweep: the cells of moving_material_ids are translated
+  /// along motion_direction to each of motion_displacements in turn,
+  /// measured from the position in the grid file, and the problem is solved
+  /// at each position on the same mesh. The results of position k end with
+  /// _pos<k>; <Output file name>_rigid_motion.txt lists, by position, the
+  /// displacement, the gap between the moving body and the others with its
+  /// closest point, the errors of component 0 against the exact solution
+  /// and the steps of the linear solver.
+  void
+  rigid_motion_sweep();
+
 protected:
   ConditionalOStream pcout;
 
@@ -143,6 +165,14 @@ protected:
   /// build the mesh, report its cost and stop before allocating the matrix
   bool         mesh_only;
   unsigned int initial_level = 0;
+
+  /// rigid motion sweep (rigid_motion_sweep()): off without displacements
+  std::set<types::material_id> moving_material_ids;
+  Tensor<1, dim>               motion_direction;
+  std::vector<double>          motion_displacements;
+
+  /// the errors of component 0 from the last output_components()
+  typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;
 
   const unsigned int n_mpi_processes;
   const unsigned int this_mpi_process;

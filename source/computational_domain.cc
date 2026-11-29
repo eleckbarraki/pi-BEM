@@ -1533,9 +1533,7 @@ ComputationalDomain<dim>::refine_and_resize_by_level(
         make_edges_conformal();
       }
 
-  if (input_grid_name == "../grids/sphere_box_flipped" ||
-      input_grid_name == "../grids/sphere_box_flipped_double_nodes" ||
-      input_grid_name == "../grids/sphere_box_flipped_new")
+  if (is_sphere_box_grid())
     {
       // These grids describe a unit sphere and planar box faces.  Analytical
       // manifolds make high-order mappings exact here and avoid repeated IGES
@@ -2272,6 +2270,258 @@ ComputationalDomain<dim>::compute_double_vertex_cache()
     }
 
   pcout << "done double_vertex cache" << std::endl;
+}
+
+template <int dim>
+bool
+ComputationalDomain<dim>::is_sphere_box_grid() const
+{
+  const std::string name =
+    input_grid_name.substr(input_grid_name.find_last_of('/') + 1);
+  return name.rfind("sphere_box_flipped", 0) == 0;
+}
+
+template <int dim>
+unsigned int
+ComputationalDomain<dim>::translate_cells(
+  const std::set<types::material_id> &materials,
+  const Tensor<1, dim>               &shift)
+{
+  AssertThrow(!materials.empty(),
+              ExcMessage("No material ids to translate were given."));
+
+  // The vertices and the manifold ids of the moving cells and of the
+  // others, on every level, so that the coarser cells move with their
+  // children.
+  std::vector<char>            moving(tria.n_vertices(), 0);
+  std::vector<char>            fixed(tria.n_vertices(), 0);
+  std::set<types::manifold_id> moving_manifolds, fixed_manifolds;
+  for (const auto &cell : tria.cell_iterators())
+    {
+      const bool is_moving = materials.count(cell->material_id()) > 0;
+      for (const unsigned int v : cell->vertex_indices())
+        (is_moving ? moving : fixed)[cell->vertex_index(v)] = 1;
+      auto &manifolds = is_moving ? moving_manifolds : fixed_manifolds;
+      manifolds.insert(cell->manifold_id());
+      for (const unsigned int f : cell->face_indices())
+        manifolds.insert(cell->face(f)->manifold_id());
+    }
+  moving_manifolds.erase(numbers::flat_manifold_id);
+
+  unsigned int n_moving = 0, n_shared = 0;
+  for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+    {
+      n_moving += moving[v];
+      n_shared += moving[v] && fixed[v];
+    }
+  AssertThrow(n_moving > 0,
+              ExcMessage("No cell has one of the material ids to translate."));
+  AssertThrow(n_shared == 0,
+              ExcMessage("The cells to translate share " +
+                         std::to_string(n_shared) +
+                         " vertices with the other cells: only a separate "
+                         "body can be moved rigidly."));
+
+  // A spherical manifold moves with its body; a flat one needs nothing. Any
+  // other (a CAD surface) would pull the moved points back to where the
+  // surface was.
+  const std::vector<types::manifold_id> attached = tria.get_manifold_ids();
+  for (const types::manifold_id id : moving_manifolds)
+    {
+      AssertThrow(fixed_manifolds.count(id) == 0,
+                  ExcMessage("The manifold id " + std::to_string(id) +
+                             " belongs to moving and to fixed cells."));
+      if (std::find(attached.begin(), attached.end(), id) == attached.end())
+        continue;
+      const Manifold<dim - 1, dim> &manifold = tria.get_manifold(id);
+      if (const auto *sphere =
+            dynamic_cast<const SphericalManifold<dim - 1, dim> *>(&manifold))
+        {
+          const Point<dim> centre = sphere->get_center() + shift;
+          tria.set_manifold(id, SphericalManifold<dim - 1, dim>(centre));
+          pcout << "Rigid motion: spherical manifold " << id << " recentred at "
+                << centre << std::endl;
+        }
+      else
+        AssertThrow((dynamic_cast<const FlatManifold<dim - 1, dim> *>(
+                       &manifold) != nullptr),
+                    ExcMessage(
+                      "The manifold id " + std::to_string(id) +
+                      " of the cells to translate is neither flat nor "
+                      "spherical; such a surface cannot be moved yet."));
+    }
+
+  std::vector<char> done(tria.n_vertices(), 0);
+  for (const auto &cell : tria.cell_iterators())
+    for (const unsigned int v : cell->vertex_indices())
+      {
+        const unsigned int index = cell->vertex_index(v);
+        if (moving[index] && !done[index])
+          {
+            cell->vertex(v) += shift;
+            done[index] = 1;
+          }
+      }
+
+  pcout << "Rigid motion: " << n_moving << " vertices of the material ids";
+  for (const auto id : materials)
+    pcout << ' ' << int(id);
+  pcout << " translated by " << shift << std::endl;
+  return n_moving;
+}
+
+namespace
+{
+  // The closest point to p of the segment ab (dim 2) or of the triangle abc
+  // (dim 3, Ericson, Real-Time Collision Detection, 5.1.5).
+  template <int dim>
+  Point<dim>
+  closest_point_on_segment(const Point<dim> &p,
+                           const Point<dim> &a,
+                           const Point<dim> &b)
+  {
+    const Tensor<1, dim> ab = b - a;
+    const double         t =
+      std::clamp((p - a) * ab / std::max(ab.norm_square(), 1e-300), 0., 1.);
+    return a + t * ab;
+  }
+
+  Point<3>
+  closest_point_on_triangle(const Point<3> &p,
+                            const Point<3> &a,
+                            const Point<3> &b,
+                            const Point<3> &c)
+  {
+    const Tensor<1, 3> ab = b - a, ac = c - a, ap = p - a;
+    const double       d1 = ab * ap, d2 = ac * ap;
+    if (d1 <= 0 && d2 <= 0)
+      return a;
+    const Tensor<1, 3> bp = p - b;
+    const double       d3 = ab * bp, d4 = ac * bp;
+    if (d3 >= 0 && d4 <= d3)
+      return b;
+    const double vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0)
+      return a + d1 / (d1 - d3) * ab;
+    const Tensor<1, 3> cp = p - c;
+    const double       d5 = ab * cp, d6 = ac * cp;
+    if (d6 >= 0 && d5 <= d6)
+      return c;
+    const double vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0)
+      return a + d2 / (d2 - d6) * ac;
+    const double va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
+      return b + (d4 - d3) / ((d4 - d3) + (d5 - d6)) * (c - b);
+    const double denominator = 1. / (va + vb + vc);
+    return a + vb * denominator * ab + vc * denominator * ac;
+  }
+
+  // The closest point to p of a cell, a segment in 2d, two triangles
+  // through the vertices of a quadrilateral in 3d.
+  template <int spacedim, typename CellIterator>
+  Point<spacedim>
+  closest_point_on_cell(const Point<spacedim> &p, const CellIterator &cell)
+  {
+    if constexpr (spacedim == 2)
+      return closest_point_on_segment(p, cell->vertex(0), cell->vertex(1));
+    else
+      {
+        const Point<3> q0 = closest_point_on_triangle(p,
+                                                      cell->vertex(0),
+                                                      cell->vertex(1),
+                                                      cell->vertex(3));
+        const Point<3> q1 = closest_point_on_triangle(p,
+                                                      cell->vertex(0),
+                                                      cell->vertex(3),
+                                                      cell->vertex(2));
+        return p.distance_square(q0) <= p.distance_square(q1) ? q0 : q1;
+      }
+  }
+} // namespace
+
+template <int dim>
+std::pair<double, Point<dim>>
+ComputationalDomain<dim>::gap_between(
+  const std::set<types::material_id> &materials) const
+{
+  using CellIterator =
+    typename Triangulation<dim - 1, dim>::active_cell_iterator;
+  std::vector<CellIterator>    moving_cells, fixed_cells;
+  std::set<types::manifold_id> moving_manifolds;
+  for (const auto &cell : tria.active_cell_iterators())
+    if (materials.count(cell->material_id()))
+      {
+        moving_cells.push_back(cell);
+        moving_manifolds.insert(cell->manifold_id());
+      }
+    else
+      fixed_cells.push_back(cell);
+  AssertThrow(!moving_cells.empty() && !fixed_cells.empty(),
+              ExcMessage("The gap needs moving and fixed cells."));
+
+  double     gap = std::numeric_limits<double>::max();
+  Point<dim> closest;
+
+  // A body on one spherical manifold: the exact sphere through its
+  // vertices.
+  const std::vector<types::manifold_id>  attached = tria.get_manifold_ids();
+  const SphericalManifold<dim - 1, dim> *sphere   = nullptr;
+  if (moving_manifolds.size() == 1 &&
+      *moving_manifolds.begin() != numbers::flat_manifold_id &&
+      std::find(attached.begin(), attached.end(), *moving_manifolds.begin()) !=
+        attached.end())
+    sphere = dynamic_cast<const SphericalManifold<dim - 1, dim> *>(
+      &tria.get_manifold(*moving_manifolds.begin()));
+  if (sphere != nullptr)
+    {
+      const Point<dim> centre = sphere->get_center();
+      double           radius = 0;
+      unsigned int     n      = 0;
+      for (const auto &cell : moving_cells)
+        for (const unsigned int v : cell->vertex_indices())
+          {
+            radius += centre.distance(cell->vertex(v));
+            ++n;
+          }
+      radius /= n;
+      for (const auto &cell : fixed_cells)
+        {
+          const Point<dim> q = closest_point_on_cell<dim>(centre, cell);
+          const double     d = centre.distance(q) - radius;
+          if (d < gap)
+            {
+              gap                            = d;
+              const Tensor<1, dim> direction = q - centre;
+              closest = centre + radius / direction.norm() * direction;
+            }
+        }
+      return {gap, closest};
+    }
+
+  // Vertices of either side against the cells of the other.
+  const auto scan = [&](const std::vector<CellIterator> &points_of,
+                        const std::vector<CellIterator> &cells_of,
+                        const bool                       points_are_moving) {
+    for (const auto &point_cell : points_of)
+      for (const unsigned int v : point_cell->vertex_indices())
+        {
+          const Point<dim> p = point_cell->vertex(v);
+          for (const auto &cell : cells_of)
+            {
+              const Point<dim> q = closest_point_on_cell<dim>(p, cell);
+              const double     d = p.distance(q);
+              if (d < gap)
+                {
+                  gap     = d;
+                  closest = points_are_moving ? p : q;
+                }
+            }
+        }
+  };
+  scan(moving_cells, fixed_cells, true);
+  scan(fixed_cells, moving_cells, false);
+  return {gap, closest};
 }
 
 template class ComputationalDomain<2>;

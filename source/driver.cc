@@ -2,6 +2,8 @@
 
 #include <sys/time.h>
 
+#include <iomanip>
+
 #include "Teuchos_TimeMonitor.hpp"
 
 using Teuchos::RCP;
@@ -60,6 +62,30 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
   // before the first solve; the Number of cycles then counts the adaptive
   // cycles that follow.
   prm.declare_entry("Initial refinement level", "0", Patterns::Integer(0));
+
+  // A body translated rigidly through a list of positions, the problem
+  // solved at each on the same mesh: the approach of the sphere to the box
+  // in the sphere-box grids. Without displacements the run is the usual one.
+  prm.enter_subsection("Rigid motion");
+  {
+    prm.declare_entry(
+      "Moving material ids",
+      "1",
+      Patterns::List(Patterns::Integer(0)),
+      "The material ids of the cells of the body that moves; they must share "
+      "no vertex with the other cells.");
+    prm.declare_entry("Direction",
+                      dim == 3 ? "0,0,-1" : "0,-1",
+                      Patterns::List(Patterns::Double(), dim, dim),
+                      "The direction of the translation, normalised.");
+    prm.declare_entry(
+      "Displacements",
+      "",
+      Patterns::List(Patterns::Double()),
+      "The displacements along the direction, from the position of the grid "
+      "file, at which the problem is solved, in this order; empty: no sweep.");
+  }
+  prm.leave_subsection();
 }
 
 template <int dim>
@@ -70,6 +96,21 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
   mesh_only         = prm.get_bool("Mesh only");
   initial_level     = prm.get_integer("Initial refinement level");
   n_components      = prm.get_integer("Potential components");
+
+  prm.enter_subsection("Rigid motion");
+  {
+    moving_material_ids.clear();
+    for (const auto &id :
+         Utilities::split_string_list(prm.get("Moving material ids")))
+      moving_material_ids.insert(Utilities::string_to_int(id));
+    const std::vector<double> direction = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Direction")));
+    for (unsigned int d = 0; d < dim; ++d)
+      motion_direction[d] = direction[d];
+    motion_displacements = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Displacements")));
+  }
+  prm.leave_subsection();
 
   // what's the order of parse_parameter calls?
   boundary_conditions.set_n_phi_components(n_components);
@@ -151,92 +192,42 @@ Driver<dim>::run()
         return;
       }
 
-    // Adaptive refinement keeps the near-field blocks of the pairs of cells
-    // it does not refine.
-    bem_problem.reuse_near_field = !global_refinement;
-    for (unsigned int i = 0; i <= local_refinement_cycles; ++i)
+    if (!motion_displacements.empty())
+      rigid_motion_sweep();
+    else
       {
-        {
-          Teuchos::TimeMonitor LocalTimer(*SolveTime);
-          bem_problem.reinit();
-          MPI_Barrier(MPI_COMM_WORLD);
-
-          for (unsigned int i = 0; i < boundary_conditions.n_phi_components();
-               ++i)
+        // Adaptive refinement keeps the near-field blocks of the pairs of cells
+        // it does not refine.
+        bem_problem.reuse_near_field = !global_refinement;
+        for (unsigned int i = 0; i <= local_refinement_cycles; ++i)
+          {
             {
-              boundary_conditions.set_current_phi_component(i);
-              if (!complex_problems.count(i))
-                {
-                  pcout << "solving for component " << i << std::endl;
-                  // this is a purely real problem
-                  boundary_conditions.solve_problem(i == 0);
-                }
-              else
-                {
-                  pcout << "solving for components " << i << " real and "
-                        << i + 1 << " imaginary" << std::endl;
-                  // this is a complex-valued problem
-                  boundary_conditions.solve_complex_problem(i == 0);
-
-                  ++i;
-                }
+              Teuchos::TimeMonitor LocalTimer(*SolveTime);
+              bem_problem.reinit();
               MPI_Barrier(MPI_COMM_WORLD);
+              solve_components();
             }
 
-          boundary_conditions.set_current_phi_component(0);
-        }
-
-        if (!global_refinement && i < local_refinement_cycles)
-          {
-            // Compute error estimator and local refinement strategy
-            MPI_Barrier(MPI_COMM_WORLD);
-            bem_problem.adaptive_refinement(boundary_conditions.get_phi());
-            computational_domain.update_triangulation(true);
-            // PIBEM_KEEP_MESHES: the mesh of every adaptive cycle, as
-            // mesh_cycle_<i>.inp.
-            if (std::getenv("PIBEM_KEEP_MESHES") != nullptr &&
-                Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+            if (!global_refinement && i < local_refinement_cycles)
               {
-                std::ofstream out("mesh_cycle_" + std::to_string(i + 1) +
-                                  ".inp");
-                GridOut().write_ucd(computational_domain.tria, out);
+                // Compute error estimator and local refinement strategy
+                MPI_Barrier(MPI_COMM_WORLD);
+                bem_problem.adaptive_refinement(boundary_conditions.get_phi());
+                computational_domain.update_triangulation(true);
+                // PIBEM_KEEP_MESHES: the mesh of every adaptive cycle, as
+                // mesh_cycle_<i>.inp.
+                if (std::getenv("PIBEM_KEEP_MESHES") != nullptr &&
+                    Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+                  {
+                    std::ofstream out("mesh_cycle_" + std::to_string(i + 1) +
+                                      ".inp");
+                    GridOut().write_ucd(computational_domain.tria, out);
+                  }
               }
           }
+
+        output_components("");
       }
-
-    for (unsigned int i = 0; i < boundary_conditions.n_phi_components(); ++i)
-      {
-        pcout << "output component " << i << std::endl;
-
-        std::string filename = boundary_conditions.output_file_name;
-        if (i)
-          {
-            filename += "_" + Utilities::int_to_string(i);
-          }
-
-        boundary_conditions.set_current_phi_component(i);
-        if (!complex_problems.count(i))
-          {
-            pcout << "error for component " << i << std::endl;
-            boundary_conditions.compute_errors(false, true);
-            boundary_conditions.output_results(filename);
-          }
-        else
-          {
-            pcout << "error for components " << i << " real and " << i + 1
-                  << " imaginary" << std::endl;
-            boundary_conditions.compute_errors(true, true);
-            boundary_conditions.output_results(filename);
-
-            ++i;
-            filename = boundary_conditions.output_file_name + "_" +
-                       Utilities::int_to_string(i);
-            boundary_conditions.set_current_phi_component(i);
-            boundary_conditions.compute_errors(true, false);
-            boundary_conditions.output_results(filename);
-          }
-      }
-    boundary_conditions.set_current_phi_component(0);
 
     /* sample output using the norm vectors
     if (boundary_conditions.n_phi_components() > 1)
@@ -283,6 +274,156 @@ Driver<dim>::run()
   }
   // Write a summary of all timers
   Teuchos::TimeMonitor::summarize();
+}
+
+template <int dim>
+void
+Driver<dim>::solve_components()
+{
+  for (unsigned int i = 0; i < boundary_conditions.n_phi_components(); ++i)
+    {
+      boundary_conditions.set_current_phi_component(i);
+      if (!complex_problems.count(i))
+        {
+          pcout << "solving for component " << i << std::endl;
+          // this is a purely real problem
+          boundary_conditions.solve_problem(i == 0);
+        }
+      else
+        {
+          pcout << "solving for components " << i << " real and " << i + 1
+                << " imaginary" << std::endl;
+          // this is a complex-valued problem
+          boundary_conditions.solve_complex_problem(i == 0);
+
+          ++i;
+        }
+      MPI_Barrier(MPI_COMM_WORLD);
+    }
+
+  boundary_conditions.set_current_phi_component(0);
+}
+
+template <int dim>
+void
+Driver<dim>::output_components(const std::string &suffix)
+{
+  for (unsigned int i = 0; i < boundary_conditions.n_phi_components(); ++i)
+    {
+      pcout << "output component " << i << std::endl;
+
+      std::string filename = boundary_conditions.output_file_name;
+      if (i)
+        {
+          filename += "_" + Utilities::int_to_string(i);
+        }
+      filename += suffix;
+
+      boundary_conditions.set_current_phi_component(i);
+      if (!complex_problems.count(i))
+        {
+          pcout << "error for component " << i << std::endl;
+          boundary_conditions.compute_errors(false, true);
+          boundary_conditions.output_results(filename);
+        }
+      else
+        {
+          pcout << "error for components " << i << " real and " << i + 1
+                << " imaginary" << std::endl;
+          boundary_conditions.compute_errors(true, true);
+          boundary_conditions.output_results(filename);
+        }
+      if (i == 0)
+        errors_of_component_0 = boundary_conditions.last_errors;
+      if (complex_problems.count(i))
+        {
+          ++i;
+          filename = boundary_conditions.output_file_name + "_" +
+                     Utilities::int_to_string(i) + suffix;
+          boundary_conditions.set_current_phi_component(i);
+          boundary_conditions.compute_errors(true, false);
+          boundary_conditions.output_results(filename);
+        }
+    }
+  boundary_conditions.set_current_phi_component(0);
+}
+
+template <int dim>
+void
+Driver<dim>::rigid_motion_sweep()
+{
+  AssertThrow(global_refinement,
+              ExcMessage("The rigid motion sweep needs Set Global Refinement "
+                         "= true: the mesh stays fixed while the body moves."));
+  AssertThrow(!moving_material_ids.empty(),
+              ExcMessage("Rigid motion: Displacements are given, but no "
+                         "Moving material ids."));
+  AssertThrow(motion_direction.norm() > 0,
+              ExcMessage("Rigid motion: the Direction is zero."));
+  const Tensor<1, dim> direction = motion_direction / motion_direction.norm();
+
+  // One line per position: displacement, gap, the errors of component 0
+  // against the exact solution and the steps of its linear solve.
+  std::ofstream table;
+  if (this_mpi_process == 0)
+    {
+      table.open(boundary_conditions.output_file_name + "_rigid_motion.txt");
+      table << "# position displacement gap closest_x closest_y"
+            << (dim == 3 ? " closest_z" : "")
+            << " phi_nodes_linf phi_l2 dphi_dn_nodes_linf dphi_dn_l2 "
+               "dphi_dn_relative_l2 solver_steps\n";
+      table << std::setprecision(10);
+    }
+
+  double displacement = 0;
+  for (unsigned int k = 0; k < motion_displacements.size(); ++k)
+    {
+      // The displacements are measured from the position of the grid file,
+      // so the steps do not accumulate rounding.
+      const double step = motion_displacements[k] - displacement;
+      if (step != 0)
+        {
+          computational_domain.translate_cells(moving_material_ids,
+                                               step * direction);
+          bem_problem.geometry_changed();
+          displacement = motion_displacements[k];
+        }
+      const auto [gap, closest] =
+        computational_domain.gap_between(moving_material_ids);
+      pcout << "====================================" << std::endl
+            << "Rigid motion: position " << k << ", displacement "
+            << displacement << ", gap " << gap << " at " << closest << std::endl
+            << "====================================" << std::endl;
+      AssertThrow(gap > 0,
+                  ExcMessage("Rigid motion: the moving body touches or "
+                             "penetrates the others at displacement " +
+                             std::to_string(displacement) + "."));
+
+      {
+        Teuchos::TimeMonitor LocalTimer(*SolveTime);
+        bem_problem.reinit();
+        MPI_Barrier(MPI_COMM_WORLD);
+        solve_components();
+      }
+      const unsigned int steps = bem_problem.last_solver_steps;
+
+      output_components("_pos" + Utilities::int_to_string(k, 2));
+
+      const auto &errors = errors_of_component_0;
+      if (this_mpi_process == 0)
+        {
+          table << k << ' ' << displacement << ' ' << gap;
+          for (unsigned int d = 0; d < dim; ++d)
+            table << ' ' << closest[d];
+          if (errors.valid)
+            table << ' ' << errors.phi_nodes_linf << ' ' << errors.phi_l2 << ' '
+                  << errors.dphi_dn_nodes_linf << ' ' << errors.dphi_dn_l2
+                  << ' ' << errors.dphi_dn_relative_l2;
+          else
+            table << " nan nan nan nan nan";
+          table << ' ' << steps << std::endl;
+        }
+    }
 }
 
 template class Driver<2>;
