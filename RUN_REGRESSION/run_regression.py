@@ -89,6 +89,11 @@ QUANTITIES = {
                                r'relative error (\S+)\)', 'six'),
     'kelvin_check': (r'largest relative error of the displacement (\S+),',
                      'six'),
+    'normal_angle': (r'largest angle to the exact normal (\S+) degrees',
+                     'six'),
+    'kelvin_peak_strategy_b': (r'screened\+normal gap: force .* peak pressure '
+                               r'\S+ \(Hertz at the force \S+, relative '
+                               r'error (\S+)\)', 'six'),
     'kelvin_radius': (r'exact gap: force \S+ \(Hertz at the indentation '
                       r'\S+\), contact radius \S+ \(Hertz at the force \S+, '
                       r'relative error (\S+)\)', 'six'),
@@ -448,6 +453,12 @@ CASES = {
                                    ['rhs_norm', 'iterations',
                                     'distance_contact_error',
                                     'distance_band_error']),
+    # The same through the multipole methods: the screened problem on the box
+    # by the Galerkin FMM, phi at the points by the screened LaplaceFMM with
+    # the near cells integrated directly; and the normal from grad d_kappa.
+    'obstacle_distance_fmm': ('sphere_box_obstacle_distance_fmm.prm', {},
+                              ['iterations', 'distance_contact_error',
+                               'distance_band_error', 'normal_angle']),
     # Frictionless contact of the sphere with the bottom of the box, the
     # sphere an elastic half-space near the contact (Driver<3>/Half-space
     # contact, 32^2 cells): the force against Hertz at indentation 0.004,
@@ -459,7 +470,8 @@ CASES = {
     # the check on a uniform stress, and contact radius and peak pressure
     # against Hertz at the computed force, indentation 0.004.
     'kelvin_contact': ('sphere_box_kelvin_contact.prm', {},
-                       ['kelvin_check', 'kelvin_radius', 'kelvin_peak']),
+                       ['kelvin_check', 'kelvin_radius', 'kelvin_peak',
+                        'kelvin_peak_strategy_b']),
     'complex_galerkin_dirichlet': ('sphere_complex_galerkin.prm',
                                    dict(GALERKIN_COMPLEX,
                                         **{'Dirichlet boundary ids': '1,2',

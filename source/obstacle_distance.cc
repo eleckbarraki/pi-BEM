@@ -9,6 +9,8 @@
 #include <cmath>
 #include <limits>
 
+#include "../include/laplace_fmm.h"
+
 ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
                                    const DoFHandler<2, 3> &dof_handler,
                                    const unsigned int      geometry_degree,
@@ -16,12 +18,12 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
                                    const Vector<double>   &flux,
                                    const double            kappa,
                                    const MPI_Comm          comm,
-                                   const unsigned int      duffy_order,
-                                   const double            near_ratio)
+                                   const AdditionalData   &data)
   : trace(trace)
   , flux(flux)
   , kappa(kappa)
   , comm(comm)
+  , data(data)
 {
   AssertThrow(kappa > 0,
               ExcMessage("The distance needs the screened kernel, kappa > 0."));
@@ -32,22 +34,39 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
 
   // int_Gamma n . x = 3 |Omega| for the normals out of the enclosed region:
   // its sign is the orientation of the mesh. Every process holds all cells.
-  double position_flux = 0;
-  {
-    FEValues<2, 3> values(mapping,
-                          dof_handler.get_fe(),
-                          QGauss<2>(4),
-                          update_normal_vectors | update_quadrature_points |
-                            update_JxW_values);
-    for (const auto &cell : dof_handler.active_cell_iterators())
-      {
-        values.reinit(cell);
-        for (unsigned int q = 0; q < values.n_quadrature_points; ++q)
-          position_flux +=
-            (values.normal_vector(q) * values.quadrature_point(q)) *
-            values.JxW(q);
-      }
-  }
+  // The same pass collects the sources of the multipole way.
+  const QGauss<2>     rule(6);
+  FEValues<2, 3>      values(mapping,
+                        dof_handler.get_fe(),
+                        rule,
+                        update_values | update_normal_vectors |
+                          update_quadrature_points | update_JxW_values);
+  std::vector<double> trace_values(rule.size()), flux_values(rule.size());
+  double              position_flux = 0;
+  for (const auto &cell : dof_handler.active_cell_iterators())
+    {
+      values.reinit(cell);
+      values.get_function_values(this->trace, trace_values);
+      values.get_function_values(this->flux, flux_values);
+      first_source.push_back(sources.size());
+      for (unsigned int q = 0; q < values.n_quadrature_points; ++q)
+        {
+          const Point<3>     &y = values.quadrature_point(q);
+          const Tensor<1, 3> &n = values.normal_vector(q);
+          const double        w = values.JxW(q) / (4 * numbers::PI);
+          position_flux += (n * y) * values.JxW(q);
+          sources.push_back(y);
+          charges.push_back(w * flux_values[q]);
+          dipoles.push_back(-w * trace_values[q] * n);
+        }
+      centres.push_back(cell->center());
+      diameters.push_back(cell->diameter());
+      double radius = 0;
+      for (const unsigned int v : cell->vertex_indices())
+        radius = std::max(radius, cell->center().distance(cell->vertex(v)));
+      radii.push_back(radius);
+    }
+  first_source.push_back(sources.size());
   sigma = position_flux > 0 ? 1. : -1.;
 
   SurfacePotentialEvaluator::Densities densities;
@@ -57,37 +76,176 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
                                                           dof_handler,
                                                           geometry_degree,
                                                           densities,
-                                                          duffy_order,
-                                                          near_ratio,
+                                                          data.duffy_order,
+                                                          data.near_ratio,
                                                           16,
                                                           kappa);
+
+  // Buckets of the cell centres, as wide as the farthest reach of a near
+  // list: a near cell of x has its centre in a bucket next to that of x.
+  Point<3> lower, upper;
+  for (unsigned int d = 0; d < 3; ++d)
+    {
+      lower[d] = std::numeric_limits<double>::max();
+      upper[d] = -std::numeric_limits<double>::max();
+    }
+  for (unsigned int c = 0; c < centres.size(); ++c)
+    {
+      bucket_size = std::max(bucket_size, radii[c] + 2 * diameters[c]);
+      for (unsigned int d = 0; d < 3; ++d)
+        {
+          lower[d] = std::min(lower[d], centres[c][d]);
+          upper[d] = std::max(upper[d], centres[c][d]);
+        }
+    }
+  bucket_origin = lower;
+  for (unsigned int d = 0; d < 3; ++d)
+    n_buckets[d] = 1 + int((upper[d] - lower[d]) / bucket_size);
+  buckets.resize(n_buckets[0] * n_buckets[1] * n_buckets[2]);
+  for (unsigned int c = 0; c < centres.size(); ++c)
+    {
+      std::array<int, 3> b;
+      for (unsigned int d = 0; d < 3; ++d)
+        b[d] = std::min(n_buckets[d] - 1,
+                        int((centres[c][d] - lower[d]) / bucket_size));
+      buckets[b[0] + n_buckets[0] * (b[1] + n_buckets[1] * b[2])].push_back(c);
+    }
 }
 
 
-std::vector<ObstacleDistance::Value>
-ObstacleDistance::evaluate(const std::vector<Point<3>> &points) const
+std::vector<unsigned int>
+ObstacleDistance::near_cells(const Point<3> &x) const
+{
+  std::array<int, 3> b;
+  for (unsigned int d = 0; d < 3; ++d)
+    b[d] = int(std::floor((x[d] - bucket_origin[d]) / bucket_size));
+  std::vector<unsigned int> near;
+  for (int k = b[2] - 1; k <= b[2] + 1; ++k)
+    for (int j = b[1] - 1; j <= b[1] + 1; ++j)
+      for (int i = b[0] - 1; i <= b[0] + 1; ++i)
+        {
+          if (i < 0 || j < 0 || k < 0 || i >= n_buckets[0] ||
+              j >= n_buckets[1] || k >= n_buckets[2])
+            continue;
+          for (const unsigned int c :
+               buckets[i + n_buckets[0] * (j + n_buckets[1] * k)])
+            if (x.distance(centres[c]) - radii[c] < 2 * diameters[c])
+              near.push_back(c);
+        }
+  return near;
+}
+
+
+std::vector<double>
+ObstacleDistance::potentials(const std::vector<Point<3>> &points) const
 {
   const unsigned int  rank    = Utilities::MPI::this_mpi_process(comm);
   const unsigned int  n_ranks = Utilities::MPI::n_mpi_processes(comm);
   const unsigned int  n       = points.size();
   std::vector<double> potential(n, 0.);
-  // The point is off the surface: the double layer is taken without the
-  // subtraction of the trace at x (trace_at_x = 0), which is D phi (x) of
-  // the screened kernel.
+
+  if (!data.use_fmm)
+    {
+      // The point is off the surface: the double layer is taken without
+      // the subtraction of the trace at x (trace_at_x = 0), which is
+      // D phi (x) of the screened kernel.
+      for (unsigned int i = rank; i < n; i += n_ranks)
+        {
+          const auto values =
+            evaluator->evaluate(points[i], Tensor<1, 3>(), 0.);
+          potential[i] = sigma * (values.single_layer - values.double_layer);
+        }
+      MPI_Allreduce(
+        MPI_IN_PLACE, potential.data(), n, MPI_DOUBLE, MPI_SUM, comm);
+      return potential;
+    }
+
+  // The sources, then the points as targets without charge.
+  const unsigned int    m = sources.size();
+  std::vector<Point<3>> all(sources);
+  all.insert(all.end(), points.begin(), points.end());
+  std::vector<bool>         targets(m + n, false);
+  std::vector<double>       q(charges);
+  std::vector<Tensor<1, 3>> d(dipoles);
+  q.resize(m + n, 0.);
+  d.resize(m + n, Tensor<1, 3>());
+  for (unsigned int i = 0; i < n; ++i)
+    targets[m + i] = true;
+  LaplaceFMM                 fmm(comm);
+  LaplaceFMM::AdditionalData fmm_data;
+  fmm_data.order = data.fmm_order;
+  fmm_data.kappa = kappa;
+  fmm.reinit(all, fmm_data, targets);
+  std::vector<double> far;
+  fmm.evaluate(q, d, far);
+
+  // The near cells: out the point sums, in the accurate integrals.
   for (unsigned int i = rank; i < n; i += n_ranks)
     {
-      const auto values = evaluator->evaluate(points[i], Tensor<1, 3>(), 0.);
-      potential[i]      = sigma * (values.single_layer - values.double_layer);
+      const Point<3>                 &x    = points[i];
+      const std::vector<unsigned int> near = near_cells(x);
+      double                          sum  = 0;
+      for (const unsigned int c : near)
+        for (unsigned int s = first_source[c]; s < first_source[c + 1]; ++s)
+          {
+            const Tensor<1, 3> r      = x - sources[s];
+            const double       length = r.norm();
+            const double       decay  = std::exp(-kappa * length);
+            sum += charges[s] * decay / length +
+                   (dipoles[s] * r) * (1 + kappa * length) * decay /
+                     (length * length * length);
+          }
+      const auto values = evaluator->evaluate(x, Tensor<1, 3>(), 0., near);
+      potential[i] =
+        sigma * (far[m + i] - sum + values.single_layer - values.double_layer);
     }
   MPI_Allreduce(MPI_IN_PLACE, potential.data(), n, MPI_DOUBLE, MPI_SUM, comm);
+  return potential;
+}
 
-  std::vector<Value> result(n);
+
+std::vector<ObstacleDistance::Value>
+ObstacleDistance::evaluate(const std::vector<Point<3>> &points,
+                           const bool                   with_gradient) const
+{
+  const unsigned int        n         = points.size();
+  const std::vector<double> potential = potentials(points);
+  std::vector<Value>        result(n);
   for (unsigned int i = 0; i < n; ++i)
     {
       result[i].potential = potential[i];
       result[i].distance  = potential[i] > 0 ?
                               -std::log(potential[i]) / kappa :
                               std::numeric_limits<double>::infinity();
+    }
+  if (!with_gradient)
+    return result;
+
+  // Central differences, the step a quarter of the distance, at most 1e-3,
+  // so the points stay off the obstacle.
+  std::vector<Point<3>> stencil;
+  std::vector<double>   steps(n);
+  for (unsigned int i = 0; i < n; ++i)
+    {
+      steps[i] = std::isfinite(result[i].distance) ?
+                   std::min(1e-3, 0.25 * result[i].distance) :
+                   1e-3;
+      for (unsigned int k = 0; k < 3; ++k)
+        for (const double side : {1., -1.})
+          {
+            Point<3> y = points[i];
+            y[k] += side * steps[i];
+            stencil.push_back(y);
+          }
+    }
+  const std::vector<double> around = potentials(stencil);
+  for (unsigned int i = 0; i < n; ++i)
+    {
+      Tensor<1, 3> gradient;
+      for (unsigned int k = 0; k < 3; ++k)
+        gradient[k] =
+          (around[6 * i + 2 * k] - around[6 * i + 2 * k + 1]) / (2 * steps[i]);
+      result[i].distance_gradient = -gradient / (kappa * potential[i]);
     }
   return result;
 }

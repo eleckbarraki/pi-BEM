@@ -134,6 +134,7 @@
  "kelvin_contact": {
   "kelvin_check": "0.0121202",
   "kelvin_peak": "0.00161195",
+  "kelvin_peak_strategy_b": "0.00161212",
   "kelvin_radius": "-0.000389509"
  },
  "naca_mixed_adaptive_p1_fmm": {
@@ -185,6 +186,12 @@
   "mixed_flux": "0.043829",
   "mixed_gauss": "3.10594e-05",
   "mixed_potential": "0.0157188"
+ },
+ "obstacle_distance_fmm": {
+  "distance_band_error": "3.21512e-06",
+  "distance_contact_error": "8.14948e-09",
+  "iterations": "16",
+  "normal_angle": "0.0292777"
  },
  "obstacle_distance_galerkin": {
   "distance_band_error": "2.42839e-06",

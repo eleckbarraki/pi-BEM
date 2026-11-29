@@ -935,30 +935,53 @@ SurfacePotentialEvaluator::evaluate(const Point<3>     &x,
 {
   Values values;
   for (const CellData &data : cells)
-    {
-      const double gap = (x - data.centre).norm() - data.radius;
-      if (gap >= near_ratio * data.diameter)
-        {
-          // Gauss convergence against 1/r at a separation of g diameters
-          // goes like rho^(-2n), rho = 2g + sqrt(4g^2 + 1): about 1e-10 with
-          // three points from ten diameters, four from four, six from two,
-          // eight from one and twelve from half a diameter.
-          const unsigned int rule = gap >= 10.0 * data.diameter ? 0 :
-                                    gap >= 4.0 * data.diameter  ? 1 :
-                                    gap >= 2.0 * data.diameter  ? 2 :
-                                    gap >= 1.0 * data.diameter  ? 3 :
-                                                                  4;
-          ++n_far;
-          for (const Source &s : data.far_rules[rule])
-            add(x, normal, trace_at_x, s, values);
-          continue;
-        }
-
-      auto [apex, distance] = closest_point(data, x);
-      if (distance <= 1e-9 * data.diameter)
-        distance = 0.0;
-      ++n_singular;
-      integrate_near(data, apex, distance, x, normal, trace_at_x, values);
-    }
+    add_cell(data, x, normal, trace_at_x, values);
   return values;
+}
+
+
+SurfacePotentialEvaluator::Values
+SurfacePotentialEvaluator::evaluate(
+  const Point<3>                  &x,
+  const Tensor<1, 3>              &normal,
+  const double                     trace_at_x,
+  const std::vector<unsigned int> &cell_indices) const
+{
+  Values values;
+  for (const unsigned int c : cell_indices)
+    add_cell(cells[c], x, normal, trace_at_x, values);
+  return values;
+}
+
+
+void
+SurfacePotentialEvaluator::add_cell(const CellData     &data,
+                                    const Point<3>     &x,
+                                    const Tensor<1, 3> &normal,
+                                    const double        trace_at_x,
+                                    Values             &values) const
+{
+  const double gap = (x - data.centre).norm() - data.radius;
+  if (gap >= near_ratio * data.diameter)
+    {
+      // Gauss convergence against 1/r at a separation of g diameters
+      // goes like rho^(-2n), rho = 2g + sqrt(4g^2 + 1): about 1e-10 with
+      // three points from ten diameters, four from four, six from two,
+      // eight from one and twelve from half a diameter.
+      const unsigned int rule = gap >= 10.0 * data.diameter ? 0 :
+                                gap >= 4.0 * data.diameter  ? 1 :
+                                gap >= 2.0 * data.diameter  ? 2 :
+                                gap >= 1.0 * data.diameter  ? 3 :
+                                                              4;
+      ++n_far;
+      for (const Source &s : data.far_rules[rule])
+        add(x, normal, trace_at_x, s, values);
+      return;
+    }
+
+  auto [apex, distance] = closest_point(data, x);
+  if (distance <= 1e-9 * data.diameter)
+    distance = 0.0;
+  ++n_singular;
+  integrate_near(data, apex, distance, x, normal, trace_at_x, values);
 }

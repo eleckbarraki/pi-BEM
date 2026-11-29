@@ -123,6 +123,17 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       Patterns::Double(0),
                       "The errors of the distance are reported for the "
                       "points closer to the obstacle than this.");
+    prm.declare_entry("Evaluation",
+                      "direct",
+                      Patterns::Selection("direct|fmm"),
+                      "How phi is integrated at the points: every cell "
+                      "directly, or the far field by the fast multipole "
+                      "method (the cells within two diameters directly).");
+    prm.declare_entry("FMM order",
+                      "10",
+                      Patterns::Integer(1),
+                      "Truncation order of the multipole expansions of the "
+                      "fmm evaluation.");
     prm.declare_entry("Near quadrature order",
                       "24",
                       Patterns::Integer(2),
@@ -227,6 +238,8 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     contact_band          = prm.get_double("Contact band");
     probe_points          = prm.get_integer("Probe points");
     near_quadrature_order = prm.get_integer("Near quadrature order");
+    distance_evaluation   = prm.get("Evaluation");
+    distance_fmm_order    = prm.get_integer("FMM order");
   }
   prm.leave_subsection();
 
@@ -609,6 +622,10 @@ Driver<dim>::obstacle_distance_study()
       if (const auto *polynomial =
             dynamic_cast<const MappingQ<2, 3> *>(bem_problem.mapping.get()))
         geometry_degree = polynomial->get_degree();
+      ObstacleDistance::AdditionalData distance_data;
+      distance_data.duffy_order = near_quadrature_order;
+      distance_data.use_fmm     = distance_evaluation == "fmm";
+      distance_data.fmm_order   = distance_fmm_order;
       const ObstacleDistance distance(*bem_problem.mapping,
                                       bem_problem.dh,
                                       geometry_degree,
@@ -616,9 +633,10 @@ Driver<dim>::obstacle_distance_study()
                                       flux,
                                       kappa,
                                       mpi_communicator,
-                                      near_quadrature_order);
+                                      distance_data);
       pcout << "Obstacle distance: kappa " << kappa << ", orientation of the "
-            << "obstacle mesh " << distance.orientation() << std::endl;
+            << "obstacle mesh " << distance.orientation() << ", evaluation "
+            << distance_evaluation << std::endl;
 
       auto &body = computational_domain.body_tria;
       body.refine_global(body_refinement_level);
@@ -686,7 +704,8 @@ Driver<dim>::obstacle_distance_study()
                 << "\n# position displacement exact_gap d_kappa_at_contact "
                    "contact_error min_d_kappa band_points "
                    "band_max_abs_error band_max_relative_error "
-                   "nonpositive_phi\n"
+                   "nonpositive_phi band_max_normal_angle_degrees "
+                   "band_max_gradient_norm_error\n"
                 << std::setprecision(10);
         }
 
@@ -713,13 +732,19 @@ Driver<dim>::obstacle_distance_study()
               points.push_back(on_sphere);
               used.push_back(true);
             }
-          const auto values = distance.evaluate(points);
+          const auto values = distance.evaluate(points, true);
 
-          std::vector<double> exact(points.size(), 0.);
+          // The exact distance and normal, from the closest point.
+          std::vector<double>       exact(points.size(), 0.);
+          std::vector<Tensor<1, 3>> exact_normal(points.size());
           for (unsigned int i = 0; i < points.size(); ++i)
             if (used[i])
-              exact[i] =
-                computational_domain.distance_to_surface(points[i]).first;
+              {
+                const auto [d, closest] =
+                  computational_domain.distance_to_surface(points[i]);
+                exact[i]        = d;
+                exact_normal[i] = (points[i] - closest) / d;
+              }
           if (!sphere)
             {
               exact_gap = std::numeric_limits<double>::max();
@@ -728,8 +753,8 @@ Driver<dim>::obstacle_distance_study()
                   exact_gap = std::min(exact_gap, exact[i]);
             }
 
-          double       min_distance = std::numeric_limits<double>::max();
-          double       band_abs = 0, band_rel = 0;
+          double min_distance = std::numeric_limits<double>::max();
+          double band_abs = 0, band_rel = 0, band_angle = 0, band_norm = 0;
           unsigned int band_points = 0, nonpositive = 0;
           for (unsigned int i = 0; i < points.size(); ++i)
             if (used[i])
@@ -747,6 +772,19 @@ Driver<dim>::obstacle_distance_study()
                     ++band_points;
                     band_abs = std::max(band_abs, error);
                     band_rel = std::max(band_rel, error / exact[i]);
+                    // Strategy B: the normal from grad d_kappa, of unit
+                    // length up to the screening bias.
+                    const Tensor<1, 3> &gradient = values[i].distance_gradient;
+                    band_norm =
+                      std::max(band_norm, std::abs(gradient.norm() - 1));
+                    band_angle =
+                      std::max(band_angle,
+                               std::acos(
+                                 std::min(1.,
+                                          std::max(-1.,
+                                                   gradient * exact_normal[i] /
+                                                     gradient.norm()))) *
+                                 180 / numbers::PI);
                   }
               }
           const double at_contact =
@@ -758,25 +796,36 @@ Driver<dim>::obstacle_distance_study()
                 << at_contact - exact_gap << "), in the band " << band_points
                 << " points, largest error " << band_abs << " (relative "
                 << band_rel << ")" << std::endl;
+          pcout << "Obstacle distance: position " << k
+                << ", normal from grad d_kappa in the band: largest angle to "
+                << "the exact normal " << band_angle
+                << " degrees, largest | |grad d_kappa| - 1 | " << band_norm
+                << std::endl;
 
           if (this_mpi_process == 0)
             {
               table << k << ' ' << displacement << ' ' << exact_gap << ' '
                     << at_contact << ' ' << at_contact - exact_gap << ' '
                     << min_distance << ' ' << band_points << ' ' << band_abs
-                    << ' ' << band_rel << ' ' << nonpositive << std::endl;
+                    << ' ' << band_rel << ' ' << nonpositive << ' '
+                    << band_angle << ' ' << band_norm << std::endl;
 
               const std::string stem = name + "_obstacle_distance_pos" +
                                        Utilities::int_to_string(k, 2);
               std::ofstream csv(stem + ".csv");
-              csv << "x,y,z,exact_distance,d_kappa,phi\n"
+              csv << "x,y,z,exact_distance,d_kappa,phi,grad_x,grad_y,grad_z,"
+                     "exact_normal_x,exact_normal_y,exact_normal_z\n"
                   << std::setprecision(12);
               for (unsigned int i = 0; i < points.size(); ++i)
                 if (used[i])
                   csv << points[i][0] << ',' << points[i][1] << ','
                       << points[i][2] << ',' << exact[i] << ','
-                      << values[i].distance << ',' << values[i].potential
-                      << '\n';
+                      << values[i].distance << ',' << values[i].potential << ','
+                      << values[i].distance_gradient[0] << ','
+                      << values[i].distance_gradient[1] << ','
+                      << values[i].distance_gradient[2] << ','
+                      << exact_normal[i][0] << ',' << exact_normal[i][1] << ','
+                      << exact_normal[i][2] << '\n';
 
               // The values at the vertices as a field of FE_Q(1) on the
               // body.
@@ -1033,8 +1082,20 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       std::vector<Point<3>> points;
       for (const unsigned int i : candidates)
         points.push_back(kelvin.centre(i));
-      // Collective: the screened gap at the candidate centres.
-      const auto          screened = distance.evaluate(points);
+      // Collective: the screened gap and its gradient at the candidate
+      // centres; the normal of Strategy B is grad d_kappa / |grad d_kappa|.
+      const auto                screened = distance.evaluate(points, true);
+      std::vector<Tensor<1, 3>> field_normal(n_candidates);
+      double                    largest_angle = 0;
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          field_normal[k] = screened[k].distance_gradient /
+                            screened[k].distance_gradient.norm();
+          largest_angle =
+            std::max(largest_angle,
+                     std::acos(std::min(1., field_normal[k] * normal)) * 180 /
+                       numbers::PI);
+        }
       std::vector<double> exact(n_candidates);
       double              largest_gap_error = 0;
       for (unsigned int k = 0; k < n_candidates; ++k)
@@ -1050,7 +1111,9 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             << " in the cap; " << n_candidates << " candidate cells within "
             << reach << " of the contact point, the smallest of size "
             << smallest_cell << "; largest error of the screened gap there "
-            << largest_gap_error << std::endl;
+            << largest_gap_error << ", largest angle of the normal from "
+            << "grad d_kappa to the obstacle normal " << largest_angle
+            << " degrees" << std::endl;
 
       if (this_mpi_process != 0)
         return;
@@ -1120,6 +1183,18 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       for (unsigned int j = 0; j < n_candidates; ++j)
         for (unsigned int i = 0; i < n_candidates; ++i)
           compliance[i * n_candidates + j] = normal * response[j][i];
+      // Strategy B: the pressure along the normal of each cell from the
+      // screened field, and the gap measured along it.
+      std::vector<double> field_approach_gap(n_candidates);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        field_approach_gap[k] = field_normal[k] * moved[candidates[k]];
+      const auto field_response =
+        kelvin.responses(candidates, field_normal, candidates);
+      std::vector<double> field_compliance(n_candidates * n_candidates);
+      for (unsigned int j = 0; j < n_candidates; ++j)
+        for (unsigned int i = 0; i < n_candidates; ++i)
+          field_compliance[i * n_candidates + j] =
+            field_normal[i] * field_response[j][i];
       pcout << "Kelvin contact: compliance of the candidate cells in "
             << timer.wall_time() << " s" << std::endl;
 
@@ -1138,21 +1213,27 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             << "hertz_radius_at_force peak_pressure hertz_peak_at_force "
             << "active_cells iterations\n"
             << std::setprecision(10);
-      std::vector<std::vector<double>> last_pressures(2);
+      std::vector<std::vector<double>> last_pressures(3);
       double                           last_force = 0;
       for (const double indentation : contact_indentations)
-        for (unsigned int variant = 0; variant < 2; ++variant)
+        for (unsigned int variant = 0; variant < 3; ++variant)
           {
             // The cap moved by the gap of the reference position plus the
-            // indentation.
+            // indentation. Variants: exact gap, screened gap (both with the
+            // obstacle normal, Strategy A), screened gap and normal
+            // (Strategy B).
             const double        travel = reference + indentation;
+            const bool          field  = variant == 2;
             std::vector<double> gap(n_candidates);
             for (unsigned int k = 0; k < n_candidates; ++k)
-              gap[k] = (variant == 0 ? exact[k] : screened[k].distance) +
-                       travel * approach_gap[k];
+              gap[k] =
+                (variant == 0 ? exact[k] : screened[k].distance) +
+                travel * (field ? field_approach_gap[k] : approach_gap[k]);
+            const std::vector<double> &matrix =
+              field ? field_compliance : compliance;
             const auto solution = solve_signorini(
               [&](const unsigned int i, const unsigned int j) {
-                return compliance[i * n_candidates + j];
+                return matrix[i * n_candidates + j];
               },
               gap,
               areas,
@@ -1167,7 +1248,9 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
               3 * solution.force / (2 * numbers::PI * a_force * a_force);
             const double f_indentation = 4. / 3. * modulus * std::sqrt(radius) *
                                          std::pow(indentation, 1.5);
-            const char *gap_name = variant == 0 ? "exact" : "screened";
+            const char *gap_name = variant == 0 ? "exact" :
+                                   variant == 1 ? "screened" :
+                                                  "screened+normal";
             pcout << "Kelvin contact: indentation " << indentation << ", "
                   << gap_name << " gap: force " << solution.force
                   << " (Hertz at the indentation " << f_indentation
@@ -1197,7 +1280,8 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       const double p_hertz =
         3 * last_force / (2 * numbers::PI * a_hertz * a_hertz);
       std::ofstream csv(name + "_kelvin_contact_pressure.csv");
-      csv << "u,v,r,area,pressure_exact_gap,pressure_screened_gap,hertz\n"
+      csv << "u,v,r,area,pressure_exact_gap,pressure_screened_gap,"
+             "pressure_screened_gap_and_normal,hertz\n"
           << std::setprecision(10);
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
@@ -1206,6 +1290,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
           const double       r = std::hypot(u, v);
           csv << u << ',' << v << ',' << r << ',' << areas[k] << ','
               << last_pressures[0][k] << ',' << last_pressures[1][k] << ','
+              << last_pressures[2][k] << ','
               << (r < a_hertz ?
                     p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
                     0.)

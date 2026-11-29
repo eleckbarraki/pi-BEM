@@ -109,6 +109,20 @@ public:
            const Tensor<1, 3> &normal,
            const double        trace_at_x) const;
 
+  /// The same, from the listed cells only (indices in the order of the
+  /// active cells of the dof handler).
+  Values
+  evaluate(const Point<3>                  &x,
+           const Tensor<1, 3>              &normal,
+           const double                     trace_at_x,
+           const std::vector<unsigned int> &cell_indices) const;
+
+  unsigned int
+  n_cells() const
+  {
+    return cells.size();
+  }
+
   /// Geometry of a cell at a reference point.
   Geometry
   geometry(const CellIterator &cell, const Point<2> &reference) const;
@@ -189,6 +203,14 @@ private:
   /// The polynomial geometry of the nodes, point and tangents only.
   Geometry
   geometry_of_nodes(const CellData &data, const Point<2> &reference) const;
+
+  /// The contribution of one cell, by the rule its distance asks for.
+  void
+  add_cell(const CellData     &data,
+           const Point<3>     &x,
+           const Tensor<1, 3> &normal,
+           const double        trace_at_x,
+           Values             &values) const;
 
   void
   add(const Point<3>     &x,

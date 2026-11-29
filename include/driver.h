@@ -222,6 +222,8 @@ protected:
   double                       contact_band          = 0.5;
   unsigned int                 probe_points          = 25;
   unsigned int                 near_quadrature_order = 24;
+  std::string                  distance_evaluation   = "direct";
+  unsigned int                 distance_fmm_order    = 10;
 
   /// half-space contact (half_space_contact_study()): off without
   /// indentations
