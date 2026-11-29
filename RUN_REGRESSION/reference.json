@@ -99,6 +99,10 @@
   "iterations": "25",
   "rhs_norm": "2.547026117757465e+32"
  },
+ "half_space_contact": {
+  "contact_force_exact": "-2.17387e-05",
+  "contact_force_screened": "-2.16591e-05"
+ },
  "helmholtz_collocation_robin": {
   "flux": "0.158263",
   "gradient": "0.0883492",

@@ -1,0 +1,170 @@
+#include "../include/half_space_contact.h"
+
+#include <deal.II/base/exceptions.h>
+#include <deal.II/base/numbers.h>
+
+#include <deal.II/lac/lapack_full_matrix.h>
+#include <deal.II/lac/vector.h>
+
+#include <algorithm>
+#include <cmath>
+
+using namespace dealii;
+
+namespace
+{
+  // A function whose mixed derivative d^2/dx dy is 1 / sqrt(x^2 + y^2),
+  // continuous at the axes (the terms vanish there).
+  double
+  antiderivative(const double x, const double y)
+  {
+    double value = 0;
+    if (x != 0)
+      value += x * std::asinh(y / std::abs(x));
+    if (y != 0)
+      value += y * std::asinh(x / std::abs(y));
+    return value;
+  }
+} // namespace
+
+
+double
+HalfSpaceContact::rectangle_integral(const double x1,
+                                     const double x2,
+                                     const double y1,
+                                     const double y2)
+{
+  return antiderivative(x2, y2) - antiderivative(x1, y2) -
+         antiderivative(x2, y1) + antiderivative(x1, y1);
+}
+
+
+HalfSpaceContact::HalfSpaceContact(const unsigned int n,
+                                   const double       half_width,
+                                   const double       effective_modulus)
+  : n(n)
+  , half_width(half_width)
+  , h(2 * half_width / n)
+  , modulus(effective_modulus)
+  , by_offset((2 * n - 1) * (2 * n - 1))
+{
+  AssertThrow(n > 0 && half_width > 0 && effective_modulus > 0,
+              ExcMessage("The contact grid needs cells, a width and a "
+                         "modulus."));
+  for (int dj = -int(n) + 1; dj < int(n); ++dj)
+    for (int di = -int(n) + 1; di < int(n); ++di)
+      {
+        // Cell j about the origin, the centre of cell i, at the offset.
+        const double x = di * h, y = dj * h;
+        by_offset[(di + n - 1) + (2 * n - 1) * (dj + n - 1)] =
+          rectangle_integral(x - h / 2, x + h / 2, y - h / 2, y + h / 2) /
+          (numbers::PI * modulus);
+      }
+}
+
+
+std::array<double, 2>
+HalfSpaceContact::centre(const unsigned int index) const
+{
+  return {
+    {-half_width + (index % n + 0.5) * h, -half_width + (index / n + 0.5) * h}};
+}
+
+
+double
+HalfSpaceContact::coefficient(const unsigned int i, const unsigned int j) const
+{
+  const int di = int(j % n) - int(i % n);
+  const int dj = int(j / n) - int(i / n);
+  return by_offset[(di + n - 1) + (2 * n - 1) * (dj + n - 1)];
+}
+
+
+HalfSpaceContact::Solution
+HalfSpaceContact::solve(const std::vector<double> &gap0) const
+{
+  const unsigned int N = n_cells();
+  AssertThrow(gap0.size() == N, ExcMessage("One gap per cell."));
+
+  Solution solution;
+  solution.pressure.assign(N, 0.);
+  solution.gap = gap0;
+
+  std::vector<bool> active(N, false);
+  for (unsigned int i = 0; i < N; ++i)
+    active[i] = gap0[i] < 0;
+
+  // Gaps are compared with a tolerance relative to the largest overlap.
+  double scale = 0;
+  for (const double g : gap0)
+    scale = std::max(scale, -g);
+  const double tolerance = 1e-12 * std::max(scale, 1e-300);
+
+  for (unsigned int iteration = 1; iteration <= 200; ++iteration)
+    {
+      solution.iterations = iteration;
+      std::vector<unsigned int> set;
+      for (unsigned int i = 0; i < N; ++i)
+        if (active[i])
+          set.push_back(i);
+
+      std::fill(solution.pressure.begin(), solution.pressure.end(), 0.);
+      if (!set.empty())
+        {
+          const unsigned int       m = set.size();
+          LAPACKFullMatrix<double> matrix(m, m);
+          Vector<double>           rhs(m);
+          for (unsigned int a = 0; a < m; ++a)
+            {
+              rhs(a) = -gap0[set[a]];
+              for (unsigned int b = 0; b < m; ++b)
+                matrix(a, b) = coefficient(set[a], set[b]);
+            }
+          matrix.compute_cholesky_factorization();
+          matrix.solve(rhs);
+          for (unsigned int a = 0; a < m; ++a)
+            solution.pressure[set[a]] = rhs(a);
+        }
+
+      // Negative pressures leave the set first; the gaps are checked once
+      // all pressures are positive.
+      bool changed = false;
+      for (const unsigned int i : set)
+        if (solution.pressure[i] < 0)
+          {
+            active[i] = false;
+            changed   = true;
+          }
+      if (changed)
+        continue;
+
+      for (unsigned int i = 0; i < N; ++i)
+        {
+          double g = gap0[i];
+          for (const unsigned int j : set)
+            g += coefficient(i, j) * solution.pressure[j];
+          solution.gap[i] = g;
+          if (!active[i] && g < -tolerance)
+            {
+              active[i] = true;
+              changed   = true;
+            }
+        }
+      if (!changed)
+        {
+          solution.converged = true;
+          break;
+        }
+    }
+
+  for (unsigned int i = 0; i < N; ++i)
+    if (solution.pressure[i] > 0)
+      {
+        solution.force += solution.pressure[i] * cell_area();
+        solution.contact_area += cell_area();
+        solution.peak_pressure =
+          std::max(solution.peak_pressure, solution.pressure[i]);
+        ++solution.active_cells;
+      }
+  return solution;
+}

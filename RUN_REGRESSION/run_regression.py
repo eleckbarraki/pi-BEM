@@ -83,6 +83,10 @@ QUANTITIES = {
                                r'(\S+)\)', 'six'),
     'distance_band_error': (r'in the band \d+ points, largest error (\S+) ',
                             'six'),
+    'contact_force_exact': (r'exact gap: force \S+ \(Hertz \S+, relative '
+                            r'error (\S+)\)', 'six'),
+    'contact_force_screened': (r'screened gap: force \S+ \(Hertz \S+, '
+                               r'relative error (\S+)\)', 'six'),
 }
 
 # The mixed problem on the NACA wing: flux on the lower surface, potential
@@ -437,6 +441,12 @@ CASES = {
                                    ['rhs_norm', 'iterations',
                                     'distance_contact_error',
                                     'distance_band_error']),
+    # Frictionless contact of the sphere with the bottom of the box, the
+    # sphere an elastic half-space near the contact (Driver<3>/Half-space
+    # contact, 32^2 cells): the force against Hertz at indentation 0.004,
+    # with the exact gap and with the screened one (kappa 10).
+    'half_space_contact': ('sphere_box_half_space_contact.prm', {},
+                           ['contact_force_exact', 'contact_force_screened']),
     'complex_galerkin_dirichlet': ('sphere_complex_galerkin.prm',
                                    dict(GALERKIN_COMPLEX,
                                         **{'Dirichlet boundary ids': '1,2',

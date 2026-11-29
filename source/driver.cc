@@ -13,6 +13,7 @@
 
 #include <iomanip>
 
+#include "../include/half_space_contact.h"
 #include "../include/obstacle_distance.h"
 #include "Teuchos_TimeMonitor.hpp"
 
@@ -134,6 +135,32 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "1, geometrically spaced; zero: no probe.");
   }
   prm.leave_subsection();
+
+  // Frictionless contact of the spherical body with the obstacle, the body
+  // an elastic half-space near the contact, against Hertz.
+  prm.enter_subsection("Half-space contact");
+  {
+    prm.declare_entry(
+      "Indentations",
+      "",
+      Patterns::List(Patterns::Double(0)),
+      "Overlaps of the undeformed surfaces at which the contact is solved, "
+      "after the obstacle distance study; empty: no contact. Needs a "
+      "spherical body.");
+    prm.declare_entry("Young modulus", "1", Patterns::Double(0));
+    prm.declare_entry("Poisson ratio", "0.3", Patterns::Double(-1, 0.5));
+    prm.declare_entry("Grid cells per side",
+                      "64",
+                      Patterns::Integer(1),
+                      "Cells of uniform pressure along each side of the "
+                      "square contact grid.");
+    prm.declare_entry("Grid half width",
+                      "0",
+                      Patterns::Double(0),
+                      "Half the side of the contact grid; zero: 1.25 times "
+                      "the Hertz contact radius of the largest indentation.");
+  }
+  prm.leave_subsection();
 }
 
 template <int dim>
@@ -170,6 +197,17 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     contact_band          = prm.get_double("Contact band");
     probe_points          = prm.get_integer("Probe points");
     near_quadrature_order = prm.get_integer("Near quadrature order");
+  }
+  prm.leave_subsection();
+
+  prm.enter_subsection("Half-space contact");
+  {
+    contact_indentations = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Indentations")));
+    young_modulus           = prm.get_double("Young modulus");
+    poisson_ratio           = prm.get_double("Poisson ratio");
+    contact_grid_cells      = prm.get_integer("Grid cells per side");
+    contact_grid_half_width = prm.get_double("Grid half width");
   }
   prm.leave_subsection();
 
@@ -735,6 +773,158 @@ Driver<dim>::obstacle_distance_study()
               std::ofstream vtu(stem + ".vtu");
               data_out.write_vtu(vtu);
             }
+        }
+
+      if (!contact_indentations.empty())
+        half_space_contact_study(distance);
+    }
+}
+
+template <int dim>
+void
+Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
+{
+  if constexpr (dim != 3)
+    {
+      (void)distance;
+      AssertThrow(false, ExcMessage("The half-space contact is 3d only."));
+    }
+  else
+    {
+      AssertThrow(computational_domain.body_is_sphere,
+                  ExcMessage("The half-space contact needs a spherical "
+                             "body."));
+      const std::string &name   = boundary_conditions.output_file_name;
+      const Point<3>     centre = computational_domain.body_sphere_centre;
+      const double       radius = computational_domain.body_sphere_radius;
+      const auto [to_centre, on_obstacle] =
+        computational_domain.distance_to_surface(centre);
+      // The obstacle normal towards the body, and the gap of the reference
+      // position, the last of the study.
+      const Tensor<1, 3> normal    = (centre - on_obstacle) / to_centre;
+      const double       reference = to_centre - radius;
+      AssertThrow(reference > 0,
+                  ExcMessage("The half-space contact starts from a position "
+                             "where the body does not touch the obstacle."));
+
+      // The contact plane: tangent to the sphere at its point closest to
+      // the obstacle.
+      Tensor<1, 3> first;
+      first[std::abs(normal[0]) < 0.9 ? 0 : 1] = 1;
+      first -= (first * normal) * normal;
+      first /= first.norm();
+      const Tensor<1, 3> second = cross_product_3d(normal, first);
+
+      const double modulus =
+        young_modulus / (1 - poisson_ratio * poisson_ratio);
+      const double largest    = *std::max_element(contact_indentations.begin(),
+                                               contact_indentations.end());
+      const double half_width = contact_grid_half_width > 0 ?
+                                  contact_grid_half_width :
+                                  1.25 * std::sqrt(radius * largest);
+      AssertThrow(half_width < radius / 2,
+                  ExcMessage("The contact grid is not small against the "
+                             "sphere: the half-space model does not hold."));
+      const HalfSpaceContact contact(contact_grid_cells, half_width, modulus);
+
+      // The points of the sphere over the cell centres, and their gaps to
+      // the obstacle: exact, and through the screened equation.
+      const unsigned int    n_cells = contact.n_cells();
+      std::vector<Point<3>> points(n_cells);
+      for (unsigned int i = 0; i < n_cells; ++i)
+        {
+          const auto   uv  = contact.centre(i);
+          const double rho = std::hypot(uv[0], uv[1]);
+          points[i] = centre - std::sqrt(radius * radius - rho * rho) * normal +
+                      uv[0] * first + uv[1] * second;
+        }
+      const auto          screened = distance.evaluate(points);
+      std::vector<double> exact(n_cells);
+      for (unsigned int i = 0; i < n_cells; ++i)
+        exact[i] = computational_domain.distance_to_surface(points[i]).first;
+      double largest_gap_error = 0;
+      for (unsigned int i = 0; i < n_cells; ++i)
+        largest_gap_error = std::max(largest_gap_error,
+                                     std::abs(screened[i].distance - exact[i]));
+      pcout << "Half-space contact: E* " << modulus << ", sphere radius "
+            << radius << ", grid of " << contact_grid_cells << "^2 cells, half "
+            << "width " << half_width << "; largest error of the screened gap "
+            << "on the grid " << largest_gap_error << std::endl;
+
+      if (this_mpi_process != 0)
+        return;
+
+      std::ofstream table(name + "_contact.txt");
+      table << "# E* " << modulus << ", R " << radius << ", grid "
+            << contact_grid_cells << "^2, half width " << half_width
+            << "\n# indentation gap force hertz_force contact_radius "
+               "hertz_radius peak_pressure hertz_peak radius_from_force "
+               "peak_from_force active_cells iterations\n"
+            << std::setprecision(10);
+
+      std::vector<std::vector<double>> last_pressures(2);
+      for (const double indentation : contact_indentations)
+        {
+          // Hertz, rigid flat and elastic sphere.
+          const double a_hertz = std::sqrt(radius * indentation);
+          const double f_hertz =
+            4. / 3. * modulus * std::sqrt(radius) * std::pow(indentation, 1.5);
+          const double p_hertz = 2 * modulus * a_hertz / (numbers::PI * radius);
+          for (unsigned int variant = 0; variant < 2; ++variant)
+            {
+              // The rigid approach that makes the exact surfaces overlap by
+              // the indentation, along the normal: n.v = -(reference +
+              // indentation).
+              std::vector<double> gap(n_cells);
+              for (unsigned int i = 0; i < n_cells; ++i)
+                gap[i] = (variant == 0 ? exact[i] : screened[i].distance) -
+                         (reference + indentation);
+              const auto solution = contact.solve(gap);
+              AssertThrow(solution.converged,
+                          ExcMessage("The contact active set did not "
+                                     "converge."));
+              const double a = std::sqrt(solution.contact_area / numbers::PI);
+              // Hertz from the computed force: radius and peak pressure.
+              const double a_force =
+                std::cbrt(3 * solution.force * radius / (4 * modulus));
+              const double p_force =
+                3 * solution.force / (2 * numbers::PI * a_force * a_force);
+              const char *gap_name = variant == 0 ? "exact" : "screened";
+              pcout << "Half-space contact: indentation " << indentation << ", "
+                    << gap_name << " gap: force " << solution.force
+                    << " (Hertz " << f_hertz << ", relative error "
+                    << solution.force / f_hertz - 1 << "), contact radius " << a
+                    << " (Hertz " << a_hertz << "), peak pressure "
+                    << solution.peak_pressure << " (Hertz " << p_hertz << "), "
+                    << solution.active_cells << " cells in contact, "
+                    << solution.iterations << " iterations" << std::endl;
+              table << indentation << ' ' << gap_name << ' ' << solution.force
+                    << ' ' << f_hertz << ' ' << a << ' ' << a_hertz << ' '
+                    << solution.peak_pressure << ' ' << p_hertz << ' '
+                    << a_force << ' ' << p_force << ' ' << solution.active_cells
+                    << ' ' << solution.iterations << std::endl;
+              if (indentation == largest)
+                last_pressures[variant] = solution.pressure;
+            }
+        }
+
+      // The pressures at the largest indentation with the Hertz profile
+      // p0 sqrt(1 - r^2 / a^2).
+      const double  a_hertz = std::sqrt(radius * largest);
+      const double  p_hertz = 2 * modulus * a_hertz / (numbers::PI * radius);
+      std::ofstream csv(name + "_contact_pressure.csv");
+      csv << "u,v,r,pressure_exact_gap,pressure_screened_gap,hertz\n"
+          << std::setprecision(10);
+      for (unsigned int i = 0; i < n_cells; ++i)
+        {
+          const auto   uv = contact.centre(i);
+          const double r  = std::hypot(uv[0], uv[1]);
+          csv << uv[0] << ',' << uv[1] << ',' << r << ','
+              << last_pressures[0][i] << ',' << last_pressures[1][i] << ','
+              << (r < a_hertz ?
+                    p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
+                    0.)
+              << '\n';
         }
     }
 }

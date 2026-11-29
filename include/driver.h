@@ -90,6 +90,7 @@
 #include "bem_problem.h"
 #include "boundary_conditions.h"
 #include "computational_domain.h"
+#include "obstacle_distance.h"
 using namespace dealii;
 
 /**
@@ -161,6 +162,19 @@ public:
   void
   obstacle_distance_study();
 
+  /// Frictionless contact of the spherical body of the obstacle distance
+  /// study with the obstacle (Driver<dim>/Half-space contact), the body an
+  /// elastic half-space near the contact (HalfSpaceContact). From the last
+  /// position of the study, the body is pressed along the obstacle normal
+  /// until the undeformed surfaces overlap by each of the indentations; the
+  /// undeformed gap at the cells of the contact grid is the exact distance
+  /// to the obstacle mesh or d_kappa, plus the rigid approach (the gap of
+  /// the linearised kinematics, g0 + n.v). Both are compared with Hertz:
+  /// <Output file name>_contact.txt by indentation, and
+  /// _contact_pressure.csv, the pressures at the largest indentation.
+  void
+  half_space_contact_study(const ObstacleDistance &distance);
+
 protected:
   ConditionalOStream pcout;
 
@@ -193,6 +207,14 @@ protected:
   double                       contact_band          = 0.5;
   unsigned int                 probe_points          = 25;
   unsigned int                 near_quadrature_order = 24;
+
+  /// half-space contact (half_space_contact_study()): off without
+  /// indentations
+  std::vector<double> contact_indentations;
+  double              young_modulus           = 1;
+  double              poisson_ratio           = 0.3;
+  unsigned int        contact_grid_cells      = 64;
+  double              contact_grid_half_width = 0;
 
   /// the errors of component 0 from the last output_components()
   typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;
