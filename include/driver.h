@@ -242,6 +242,7 @@ protected:
   unsigned int        contact_refinement_levels = 4;
   double              contact_refinement_radius = 0.3;
   double              cap_height                = 0.5;
+  bool                write_contact_fields      = false;
 
   /// the errors of component 0 from the last output_components()
   typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;

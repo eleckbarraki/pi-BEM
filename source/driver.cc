@@ -200,6 +200,14 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "fraction of the radius, on the side away from the "
                       "obstacle, have their displacement prescribed: the "
                       "rigid approach towards the obstacle.");
+    prm.declare_entry(
+      "Write fields",
+      "false",
+      Patterns::Bool(),
+      "kelvin: write the cells of the body (<Output file name>_kelvin_mesh"
+      ".csv) and, for every indentation, the displacement of every cell with "
+      "the exact gap and the pressures of all the variants "
+      "(_kelvin_state_<k>.csv), for visualisation.");
   }
   prm.leave_subsection();
 }
@@ -255,6 +263,7 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     contact_refinement_levels = prm.get_integer("Contact refinement levels");
     contact_refinement_radius = prm.get_double("Contact refinement radius");
     cap_height                = prm.get_double("Cap height");
+    write_contact_fields      = prm.get_bool("Write fields");
   }
   prm.leave_subsection();
 
@@ -1135,8 +1144,8 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       // those whose gap exceeds the smallest by less than that.
       const auto near_contact = [&](const Point<3> &x, const double rho) {
         // The point of the sphere over x: cell centres lie inside it.
-        const Point<3> on_sphere = centre + radius / x.distance(centre) *
-                                              (x - centre);
+        const Point<3> on_sphere =
+          centre + radius / x.distance(centre) * (x - centre);
         return computational_domain.distance_to_surface(on_sphere).first -
                  reference <
                rho * rho / (2 * hertz);
@@ -1345,6 +1354,44 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       // The push that makes the exact surfaces overlap by the indentation at
       // the first contact.
       const double rate = -(push * normal);
+      // The cells of the body for visualisation: vertices, centre, normal,
+      // area, cap flag and candidate index.
+      std::vector<int> candidate_of(n_cells, -1);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        candidate_of[candidates[k]] = k;
+      if (write_contact_fields)
+        {
+          std::ofstream mesh(name + "_kelvin_mesh.csv");
+          mesh << "cell,x0,y0,z0,x1,y1,z1,x2,y2,z2,x3,y3,z3,cx,cy,cz,nx,ny,nz,"
+                  "area,cap,candidate\n"
+               << std::setprecision(12);
+          unsigned int i = 0;
+          for (const auto &cell : body.active_cell_iterators())
+            {
+              mesh << i;
+              for (const unsigned int v : cell->vertex_indices())
+                for (unsigned int d = 0; d < 3; ++d)
+                  mesh << ',' << cell->vertex(v)[d];
+              for (unsigned int d = 0; d < 3; ++d)
+                mesh << ',' << kelvin.centre(i)[d];
+              for (unsigned int d = 0; d < 3; ++d)
+                mesh << ',' << kelvin.normal(i)[d];
+              mesh << ',' << kelvin.area(i) << ',' << int(dirichlet[i]) << ','
+                   << candidate_of[i] << '\n';
+              ++i;
+            }
+          std::ofstream summary(name + "_kelvin_fields.txt");
+          summary << "# centre " << centre << "\n# radius " << radius
+                  << "\n# push " << push << "\n# normal " << normal
+                  << "\n# reference_gap " << reference << "\n# hertz_radius "
+                  << hertz << "\n# effective_modulus " << modulus
+                  << "\n# state indentation travel\n";
+          for (unsigned int k = 0; k < contact_indentations.size(); ++k)
+            summary << k << ' ' << contact_indentations[k] << ' '
+                    << (reference + contact_indentations[k]) / rate << '\n';
+        }
+      std::vector<std::vector<double>> state_pressures(5);
+      unsigned int                     state = 0;
       for (const double indentation : contact_indentations)
         for (unsigned int variant = 0; variant < 5; ++variant)
           {
@@ -1438,6 +1485,38 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
               }
             if (indentation == largest)
               last_pressures[variant] = solution.pressure;
+            state_pressures[variant] = solution.pressure;
+            if (write_contact_fields && variant == 4)
+              {
+                // The displacement of every cell with the exact gap: the cap
+                // moved, the pressures of the exact gap on the candidates.
+                std::vector<Tensor<1, 3>> prescribed(n_cells);
+                for (unsigned int i = 0; i < n_cells; ++i)
+                  if (dirichlet[i])
+                    prescribed[i] = travel * push;
+                  else if (candidate_of[i] >= 0)
+                    prescribed[i] = state_pressures[0][candidate_of[i]] *
+                                    exact_normal[candidate_of[i]];
+                const auto    unknowns = kelvin.solve(prescribed);
+                std::ofstream out(name + "_kelvin_state_" +
+                                  Utilities::int_to_string(state, 3) + ".csv");
+                out << "cell,ux,uy,uz,p_exact,p_screened,p_screened_normal,"
+                       "p_normalised,p_matched\n"
+                    << std::setprecision(10);
+                for (unsigned int i = 0; i < n_cells; ++i)
+                  {
+                    const Tensor<1, 3> u =
+                      dirichlet[i] ? travel * push : unknowns[i];
+                    out << i << ',' << u[0] << ',' << u[1] << ',' << u[2];
+                    for (unsigned int w = 0; w < 5; ++w)
+                      out << ','
+                          << (candidate_of[i] >= 0 ?
+                                state_pressures[w][candidate_of[i]] :
+                                0.);
+                    out << '\n';
+                  }
+                ++state;
+              }
           }
 
       // The pressures at the largest indentation, with Hertz's profile at
