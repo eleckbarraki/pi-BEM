@@ -266,13 +266,22 @@ public:
   Point<dim>                  body_sphere_centre;
   double                      body_sphere_radius = 0;
 
+  /// The rest of the grid, the obstacle, when its vertices also fit one
+  /// sphere: it gets the sphere as manifold (id obstacle_manifold_id), and
+  /// distance_to_surface() measures to the exact sphere.
+  bool                                obstacle_is_sphere = false;
+  Point<dim>                          obstacle_sphere_centre;
+  double                              obstacle_sphere_radius = 0;
+  static constexpr types::manifold_id obstacle_manifold_id   = 100;
+
   /// Translate body_tria rigidly, with its spherical manifold.
   void
   translate_body(const Tensor<1, dim> &shift);
 
   /// The distance from p to the surface of the active cells of tria, the
   /// cells taken as pairs of flat triangles through their vertices (exact
-  /// for flat cells), and the closest point.
+  /// for flat cells), and the closest point; for a spherical obstacle, to
+  /// the exact sphere.
   std::pair<double, Point<dim>>
   distance_to_surface(const Point<dim> &p) const;
 

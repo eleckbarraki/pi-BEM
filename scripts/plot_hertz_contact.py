@@ -66,13 +66,21 @@ def plot_kelvin(stem):
     rr = np.linspace(0, p['r'].max(), 400)
     ax1.plot(rr, np.where(rr < a, p0 * np.sqrt(np.clip(1 - rr**2 / a**2, 0, None)), 0), 'k-', lw=1.5, label='Hertz at the computed force')
     ax1.plot(p['r'], p['pressure_exact_gap'], 'o', ms=3, mfc='none', label='Kelvin BEM, exact gap')
-    ax1.plot(p['r'], p['pressure_screened_gap'], '.', ms=2.5, label='Kelvin BEM, screened gap')
+    ax1.plot(p['r'], p['pressure_screened_gap'], '.', ms=2.5, label='Kelvin BEM, screened gap (A)')
+    if 'pressure_normalised_gap_and_normal' in p.dtype.names:
+        ax1.plot(p['r'], p['pressure_normalised_gap_and_normal'], 'x', ms=2.5,
+                 label='Kelvin BEM, d/|grad d| and field normal (B)')
     ax1.set_xlabel('distance from the contact point r'); ax1.set_ylabel('pressure p')
     ax1.set_title(f'finite sphere, force {F:.3g}'); ax1.legend(fontsize=8)
     d = np.array([row[0] for row in t if row[1] == 'exact']); f = np.array([row[2] for row in t if row[1] == 'exact'])
     dd = np.logspace(np.log10(d.min() / 1.5), np.log10(d.max() * 1.5), 100)
-    ax2.loglog(dd, 4 / 3 * E * np.sqrt(R) * dd**1.5, 'k-', lw=1.2, label='Hertz F(δ), half-space')
-    ax2.loglog(d, f, 'o', mfc='none', label='Kelvin BEM, approach of the cap')
+    ax2.loglog(dd, 4 / 3 * E * np.sqrt(R) * dd**1.5, 'k-', lw=1.2, label='Hertz F(δ), radius R* of the header')
+    ax2.loglog(d, f, 'o', mfc='none', label='Kelvin BEM, exact gap')
+    for var, mark in (('screened', '.'), ('normalised+normal', 'x')):
+        rows = [row for row in t if row[1] == var]
+        if rows:
+            ax2.loglog([row[0] for row in rows], [row[2] for row in rows], mark,
+                       label=f'Kelvin BEM, {var}')
     ax2.set_xlabel('indentation δ'); ax2.set_ylabel('force F'); ax2.legend(fontsize=8)
     ax2.set_title('force against indentation')
     fig.tight_layout(); fig.savefig(stem + '_kelvin_hertz.png', dpi=130)

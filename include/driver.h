@@ -172,6 +172,12 @@ public:
   /// the linearised kinematics, g0 + n.v). Both are compared with Hertz:
   /// <Output file name>_contact.txt by indentation, and
   /// _contact_pressure.csv, the pressures at the largest indentation.
+  /// The radius of Hertz's formulas: the body sphere's, combined with that
+  /// of a spherical obstacle, 1/R* = 1/R1 -+ 1/R2, minus when the body is
+  /// inside it (conformal contact).
+  double
+  hertz_radius() const;
+
   void
   half_space_contact_study(const ObstacleDistance &distance);
 

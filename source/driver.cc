@@ -755,6 +755,16 @@ Driver<dim>::obstacle_distance_study()
 
           double min_distance = std::numeric_limits<double>::max();
           double band_abs = 0, band_rel = 0, band_angle = 0, band_norm = 0;
+          // Against the exact screened field of a spherical cavity,
+          // phi = R sinh(kappa r) / (r sinh(kappa R)): the error of the
+          // boundary elements, the bias of the screening, and the error of
+          // the normalised gap d_kappa / |grad d_kappa|.
+          const bool cavity =
+            computational_domain.obstacle_is_sphere &&
+            (!sphere || computational_domain.body_sphere_centre.distance(
+                          computational_domain.obstacle_sphere_centre) <
+                          computational_domain.obstacle_sphere_radius);
+          double       band_bem = 0, band_bias = 0, band_normalised = 0;
           unsigned int band_points = 0, nonpositive = 0;
           for (unsigned int i = 0; i < points.size(); ++i)
             if (used[i])
@@ -772,6 +782,29 @@ Driver<dim>::obstacle_distance_study()
                     ++band_points;
                     band_abs = std::max(band_abs, error);
                     band_rel = std::max(band_rel, error / exact[i]);
+                    if (cavity)
+                      {
+                        const double R =
+                          computational_domain.obstacle_sphere_radius;
+                        const double r = points[i].distance(
+                          computational_domain.obstacle_sphere_centre);
+                        const double exact_phi =
+                          R / r * std::exp(kappa * (r - R)) *
+                          (1 - std::exp(-2 * kappa * r)) /
+                          (1 - std::exp(-2 * kappa * R));
+                        const double exact_d = -std::log(exact_phi) / kappa;
+                        band_bem =
+                          std::max(band_bem,
+                                   std::abs(values[i].distance - exact_d));
+                        band_bias =
+                          std::max(band_bias, std::abs(exact_d - exact[i]));
+                        band_normalised =
+                          std::max(band_normalised,
+                                   std::abs(
+                                     values[i].distance /
+                                       values[i].distance_gradient.norm() -
+                                     exact[i]));
+                      }
                     // Strategy B: the normal from grad d_kappa, of unit
                     // length up to the screening bias.
                     const Tensor<1, 3> &gradient = values[i].distance_gradient;
@@ -801,6 +834,13 @@ Driver<dim>::obstacle_distance_study()
                 << "the exact normal " << band_angle
                 << " degrees, largest | |grad d_kappa| - 1 | " << band_norm
                 << std::endl;
+          if (cavity)
+            pcout << "Obstacle distance: position " << k
+                  << ", against the exact screened field of the cavity in the "
+                  << "band: largest error of the boundary elements " << band_bem
+                  << ", largest bias of the screening " << band_bias
+                  << ", largest error of d_kappa / |grad "
+                  << "d_kappa| " << band_normalised << std::endl;
 
           if (this_mpi_process == 0)
             {
@@ -869,6 +909,20 @@ Driver<dim>::obstacle_distance_study()
 }
 
 template <int dim>
+double
+Driver<dim>::hertz_radius() const
+{
+  const double radius = computational_domain.body_sphere_radius;
+  if (!computational_domain.obstacle_is_sphere)
+    return radius;
+  const double obstacle = computational_domain.obstacle_sphere_radius;
+  const bool   concave =
+    computational_domain.body_sphere_centre.distance(
+      computational_domain.obstacle_sphere_centre) < obstacle;
+  return 1. / (1. / radius + (concave ? -1. : 1.) / obstacle);
+}
+
+template <int dim>
 void
 Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
 {
@@ -891,6 +945,9 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
       // position, the last of the study.
       const Tensor<1, 3> normal    = (centre - on_obstacle) / to_centre;
       const double       reference = to_centre - radius;
+      // Hertz's radius: the sphere's, or its combination with that of a
+      // spherical obstacle, concave when the body is inside it.
+      const double hertz = hertz_radius();
       AssertThrow(reference > 0,
                   ExcMessage("The half-space contact starts from a position "
                              "where the body does not touch the obstacle."));
@@ -909,7 +966,7 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
                                                contact_indentations.end());
       const double half_width = contact_grid_half_width > 0 ?
                                   contact_grid_half_width :
-                                  1.25 * std::sqrt(radius * largest);
+                                  1.25 * std::sqrt(hertz * largest);
       AssertThrow(half_width < radius / 2,
                   ExcMessage("The contact grid is not small against the "
                              "sphere: the half-space model does not hold."));
@@ -943,8 +1000,9 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
         return;
 
       std::ofstream table(name + "_contact.txt");
-      table << "# E* " << modulus << ", R " << radius << ", grid "
-            << contact_grid_cells << "^2, half width " << half_width
+      table << "# E* " << modulus << ", R " << hertz << ", sphere radius "
+            << radius << ", grid " << contact_grid_cells << "^2, half width "
+            << half_width
             << "\n# indentation gap force hertz_force contact_radius "
                "hertz_radius peak_pressure hertz_peak radius_from_force "
                "peak_from_force active_cells iterations\n"
@@ -954,10 +1012,10 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
       for (const double indentation : contact_indentations)
         {
           // Hertz, rigid flat and elastic sphere.
-          const double a_hertz = std::sqrt(radius * indentation);
+          const double a_hertz = std::sqrt(hertz * indentation);
           const double f_hertz =
-            4. / 3. * modulus * std::sqrt(radius) * std::pow(indentation, 1.5);
-          const double p_hertz = 2 * modulus * a_hertz / (numbers::PI * radius);
+            4. / 3. * modulus * std::sqrt(hertz) * std::pow(indentation, 1.5);
+          const double p_hertz = 2 * modulus * a_hertz / (numbers::PI * hertz);
           for (unsigned int variant = 0; variant < 2; ++variant)
             {
               // The rigid approach that makes the exact surfaces overlap by
@@ -974,7 +1032,7 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
               const double a = std::sqrt(solution.contact_area / numbers::PI);
               // Hertz from the computed force: radius and peak pressure.
               const double a_force =
-                std::cbrt(3 * solution.force * radius / (4 * modulus));
+                std::cbrt(3 * solution.force * hertz / (4 * modulus));
               const double p_force =
                 3 * solution.force / (2 * numbers::PI * a_force * a_force);
               const char *gap_name = variant == 0 ? "exact" : "screened";
@@ -998,8 +1056,8 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
 
       // The pressures at the largest indentation with the Hertz profile
       // p0 sqrt(1 - r^2 / a^2).
-      const double  a_hertz = std::sqrt(radius * largest);
-      const double  p_hertz = 2 * modulus * a_hertz / (numbers::PI * radius);
+      const double  a_hertz = std::sqrt(hertz * largest);
+      const double  p_hertz = 2 * modulus * a_hertz / (numbers::PI * hertz);
       std::ofstream csv(name + "_contact_pressure.csv");
       csv << "u,v,r,pressure_exact_gap,pressure_screened_gap,hertz\n"
           << std::setprecision(10);
@@ -1041,6 +1099,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                   ExcMessage("The Kelvin contact starts from a position "
                              "where the body does not touch the obstacle."));
       const Point<3> contact_point = centre - radius * normal;
+      const double   hertz         = hertz_radius();
 
       // The body refined about its contact point.
       auto &body = computational_domain.body_tria;
@@ -1063,7 +1122,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       // indentation from the contact point.
       const double largest = *std::max_element(contact_indentations.begin(),
                                                contact_indentations.end());
-      const double reach   = 1.4 * std::sqrt(radius * largest);
+      const double reach   = 1.4 * std::sqrt(hertz * largest);
       std::vector<unsigned int> candidates;
       std::vector<bool>         dirichlet(n_cells, false);
       double                    smallest_cell = 1e300;
@@ -1086,21 +1145,25 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       // centres; the normal of Strategy B is grad d_kappa / |grad d_kappa|.
       const auto                screened = distance.evaluate(points, true);
       std::vector<Tensor<1, 3>> field_normal(n_candidates);
-      double                    largest_angle = 0;
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        field_normal[k] =
+          screened[k].distance_gradient / screened[k].distance_gradient.norm();
+      // The exact gap and the exact obstacle normal at each cell, from its
+      // closest point of the obstacle (Strategy A on a curved obstacle).
+      std::vector<double>       exact(n_candidates);
+      std::vector<Tensor<1, 3>> exact_normal(n_candidates);
+      double                    largest_gap_error = 0, largest_angle = 0;
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
-          field_normal[k] = screened[k].distance_gradient /
-                            screened[k].distance_gradient.norm();
+          const auto [d, closest] =
+            computational_domain.distance_to_surface(points[k]);
+          exact[k]        = d;
+          exact_normal[k] = (points[k] - closest) / d;
           largest_angle =
             std::max(largest_angle,
-                     std::acos(std::min(1., field_normal[k] * normal)) * 180 /
-                       numbers::PI);
-        }
-      std::vector<double> exact(n_candidates);
-      double              largest_gap_error = 0;
-      for (unsigned int k = 0; k < n_candidates; ++k)
-        {
-          exact[k] = computational_domain.distance_to_surface(points[k]).first;
+                     std::acos(
+                       std::min(1., field_normal[k] * exact_normal[k])) *
+                       180 / numbers::PI);
           largest_gap_error =
             std::max(largest_gap_error,
                      std::abs(screened[k].distance - exact[k]));
@@ -1112,8 +1175,8 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             << reach << " of the contact point, the smallest of size "
             << smallest_cell << "; largest error of the screened gap there "
             << largest_gap_error << ", largest angle of the normal from "
-            << "grad d_kappa to the obstacle normal " << largest_angle
-            << " degrees" << std::endl;
+            << "grad d_kappa to the exact one " << largest_angle << " degrees"
+            << std::endl;
 
       if (this_mpi_process != 0)
         return;
@@ -1172,17 +1235,15 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       std::vector<double> areas(n_candidates);
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
-          approach_gap[k] = normal * moved[candidates[k]];
+          approach_gap[k] = exact_normal[k] * moved[candidates[k]];
           areas[k]        = kelvin.area(candidates[k]);
         }
       const auto response =
-        kelvin.responses(candidates,
-                         std::vector<Tensor<1, 3>>(n_candidates, normal),
-                         candidates);
+        kelvin.responses(candidates, exact_normal, candidates);
       std::vector<double> compliance(n_candidates * n_candidates);
       for (unsigned int j = 0; j < n_candidates; ++j)
         for (unsigned int i = 0; i < n_candidates; ++i)
-          compliance[i * n_candidates + j] = normal * response[j][i];
+          compliance[i * n_candidates + j] = exact_normal[i] * response[j][i];
       // Strategy B: the pressure along the normal of each cell from the
       // screened field, and the gap measured along it.
       std::vector<double> field_approach_gap(n_candidates);
@@ -1207,28 +1268,37 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
 
       std::ofstream table(name + "_kelvin_contact.txt");
       table << "# E " << young_modulus << ", nu " << poisson_ratio << ", E* "
-            << modulus << ", R " << radius << ", " << n_cells << " cells, "
-            << n_candidates << " candidates\n# indentation gap force "
+            << modulus << ", R " << hertz << ", sphere radius " << radius
+            << ", " << n_cells << " cells, " << n_candidates
+            << " candidates\n# indentation gap force "
             << "hertz_force_at_indentation contact_radius "
             << "hertz_radius_at_force peak_pressure hertz_peak_at_force "
             << "active_cells iterations\n"
             << std::setprecision(10);
-      std::vector<std::vector<double>> last_pressures(3);
+      std::vector<std::vector<double>> last_pressures(4);
       double                           last_force = 0;
       for (const double indentation : contact_indentations)
-        for (unsigned int variant = 0; variant < 3; ++variant)
+        for (unsigned int variant = 0; variant < 4; ++variant)
           {
             // The cap moved by the gap of the reference position plus the
             // indentation. Variants: exact gap, screened gap (both with the
-            // obstacle normal, Strategy A), screened gap and normal
-            // (Strategy B).
+            // exact obstacle normals, Strategy A), screened gap and normal
+            // (Strategy B), and the gap normalised by the length of its
+            // gradient, d_kappa / |grad d_kappa| (report, remark 11.12), with
+            // that normal: all the data of the screened field.
             const double        travel = reference + indentation;
-            const bool          field  = variant == 2;
+            const bool          field  = variant >= 2;
             std::vector<double> gap(n_candidates);
             for (unsigned int k = 0; k < n_candidates; ++k)
-              gap[k] =
-                (variant == 0 ? exact[k] : screened[k].distance) +
-                travel * (field ? field_approach_gap[k] : approach_gap[k]);
+              {
+                const double g0 =
+                  variant == 0 ? exact[k] :
+                  variant == 3 ? screened[k].distance /
+                                   screened[k].distance_gradient.norm() :
+                                 screened[k].distance;
+                gap[k] = g0 + travel * (field ? field_approach_gap[k] :
+                                                approach_gap[k]);
+              }
             const std::vector<double> &matrix =
               field ? field_compliance : compliance;
             const auto solution = solve_signorini(
@@ -1243,14 +1313,15 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                                    "converge."));
             const double a = std::sqrt(solution.contact_area / numbers::PI);
             const double a_force =
-              std::cbrt(3 * solution.force * radius / (4 * modulus));
+              std::cbrt(3 * solution.force * hertz / (4 * modulus));
             const double p_force =
               3 * solution.force / (2 * numbers::PI * a_force * a_force);
-            const double f_indentation = 4. / 3. * modulus * std::sqrt(radius) *
-                                         std::pow(indentation, 1.5);
+            const double f_indentation =
+              4. / 3. * modulus * std::sqrt(hertz) * std::pow(indentation, 1.5);
             const char *gap_name = variant == 0 ? "exact" :
                                    variant == 1 ? "screened" :
-                                                  "screened+normal";
+                                   variant == 2 ? "screened+normal" :
+                                                  "normalised+normal";
             pcout << "Kelvin contact: indentation " << indentation << ", "
                   << gap_name << " gap: force " << solution.force
                   << " (Hertz at the indentation " << f_indentation
@@ -1276,12 +1347,13 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
 
       // The pressures at the largest indentation, with Hertz's profile at
       // the force of the exact gap.
-      const double a_hertz = std::cbrt(3 * last_force * radius / (4 * modulus));
+      const double a_hertz = std::cbrt(3 * last_force * hertz / (4 * modulus));
       const double p_hertz =
         3 * last_force / (2 * numbers::PI * a_hertz * a_hertz);
       std::ofstream csv(name + "_kelvin_contact_pressure.csv");
       csv << "u,v,r,area,pressure_exact_gap,pressure_screened_gap,"
-             "pressure_screened_gap_and_normal,hertz\n"
+             "pressure_screened_gap_and_normal,"
+             "pressure_normalised_gap_and_normal,hertz\n"
           << std::setprecision(10);
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
@@ -1290,7 +1362,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
           const double       r = std::hypot(u, v);
           csv << u << ',' << v << ',' << r << ',' << areas[k] << ','
               << last_pressures[0][k] << ',' << last_pressures[1][k] << ','
-              << last_pressures[2][k] << ','
+              << last_pressures[2][k] << ',' << last_pressures[3][k] << ','
               << (r < a_hertz ?
                     p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
                     0.)

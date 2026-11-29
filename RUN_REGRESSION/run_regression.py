@@ -91,6 +91,13 @@ QUANTITIES = {
                      'six'),
     'normal_angle': (r'largest angle to the exact normal (\S+) degrees',
                      'six'),
+    'cavity_bem_error': (r'largest error of the boundary elements (\S+),',
+                         'six'),
+    'cavity_normalised_error': (r'largest error of d_kappa / \|grad d_kappa\| '
+                                r'(\S+)', 'six'),
+    'kelvin_peak_normalised': (r'normalised\+normal gap: force .* peak '
+                               r'pressure \S+ \(Hertz at the force \S+, '
+                               r'relative error (\S+)\)', 'six'),
     'kelvin_peak_strategy_b': (r'screened\+normal gap: force .* peak pressure '
                                r'\S+ \(Hertz at the force \S+, relative '
                                r'error (\S+)\)', 'six'),
@@ -472,6 +479,14 @@ CASES = {
     'kelvin_contact': ('sphere_box_kelvin_contact.prm', {},
                        ['kelvin_check', 'kelvin_radius', 'kelvin_peak',
                         'kelvin_peak_strategy_b']),
+    # A curved obstacle with exact answers: the sphere inside a spherical
+    # cavity of radius 2, the screened field against R sinh(kappa r) / (r
+    # sinh(kappa R)), and the conformal contact against Hertz with R* = 2,
+    # with the exact gap and with d_kappa / |grad d_kappa| and the normal of
+    # the field (Strategy B, report remark 11.12).
+    'cavity_kelvin_contact': ('sphere_in_cavity_kelvin_contact.prm', {},
+                              ['cavity_bem_error', 'cavity_normalised_error',
+                               'kelvin_peak', 'kelvin_peak_normalised']),
     'complex_galerkin_dirichlet': ('sphere_complex_galerkin.prm',
                                    dict(GALERKIN_COMPLEX,
                                         **{'Dirichlet boundary ids': '1,2',

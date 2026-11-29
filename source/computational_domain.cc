@@ -996,12 +996,16 @@ ComputationalDomain<3>::load_cad_objects()
   if (attach_flat_manifold_to_manifold_ids_with_unset_manifold)
     {
       FlatManifold<2, 3> flat_manifold_default;
+      // Manifolds attached before, the spherical ones of read_domain(), of
+      // a spherical obstacle, stay.
+      const std::vector<types::manifold_id> attached = tria.get_manifold_ids();
       for (std::set<unsigned int>::iterator it = detected_manifold_ids.begin();
            it != detected_manifold_ids.end();
            it++)
         {
-          // The spherical manifold that read_domain() attached stays.
-          if (used_spherical_manifold && *it == 0)
+          if ((used_spherical_manifold && *it == 0) ||
+              std::find(attached.begin(), attached.end(), *it) !=
+                attached.end())
             continue;
           pcout << "Manifold_id detected: " << *it << std::endl;
           tria.set_manifold(*it, flat_manifold_default);
@@ -2593,50 +2597,63 @@ ComputationalDomain<dim>::split_body_from(
           }
     }
 
-  // A sphere through the vertices of the body: |x|^2 = 2 c.x + (R^2 -
+  // A sphere through the vertices of each part: |x|^2 = 2 c.x + (R^2 -
   // |c|^2) is linear in c and the last term, solved in the least-squares
-  // sense.
-  const std::vector<Point<dim>> &points = vertices[1];
-  FullMatrix<double>             normal_matrix(dim + 1, dim + 1);
-  Vector<double>                 rhs(dim + 1), solution(dim + 1);
-  for (const auto &p : points)
-    {
-      double row[dim + 1];
-      for (unsigned int d = 0; d < dim; ++d)
-        row[d] = 2 * p[d];
-      row[dim] = 1;
-      for (unsigned int i = 0; i <= dim; ++i)
-        {
-          rhs(i) += row[i] * p.norm_square();
-          for (unsigned int j = 0; j <= dim; ++j)
-            normal_matrix(i, j) += row[i] * row[j];
-        }
-    }
-  body_is_sphere = false;
-  if (points.size() > dim + 1)
-    {
-      normal_matrix.gauss_jordan();
-      normal_matrix.vmult(solution, rhs);
-      for (unsigned int d = 0; d < dim; ++d)
-        body_sphere_centre[d] = solution(d);
-      const double radius_square =
-        solution(dim) + body_sphere_centre.norm_square();
-      if (radius_square > 0)
-        {
-          body_sphere_radius = std::sqrt(radius_square);
-          double deviation   = 0;
-          for (const auto &p : points)
-            deviation = std::max(deviation,
-                                 std::abs(p.distance(body_sphere_centre) -
-                                          body_sphere_radius));
-          body_is_sphere = deviation < 1e-6 * body_sphere_radius;
-        }
-    }
+  // sense; a sphere if every vertex is on it to 1e-6 of the radius.
+  const auto fit_sphere = [](const std::vector<Point<dim>> &points,
+                             Point<dim>                    &centre,
+                             double                        &radius) {
+    FullMatrix<double> normal_matrix(dim + 1, dim + 1);
+    Vector<double>     rhs(dim + 1), solution(dim + 1);
+    for (const auto &p : points)
+      {
+        double row[dim + 1];
+        for (unsigned int d = 0; d < dim; ++d)
+          row[d] = 2 * p[d];
+        row[dim] = 1;
+        for (unsigned int i = 0; i <= dim; ++i)
+          {
+            rhs(i) += row[i] * p.norm_square();
+            for (unsigned int j = 0; j <= dim; ++j)
+              normal_matrix(i, j) += row[i] * row[j];
+          }
+      }
+    if (points.size() <= dim + 1)
+      return false;
+    normal_matrix.gauss_jordan();
+    normal_matrix.vmult(solution, rhs);
+    for (unsigned int d = 0; d < dim; ++d)
+      centre[d] = solution(d);
+    const double radius_square = solution(dim) + centre.norm_square();
+    if (!(radius_square > 0))
+      return false;
+    radius           = std::sqrt(radius_square);
+    double deviation = 0;
+    for (const auto &p : points)
+      deviation = std::max(deviation, std::abs(p.distance(centre) - radius));
+    return deviation < 1e-6 * radius;
+  };
+  body_is_sphere =
+    fit_sphere(vertices[1], body_sphere_centre, body_sphere_radius);
   if (body_is_sphere)
     {
       body_tria.set_all_manifold_ids(0);
       body_tria.set_manifold(
         0, SphericalManifold<dim - 1, dim>(body_sphere_centre));
+    }
+  // An obstacle on one sphere: its manifold, under an id that the material
+  // ids of read_domain() do not touch, and its exact distance.
+  obstacle_is_sphere =
+    fit_sphere(vertices[0], obstacle_sphere_centre, obstacle_sphere_radius);
+  if (obstacle_is_sphere)
+    {
+      tria.set_all_manifold_ids(obstacle_manifold_id);
+      tria.set_manifold(obstacle_manifold_id,
+                        SphericalManifold<dim - 1, dim>(
+                          obstacle_sphere_centre));
+      pcout << "Obstacle: a sphere of centre " << obstacle_sphere_centre
+            << " and radius " << obstacle_sphere_radius
+            << ", distances to it exact" << std::endl;
     }
 
   pcout << "Body kept apart: " << cells[1].size() << " cells of the material"
@@ -2667,6 +2684,16 @@ template <int dim>
 std::pair<double, Point<dim>>
 ComputationalDomain<dim>::distance_to_surface(const Point<dim> &p) const
 {
+  if (obstacle_is_sphere)
+    {
+      const Tensor<1, dim> radial = p - obstacle_sphere_centre;
+      const double         r      = radial.norm();
+      AssertThrow(r > 0,
+                  ExcMessage("The distance to a sphere from its centre has "
+                             "no closest point."));
+      return {std::abs(r - obstacle_sphere_radius),
+              obstacle_sphere_centre + obstacle_sphere_radius / r * radial};
+    }
   double     distance = std::numeric_limits<double>::max();
   Point<dim> closest;
   for (const auto &cell : tria.active_cell_iterators())

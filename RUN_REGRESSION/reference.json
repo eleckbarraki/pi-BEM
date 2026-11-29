@@ -1,4 +1,10 @@
 {
+ "cavity_kelvin_contact": {
+  "cavity_bem_error": "7.44625e-06",
+  "cavity_normalised_error": "0.00486926",
+  "kelvin_peak": "0.00209667",
+  "kelvin_peak_normalised": "-0.00462351"
+ },
  "collocation_q1": {
   "flux": "0.0708263",
   "gradient": "0.301983",
