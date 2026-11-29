@@ -1,9 +1,10 @@
 {
  "cavity_kelvin_contact": {
   "cavity_bem_error": "7.44625e-06",
-  "cavity_normalised_error": "0.00486926",
+  "cavity_normalised_error": "0.00487338",
   "kelvin_peak": "0.00209667",
-  "kelvin_peak_normalised": "-0.00462351"
+  "kelvin_peak_normalised": "-0.00461168",
+  "matched_error": "0.00395961"
  },
  "collocation_q1": {
   "flux": "0.0708263",
@@ -104,6 +105,12 @@
   "gradient": "8.32409e+33",
   "iterations": "25",
   "rhs_norm": "2.547026117757465e+32"
+ },
+ "edge_kelvin_contact": {
+  "contacts": "2",
+  "kelvin_peak_normalised": "0.0365172",
+  "kelvin_radius": "0.0550086",
+  "matched_error": "0.0827377"
  },
  "half_space_contact": {
   "contact_force_exact": "-2.17387e-05",

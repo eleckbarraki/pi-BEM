@@ -55,8 +55,11 @@ using namespace dealii;
  *   six points no longer suffice, are taken out of the sum and integrated
  *   as in the direct way.
  *
- * The gradient is a central difference of phi with a step of a quarter of
- * the distance, at most 1e-3: truncation about (kappa h)^2 / 6, relative.
+ * The gradient of phi is integrated with it in the direct way, from the
+ * gradients of the kernels; the multipole way, whose screened expansions
+ * give potentials only, takes a central difference with a step of a
+ * quarter of the distance, at most 1e-3: truncation about (kappa h)^2 / 6,
+ * relative.
  *
  * The evaluator is built once from a solution and queried at any points:
  * moving the other body rigidly needs no new solve.
@@ -104,6 +107,13 @@ public:
   evaluate(const std::vector<Point<3>> &points,
            const bool                   with_gradient = false) const;
 
+  /// The boundary slope a(y) = q(y) / kappa of the field at points y of the
+  /// obstacle, q the computed flux out of the region: the factor of the
+  /// matched gap d_kappa(x) / a(pi(x)) of the report (proposition 11.11),
+  /// pi(x) the closest point. Not collective: every process holds the flux.
+  std::vector<double>
+  boundary_slopes(const std::vector<Point<3>> &points) const;
+
   /// The orientation sigma of the mesh normals.
   double
   orientation() const
@@ -114,20 +124,23 @@ public:
 private:
   /// phi at the points, directly or by the multipole method.
   std::vector<double>
-  potentials(const std::vector<Point<3>> &points) const;
+  potentials(const std::vector<Point<3>> &points,
+             std::vector<Tensor<1, 3>>   *gradients = nullptr) const;
 
   /// The cells within two diameters of x (the near list of the multipole
   /// way), from the buckets of their centres.
   std::vector<unsigned int>
   near_cells(const Point<3> &x) const;
 
-  const Vector<double>                       trace;
-  const Vector<double>                       flux;
-  const double                               kappa;
-  const MPI_Comm                             comm;
-  const AdditionalData                       data;
-  double                                     sigma = 1;
-  std::unique_ptr<SurfacePotentialEvaluator> evaluator;
+  const Mapping<2, 3>                                &mapping;
+  std::vector<DoFHandler<2, 3>::active_cell_iterator> cell_iterators;
+  const Vector<double>                                trace;
+  const Vector<double>                                flux;
+  const double                                        kappa;
+  const MPI_Comm                                      comm;
+  const AdditionalData                                data;
+  double                                              sigma = 1;
+  std::unique_ptr<SurfacePotentialEvaluator>          evaluator;
 
   /// The multipole way: the Gauss points of the cells with their charges
   /// w q / 4 pi and dipoles -w phi n / 4 pi, the first source of each cell,

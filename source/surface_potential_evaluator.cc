@@ -668,6 +668,20 @@ SurfacePotentialEvaluator::add(const Point<3>     &x,
   values.double_layer += -(r * y.normal) * g3 * (E * y.trace - trace_at_x);
   // dG/dn_x = E (y - x).n_x / (4 pi r^3), the kernel of the adjoint.
   values.adjoint_double_layer += (r * normal) * g3 * E * y.flux;
+  if (wants_gradient)
+    {
+      // grad_x G = E r / (4 pi l^3), r = y - x; grad_x of dG/dn_y = (x -
+      // y).n_y E / (4 pi l^3) is [E n_y - (r.n_y) r (3 E + kappa^2 l^2
+      // e^(-kappa l)) / l^2] / (4 pi l^3).
+      const double rn = r * y.normal;
+      values.single_layer_gradient += (g3 * E * y.flux) * r;
+      values.double_layer_gradient +=
+        (g3 * y.trace) *
+        (E * y.normal -
+         (rn * (3 * E + screening * screening * distance * distance * decay) /
+          (distance * distance)) *
+           r);
+    }
   if (wants_curl)
     {
       values.curl_single_layer += g * y.curl_density;

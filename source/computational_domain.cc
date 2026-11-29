@@ -199,9 +199,11 @@ ComputationalDomain<dim>::declare_parameters(ParameterHandler &prm)
                     "",
                     Patterns::List(Patterns::Integer(0)));
 
+  // One point, or several one after the other (the distance is that to
+  // the nearest), for bodies touching in more than one place.
   prm.declare_entry("Graded refinement focus",
                     dim == 2 ? "0,0" : "0,0,0",
-                    Patterns::List(Patterns::Double(), dim, dim));
+                    Patterns::List(Patterns::Double(), dim));
 
   prm.declare_entry("Graded refinement size ratio",
                     "0.5",
@@ -315,11 +317,15 @@ ComputationalDomain<dim>::parse_parameters(ParameterHandler &prm)
   {
     const std::vector<std::string> focus =
       Utilities::split_string_list(prm.get("Graded refinement focus"));
-    AssertThrow(focus.size() == dim,
+    AssertThrow(focus.size() % dim == 0,
                 ExcMessage("Graded refinement focus needs one coordinate per "
-                           "space dimension."));
-    for (unsigned int d = 0; d < dim; ++d)
-      graded_refinement_focus[d] = Utilities::string_to_double(focus[d]);
+                           "space dimension for each point."));
+    graded_refinement_foci.resize(focus.size() / dim);
+    for (unsigned int k = 0; k < graded_refinement_foci.size(); ++k)
+      for (unsigned int d = 0; d < dim; ++d)
+        graded_refinement_foci[k][d] =
+          Utilities::string_to_double(focus[dim * k + d]);
+    graded_refinement_focus = graded_refinement_foci[0];
   }
   graded_refinement_size_ratio = prm.get_double("Graded refinement size ratio");
   graded_refinement_minimum_size =
@@ -1787,8 +1793,9 @@ ComputationalDomain<dim>::refine_and_resize_by_level(
           for (const auto &cell : tria.active_cell_iterators())
             if (graded_refinement_material_ids.count(cell->material_id()) > 0)
               {
-                const double distance =
-                  graded_refinement_focus.distance(cell->center());
+                double distance = std::numeric_limits<double>::max();
+                for (const auto &focus : graded_refinement_foci)
+                  distance = std::min(distance, focus.distance(cell->center()));
                 const double target =
                   std::max(graded_refinement_minimum_size,
                            graded_refinement_size_ratio *

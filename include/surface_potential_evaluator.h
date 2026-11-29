@@ -80,6 +80,11 @@ public:
     /// V (n phi): only with a trace gradient and kappa > 0, for the term
     /// kappa^2 (n_x . n_y) of the screened hypersingular operator.
     Tensor<1, 3> normal_single_layer;
+    /// With set_gradients(true), for x off the surface: grad_x V q (x) and
+    /// grad_x of int dG/dn_y (x, y) phi(y) dy, the double layer without
+    /// the subtraction of the trace at x.
+    Tensor<1, 3> single_layer_gradient;
+    Tensor<1, 3> double_layer_gradient;
   };
 
   struct Geometry
@@ -121,6 +126,14 @@ public:
   n_cells() const
   {
     return cells.size();
+  }
+
+  /// Also compute the gradients with respect to x of the single and double
+  /// layers, at points off the surface.
+  void
+  set_gradients(const bool flag)
+  {
+    wants_gradient = flag;
   }
 
   /// Geometry of a cell at a reference point.
@@ -254,6 +267,7 @@ private:
   const unsigned int      maximum_depth;
   const double            screening;
   const bool              wants_curl;
+  bool                    wants_gradient = false;
 
   std::vector<double> lagrange_nodes;
   /// The Lagrange bases through lagrange_nodes and shape_nodes in monomial

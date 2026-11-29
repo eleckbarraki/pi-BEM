@@ -93,6 +93,8 @@ QUANTITIES = {
                      'six'),
     'cavity_bem_error': (r'largest error of the boundary elements (\S+),',
                          'six'),
+    'contacts': (r'candidate cells in (\d+) contact\(s\)', 'exact'),
+    'matched_error': (r'of d_kappa / a\(pi\(x\)\) (\S+)', 'six'),
     'cavity_normalised_error': (r'largest error of d_kappa / \|grad d_kappa\| '
                                 r'(\S+)', 'six'),
     'kelvin_peak_normalised': (r'normalised\+normal gap: force .* peak '
@@ -485,8 +487,14 @@ CASES = {
     # with the exact gap and with d_kappa / |grad d_kappa| and the normal of
     # the field (Strategy B, report remark 11.12).
     'cavity_kelvin_contact': ('sphere_in_cavity_kelvin_contact.prm', {},
-                              ['cavity_bem_error', 'cavity_normalised_error',
+                              ['cavity_bem_error', 'cavity_normalised_error', 'matched_error',
                                'kelvin_peak', 'kelvin_peak_normalised']),
+    # The sphere in the corner of the box, 0.005 from its bottom and from a
+    # side: two contacts at once, each against Hertz; the screened problem
+    # through the Galerkin FMM on the box graded towards both contacts.
+    'edge_kelvin_contact': ('sphere_box_edge_kelvin_contact.prm', {},
+                            ['contacts', 'matched_error', 'kelvin_radius',
+                             'kelvin_peak_normalised']),
     'complex_galerkin_dirichlet': ('sphere_complex_galerkin.prm',
                                    dict(GALERKIN_COMPLEX,
                                         **{'Dirichlet boundary ids': '1,2',

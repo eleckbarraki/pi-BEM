@@ -371,6 +371,8 @@ public:
   std::set<types::material_id> graded_refinement_material_ids;
 
   Point<dim> graded_refinement_focus;
+  /// all the focus points, the first being graded_refinement_focus
+  std::vector<Point<dim>> graded_refinement_foci;
 
   double graded_refinement_size_ratio;
 

@@ -19,7 +19,8 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
                                    const double            kappa,
                                    const MPI_Comm          comm,
                                    const AdditionalData   &data)
-  : trace(trace)
+  : mapping(mapping)
+  , trace(trace)
   , flux(flux)
   , kappa(kappa)
   , comm(comm)
@@ -59,6 +60,7 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
           charges.push_back(w * flux_values[q]);
           dipoles.push_back(-w * trace_values[q] * n);
         }
+      cell_iterators.push_back(cell);
       centres.push_back(cell->center());
       diameters.push_back(cell->diameter());
       double radius = 0;
@@ -137,7 +139,8 @@ ObstacleDistance::near_cells(const Point<3> &x) const
 
 
 std::vector<double>
-ObstacleDistance::potentials(const std::vector<Point<3>> &points) const
+ObstacleDistance::potentials(const std::vector<Point<3>> &points,
+                             std::vector<Tensor<1, 3>>   *gradients) const
 {
   const unsigned int  rank    = Utilities::MPI::this_mpi_process(comm);
   const unsigned int  n_ranks = Utilities::MPI::n_mpi_processes(comm);
@@ -149,14 +152,30 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points) const
       // The point is off the surface: the double layer is taken without
       // the subtraction of the trace at x (trace_at_x = 0), which is
       // D phi (x) of the screened kernel.
+      evaluator->set_gradients(gradients != nullptr);
+      std::vector<double> gradient(gradients != nullptr ? 3 * n : 0, 0.);
       for (unsigned int i = rank; i < n; i += n_ranks)
         {
           const auto values =
             evaluator->evaluate(points[i], Tensor<1, 3>(), 0.);
           potential[i] = sigma * (values.single_layer - values.double_layer);
+          if (gradients != nullptr)
+            for (unsigned int d = 0; d < 3; ++d)
+              gradient[3 * i + d] = sigma * (values.single_layer_gradient[d] -
+                                             values.double_layer_gradient[d]);
         }
+      evaluator->set_gradients(false);
       MPI_Allreduce(
         MPI_IN_PLACE, potential.data(), n, MPI_DOUBLE, MPI_SUM, comm);
+      if (gradients != nullptr)
+        {
+          MPI_Allreduce(
+            MPI_IN_PLACE, gradient.data(), 3 * n, MPI_DOUBLE, MPI_SUM, comm);
+          gradients->resize(n);
+          for (unsigned int i = 0; i < n; ++i)
+            for (unsigned int d = 0; d < 3; ++d)
+              (*gradients)[i][d] = gradient[3 * i + d];
+        }
       return potential;
     }
 
@@ -208,9 +227,15 @@ std::vector<ObstacleDistance::Value>
 ObstacleDistance::evaluate(const std::vector<Point<3>> &points,
                            const bool                   with_gradient) const
 {
-  const unsigned int        n         = points.size();
-  const std::vector<double> potential = potentials(points);
-  std::vector<Value>        result(n);
+  const unsigned int n = points.size();
+  // The direct way integrates the gradient with the potential; the
+  // multipole way, whose screened expansions give potentials only, takes
+  // central differences.
+  const bool                analytic = with_gradient && !data.use_fmm;
+  std::vector<Tensor<1, 3>> potential_gradients;
+  const std::vector<double> potential =
+    potentials(points, analytic ? &potential_gradients : nullptr);
+  std::vector<Value> result(n);
   for (unsigned int i = 0; i < n; ++i)
     {
       result[i].potential = potential[i];
@@ -220,6 +245,13 @@ ObstacleDistance::evaluate(const std::vector<Point<3>> &points,
     }
   if (!with_gradient)
     return result;
+  if (analytic)
+    {
+      for (unsigned int i = 0; i < n; ++i)
+        result[i].distance_gradient =
+          -potential_gradients[i] / (kappa * potential[i]);
+      return result;
+    }
 
   // Central differences, the step a quarter of the distance, at most 1e-3,
   // so the points stay off the obstacle.
@@ -248,4 +280,50 @@ ObstacleDistance::evaluate(const std::vector<Point<3>> &points,
       result[i].distance_gradient = -gradient / (kappa * potential[i]);
     }
   return result;
+}
+
+
+std::vector<double>
+ObstacleDistance::boundary_slopes(const std::vector<Point<3>> &points) const
+{
+  std::vector<double> slopes(points.size());
+  for (unsigned int i = 0; i < points.size(); ++i)
+    {
+      // The cell whose image passes closest to the point, among the near
+      // ones, and the point's reference coordinates there.
+      double best = std::numeric_limits<double>::max();
+      double flux = 0;
+      for (const unsigned int c : near_cells(points[i]))
+        {
+          const auto &cell = cell_iterators[c];
+          Point<2>    reference;
+          try
+            {
+              reference = mapping.transform_real_to_unit_cell(cell, points[i]);
+            }
+          catch (...)
+            {
+              continue;
+            }
+          for (unsigned int d = 0; d < 2; ++d)
+            reference[d] = std::min(1., std::max(0., reference[d]));
+          const double miss = points[i].distance(
+            mapping.transform_unit_to_real_cell(cell, reference));
+          if (miss < best)
+            {
+              best = miss;
+              std::vector<types::global_dof_index> dofs(
+                cell->get_fe().n_dofs_per_cell());
+              cell->get_dof_indices(dofs);
+              flux = 0;
+              for (unsigned int k = 0; k < dofs.size(); ++k)
+                flux += this->flux[dofs[k]] *
+                        cell->get_fe().shape_value(k, reference);
+            }
+        }
+      AssertThrow(best < std::numeric_limits<double>::max(),
+                  ExcMessage("No obstacle cell near a boundary point."));
+      slopes[i] = sigma * flux / kappa;
+    }
+  return slopes;
 }

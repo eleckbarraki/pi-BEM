@@ -737,14 +737,23 @@ Driver<dim>::obstacle_distance_study()
           // The exact distance and normal, from the closest point.
           std::vector<double>       exact(points.size(), 0.);
           std::vector<Tensor<1, 3>> exact_normal(points.size());
+          std::vector<Point<3>>     closest_points(points.size());
           for (unsigned int i = 0; i < points.size(); ++i)
             if (used[i])
               {
                 const auto [d, closest] =
                   computational_domain.distance_to_surface(points[i]);
-                exact[i]        = d;
-                exact_normal[i] = (points[i] - closest) / d;
+                exact[i]          = d;
+                exact_normal[i]   = (points[i] - closest) / d;
+                closest_points[i] = closest;
               }
+            else
+              closest_points[i] =
+                computational_domain.distance_to_surface(points[i]).second;
+          // The boundary slopes at the closest points, for the matched gap
+          // d_kappa / a(pi(x)) (report, proposition 11.11).
+          const std::vector<double> slopes =
+            distance.boundary_slopes(closest_points);
           if (!sphere)
             {
               exact_gap = std::numeric_limits<double>::max();
@@ -764,7 +773,9 @@ Driver<dim>::obstacle_distance_study()
             (!sphere || computational_domain.body_sphere_centre.distance(
                           computational_domain.obstacle_sphere_centre) <
                           computational_domain.obstacle_sphere_radius);
-          double       band_bem = 0, band_bias = 0, band_normalised = 0;
+          double band_bem = 0, band_bias = 0, band_normalised = 0;
+          // The two corrections of the gap, for any obstacle.
+          double       band_corrected = 0, band_matched = 0;
           unsigned int band_points = 0, nonpositive = 0;
           for (unsigned int i = 0; i < points.size(); ++i)
             if (used[i])
@@ -782,6 +793,15 @@ Driver<dim>::obstacle_distance_study()
                     ++band_points;
                     band_abs = std::max(band_abs, error);
                     band_rel = std::max(band_rel, error / exact[i]);
+                    band_corrected =
+                      std::max(band_corrected,
+                               std::abs(values[i].distance /
+                                          values[i].distance_gradient.norm() -
+                                        exact[i]));
+                    band_matched =
+                      std::max(band_matched,
+                               std::abs(values[i].distance / slopes[i] -
+                                        exact[i]));
                     if (cavity)
                       {
                         const double R =
@@ -834,6 +854,10 @@ Driver<dim>::obstacle_distance_study()
                 << "the exact normal " << band_angle
                 << " degrees, largest | |grad d_kappa| - 1 | " << band_norm
                 << std::endl;
+          pcout << "Obstacle distance: position " << k
+                << ", corrected gaps in the band: largest error of d_kappa / "
+                << "|grad d_kappa| " << band_corrected
+                << ", of d_kappa / a(pi(x)) " << band_matched << std::endl;
           if (cavity)
             pcout << "Obstacle distance: position " << k
                   << ", against the exact screened field of the cavity in the "
@@ -1093,22 +1117,39 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       const double       radius = computational_domain.body_sphere_radius;
       const auto [to_centre, on_obstacle] =
         computational_domain.distance_to_surface(centre);
+      // The obstacle normal at the first contact, the smallest gap, and the
+      // direction in which the cap pushes the body (Rigid motion, Direction).
       const Tensor<1, 3> normal    = (centre - on_obstacle) / to_centre;
       const double       reference = to_centre - radius;
       AssertThrow(reference > 0,
                   ExcMessage("The Kelvin contact starts from a position "
                              "where the body does not touch the obstacle."));
-      const Point<3> contact_point = centre - radius * normal;
-      const double   hertz         = hertz_radius();
+      const Tensor<1, 3> push = motion_direction / motion_direction.norm();
+      AssertThrow(push * normal < 0,
+                  ExcMessage("The Kelvin contact: the Direction of the Rigid "
+                             "motion does not move the body towards the "
+                             "obstacle."));
+      const double hertz = hertz_radius();
+      // The gap of a point of the sphere at the distance rho from a contact
+      // point grows like rho^2 / (2 R*): the cells near some contact are
+      // those whose gap exceeds the smallest by less than that.
+      const auto near_contact = [&](const Point<3> &x, const double rho) {
+        // The point of the sphere over x: cell centres lie inside it.
+        const Point<3> on_sphere = centre + radius / x.distance(centre) *
+                                              (x - centre);
+        return computational_domain.distance_to_surface(on_sphere).first -
+                 reference <
+               rho * rho / (2 * hertz);
+      };
 
-      // The body refined about its contact point.
+      // The body refined about its contacts.
       auto &body = computational_domain.body_tria;
       for (unsigned int level = 0; level < contact_refinement_levels; ++level)
         {
           const double within =
             contact_refinement_radius * std::pow(0.6, level);
           for (const auto &cell : body.active_cell_iterators())
-            if (cell->center().distance(contact_point) < within)
+            if (near_contact(cell->center(), within))
               cell->set_refine_flag();
           body.execute_coarsening_and_refinement();
         }
@@ -1119,7 +1160,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       const unsigned int n_cells = kelvin.n_cells();
 
       // The cells that may touch: within 1.4 Hertz radii of the largest
-      // indentation from the contact point.
+      // indentation from a contact; the cap on the side away from the push.
       const double largest = *std::max_element(contact_indentations.begin(),
                                                contact_indentations.end());
       const double reach   = 1.4 * std::sqrt(hertz * largest);
@@ -1128,14 +1169,14 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       double                    smallest_cell = 1e300;
       for (unsigned int i = 0; i < n_cells; ++i)
         {
-          if (kelvin.centre(i).distance(contact_point) < reach)
+          if (near_contact(kelvin.centre(i), reach))
             {
               candidates.push_back(i);
               smallest_cell =
                 std::min(smallest_cell, std::sqrt(kelvin.area(i)));
             }
           dirichlet[i] =
-            (kelvin.centre(i) - centre) * normal > cap_height * radius;
+            (kelvin.centre(i) - centre) * (-push) > cap_height * radius;
         }
       const unsigned int    n_candidates = candidates.size();
       std::vector<Point<3>> points;
@@ -1152,13 +1193,15 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       // closest point of the obstacle (Strategy A on a curved obstacle).
       std::vector<double>       exact(n_candidates);
       std::vector<Tensor<1, 3>> exact_normal(n_candidates);
+      std::vector<Point<3>>     closest_points(n_candidates);
       double                    largest_gap_error = 0, largest_angle = 0;
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
           const auto [d, closest] =
             computational_domain.distance_to_surface(points[k]);
-          exact[k]        = d;
-          exact_normal[k] = (points[k] - closest) / d;
+          exact[k]          = d;
+          exact_normal[k]   = (points[k] - closest) / d;
+          closest_points[k] = closest;
           largest_angle =
             std::max(largest_angle,
                      std::acos(
@@ -1168,13 +1211,39 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             std::max(largest_gap_error,
                      std::abs(screened[k].distance - exact[k]));
         }
+
+      // The contacts: the candidates grouped by their exact normal (within
+      // 20 degrees of the first cell of a group); each has its contact
+      // point, the cell of smallest gap, and is compared with Hertz alone.
+      std::vector<unsigned int> contact_of(n_candidates);
+      std::vector<unsigned int> first_of_contact;
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          unsigned int c = 0;
+          for (; c < first_of_contact.size(); ++c)
+            if (exact_normal[k] * exact_normal[first_of_contact[c]] >
+                std::cos(20. * numbers::PI / 180))
+              break;
+          if (c == first_of_contact.size())
+            first_of_contact.push_back(k);
+          contact_of[k] = c;
+        }
+      const unsigned int        n_contacts = first_of_contact.size();
+      std::vector<unsigned int> contact_cell(n_contacts);
+      for (unsigned int c = 0; c < n_contacts; ++c)
+        contact_cell[c] = first_of_contact[c];
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        if (exact[k] < exact[contact_cell[contact_of[k]]])
+          contact_cell[contact_of[k]] = k;
+
       pcout << "Kelvin contact: the body has " << n_cells << " cells ("
             << 3 * n_cells << " unknowns), "
             << std::count(dirichlet.begin(), dirichlet.end(), true)
-            << " in the cap; " << n_candidates << " candidate cells within "
-            << reach << " of the contact point, the smallest of size "
-            << smallest_cell << "; largest error of the screened gap there "
-            << largest_gap_error << ", largest angle of the normal from "
+            << " in the cap; " << n_candidates << " candidate cells in "
+            << n_contacts << " contact(s), within " << reach
+            << " of a contact point, the smallest of size " << smallest_cell
+            << "; largest error of the screened gap there " << largest_gap_error
+            << ", largest angle of the normal from "
             << "grad d_kappa to the exact one " << largest_angle << " degrees"
             << std::endl;
 
@@ -1187,16 +1256,16 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       pcout << "Kelvin contact: assembled and factorised in "
             << timer.wall_time() << " s" << std::endl;
 
-      // Check: a uniform uniaxial stress E e along the normal, u = eps (x -
-      // c), eps = e (n n - nu (I - n n)), t = sigma n on the free cells, u
-      // on the cap.
+      // Check: a uniform uniaxial stress E e along the push, u = eps (x - c),
+      // eps = e (n n - nu (I - n n)), t = sigma n on the free cells, u on
+      // the cap.
       {
         const double e = 1e-3;
         Tensor<2, 3> strain, stress;
         for (unsigned int a = 0; a < 3; ++a)
           for (unsigned int b = 0; b < 3; ++b)
             {
-              const double nn = normal[a] * normal[b];
+              const double nn = push[a] * push[b];
               strain[a][b]    = e * (nn - poisson_ratio * ((a == b) - nn));
               stress[a][b]    = young_modulus * e * nn;
             }
@@ -1223,13 +1292,13 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
               << t_error / (young_modulus * e) << std::endl;
       }
 
-      // The response to a unit approach of the cap, and the compliance of
-      // the candidate cells: normal displacements under unit pressures
+      // The response to a unit push of the cap, and the compliance of the
+      // candidate cells: normal displacements under unit pressures
       // (traction p n on the body, n pointing from the obstacle).
       std::vector<Tensor<1, 3>> approach(n_cells);
       for (unsigned int i = 0; i < n_cells; ++i)
         if (dirichlet[i])
-          approach[i] = -normal;
+          approach[i] = push;
       const auto          moved = kelvin.solve(approach);
       std::vector<double> approach_gap(n_candidates);
       std::vector<double> areas(n_candidates);
@@ -1259,34 +1328,33 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       pcout << "Kelvin contact: compliance of the candidate cells in "
             << timer.wall_time() << " s" << std::endl;
 
-      // The contact plane, for the radii of the cells.
-      Tensor<1, 3> first;
-      first[std::abs(normal[0]) < 0.9 ? 0 : 1] = 1;
-      first -= (first * normal) * normal;
-      first /= first.norm();
-      const Tensor<1, 3> second = cross_product_3d(normal, first);
-
       std::ofstream table(name + "_kelvin_contact.txt");
       table << "# E " << young_modulus << ", nu " << poisson_ratio << ", E* "
             << modulus << ", R " << hertz << ", sphere radius " << radius
-            << ", " << n_cells << " cells, " << n_candidates
-            << " candidates\n# indentation gap force "
+            << ", " << n_cells << " cells, " << n_candidates << " candidates, "
+            << n_contacts << " contacts\n# indentation gap force "
             << "hertz_force_at_indentation contact_radius "
             << "hertz_radius_at_force peak_pressure hertz_peak_at_force "
-            << "active_cells iterations\n"
+            << "active_cells iterations contact force_x force_y force_z\n"
             << std::setprecision(10);
-      std::vector<std::vector<double>> last_pressures(4);
-      double                           last_force = 0;
+      // The boundary slopes at the closest points, for the matched gap.
+      const std::vector<double> slopes =
+        distance.boundary_slopes(closest_points);
+      std::vector<std::vector<double>> last_pressures(5);
+      std::vector<double>              last_force(n_contacts, 0.);
+      // The push that makes the exact surfaces overlap by the indentation at
+      // the first contact.
+      const double rate = -(push * normal);
       for (const double indentation : contact_indentations)
-        for (unsigned int variant = 0; variant < 4; ++variant)
+        for (unsigned int variant = 0; variant < 5; ++variant)
           {
-            // The cap moved by the gap of the reference position plus the
-            // indentation. Variants: exact gap, screened gap (both with the
-            // exact obstacle normals, Strategy A), screened gap and normal
-            // (Strategy B), and the gap normalised by the length of its
-            // gradient, d_kappa / |grad d_kappa| (report, remark 11.12), with
-            // that normal: all the data of the screened field.
-            const double        travel = reference + indentation;
+            // Variants: exact gap, screened gap (both with the exact
+            // obstacle normals, Strategy A), screened gap and normal
+            // (Strategy B), the gap normalised by the length of its
+            // gradient, d_kappa / |grad d_kappa| (report, remark 11.12), and
+            // the gap matched by the boundary slope at the closest point,
+            // d_kappa / a(pi(x)) (proposition 11.11), both with that normal.
+            const double        travel = (reference + indentation) / rate;
             const bool          field  = variant >= 2;
             std::vector<double> gap(n_candidates);
             for (unsigned int k = 0; k < n_candidates; ++k)
@@ -1295,6 +1363,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                   variant == 0 ? exact[k] :
                   variant == 3 ? screened[k].distance /
                                    screened[k].distance_gradient.norm() :
+                  variant == 4 ? screened[k].distance / slopes[k] :
                                  screened[k].distance;
                 gap[k] = g0 + travel * (field ? field_approach_gap[k] :
                                                 approach_gap[k]);
@@ -1311,58 +1380,90 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             AssertThrow(solution.converged,
                         ExcMessage("The contact active set did not "
                                    "converge."));
-            const double a = std::sqrt(solution.contact_area / numbers::PI);
-            const double a_force =
-              std::cbrt(3 * solution.force * hertz / (4 * modulus));
-            const double p_force =
-              3 * solution.force / (2 * numbers::PI * a_force * a_force);
-            const double f_indentation =
-              4. / 3. * modulus * std::sqrt(hertz) * std::pow(indentation, 1.5);
             const char *gap_name = variant == 0 ? "exact" :
                                    variant == 1 ? "screened" :
                                    variant == 2 ? "screened+normal" :
-                                                  "normalised+normal";
-            pcout << "Kelvin contact: indentation " << indentation << ", "
-                  << gap_name << " gap: force " << solution.force
-                  << " (Hertz at the indentation " << f_indentation
-                  << "), contact radius " << a << " (Hertz at the force "
-                  << a_force << ", relative error " << a / a_force - 1
-                  << "), peak pressure " << solution.peak_pressure
-                  << " (Hertz at the force " << p_force << ", relative error "
-                  << solution.peak_pressure / p_force - 1 << "), "
-                  << solution.active_cells << " cells in contact, "
-                  << solution.iterations << " iterations" << std::endl;
-            table << indentation << ' ' << gap_name << ' ' << solution.force
-                  << ' ' << f_indentation << ' ' << a << ' ' << a_force << ' '
-                  << solution.peak_pressure << ' ' << p_force << ' '
-                  << solution.active_cells << ' ' << solution.iterations
-                  << std::endl;
-            if (indentation == largest)
+                                   variant == 3 ? "normalised+normal" :
+                                                  "matched+normal";
+            for (unsigned int c = 0; c < n_contacts; ++c)
               {
-                last_pressures[variant] = solution.pressure;
-                if (variant == 0)
-                  last_force = solution.force;
+                // This contact alone: its force (resultant along the
+                // normals used), area and peak pressure.
+                double       force = 0, area = 0, peak = 0;
+                unsigned int active = 0;
+                Tensor<1, 3> resultant;
+                for (unsigned int k = 0; k < n_candidates; ++k)
+                  if (contact_of[k] == c && solution.pressure[k] > 0)
+                    {
+                      const double load = solution.pressure[k] * areas[k];
+                      force += load;
+                      area += areas[k];
+                      peak = std::max(peak, solution.pressure[k]);
+                      resultant +=
+                        load * (field ? field_normal[k] : exact_normal[k]);
+                      ++active;
+                    }
+                const double a = std::sqrt(area / numbers::PI);
+                const double a_force =
+                  std::cbrt(3 * force * hertz / (4 * modulus));
+                const double p_force =
+                  3 * force / (2 * numbers::PI * a_force * a_force);
+                // The indentation of this contact, from its own gap and the
+                // rate at which the push closes it.
+                const unsigned int k0 = contact_cell[c];
+                const double       own =
+                  -travel * (push * exact_normal[k0]) - exact[k0];
+                const double f_indentation = 4. / 3. * modulus *
+                                             std::sqrt(hertz) *
+                                             std::pow(std::max(own, 0.), 1.5);
+                pcout << "Kelvin contact"
+                      << (n_contacts > 1 ? " " + std::to_string(c) : "")
+                      << ": indentation " << indentation << ", " << gap_name
+                      << " gap: force " << force
+                      << " (Hertz at the indentation " << f_indentation
+                      << "), contact radius " << a << " (Hertz at the force "
+                      << a_force << ", relative error " << a / a_force - 1
+                      << "), peak pressure " << peak << " (Hertz at the force "
+                      << p_force << ", relative error " << peak / p_force - 1
+                      << "), " << active << " cells in contact, "
+                      << solution.iterations << " iterations" << std::endl;
+                table << indentation << ' ' << gap_name << ' ' << force << ' '
+                      << f_indentation << ' ' << a << ' ' << a_force << ' '
+                      << peak << ' ' << p_force << ' ' << active << ' '
+                      << solution.iterations << ' ' << c << ' ' << resultant[0]
+                      << ' ' << resultant[1] << ' ' << resultant[2]
+                      << std::endl;
+                if (indentation == largest && variant == 0)
+                  last_force[c] = force;
               }
+            if (indentation == largest)
+              last_pressures[variant] = solution.pressure;
           }
 
       // The pressures at the largest indentation, with Hertz's profile at
-      // the force of the exact gap.
-      const double a_hertz = std::cbrt(3 * last_force * hertz / (4 * modulus));
-      const double p_hertz =
-        3 * last_force / (2 * numbers::PI * a_hertz * a_hertz);
+      // the force of the exact gap, each cell measured from the contact
+      // point of its contact in its tangent plane.
       std::ofstream csv(name + "_kelvin_contact_pressure.csv");
-      csv << "u,v,r,area,pressure_exact_gap,pressure_screened_gap,"
+      csv << "contact,r,area,pressure_exact_gap,pressure_screened_gap,"
              "pressure_screened_gap_and_normal,"
-             "pressure_normalised_gap_and_normal,hertz\n"
+             "pressure_normalised_gap_and_normal,"
+             "pressure_matched_gap_and_normal,hertz\n"
           << std::setprecision(10);
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
-          const Tensor<1, 3> d = points[k] - contact_point;
-          const double       u = d * first, v = d * second;
-          const double       r = std::hypot(u, v);
-          csv << u << ',' << v << ',' << r << ',' << areas[k] << ','
-              << last_pressures[0][k] << ',' << last_pressures[1][k] << ','
-              << last_pressures[2][k] << ',' << last_pressures[3][k] << ','
+          const unsigned int c  = contact_of[k];
+          const unsigned int k0 = contact_cell[c];
+          Tensor<1, 3>       d  = points[k] - points[k0];
+          d -= (d * exact_normal[k0]) * exact_normal[k0];
+          const double r = d.norm();
+          const double a_hertz =
+            std::cbrt(3 * last_force[c] * hertz / (4 * modulus));
+          const double p_hertz =
+            3 * last_force[c] / (2 * numbers::PI * a_hertz * a_hertz);
+          csv << c << ',' << r << ',' << areas[k] << ',' << last_pressures[0][k]
+              << ',' << last_pressures[1][k] << ',' << last_pressures[2][k]
+              << ',' << last_pressures[3][k] << ',' << last_pressures[4][k]
+              << ','
               << (r < a_hertz ?
                     p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
                     0.)
