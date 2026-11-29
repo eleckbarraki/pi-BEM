@@ -146,6 +146,21 @@ public:
   void
   rigid_motion_sweep();
 
+  /// The distance from a body to a rigid obstacle through the screened
+  /// equation (Driver<dim>/Obstacle distance): the cells of
+  /// body_material_ids are kept apart (ComputationalDomain::body_material_ids),
+  /// the screened problem with phi = 1 is solved once on the rest, the
+  /// obstacle, and d_kappa = -log(phi) / kappa (ObstacleDistance) is
+  /// evaluated at the vertices of the body, refined body_refinement_level
+  /// times, at each position of the Rigid motion (only the grid position
+  /// without displacements). It is compared with the exact distance to the
+  /// obstacle mesh. Written: <Output file name>_obstacle_distance.txt, a
+  /// line per position; _obstacle_distance_pos<k>.csv and .vtu, the values
+  /// at the vertices; _obstacle_probe.txt, d_kappa against the distance on
+  /// a line from the obstacle towards a spherical body. 3d only.
+  void
+  obstacle_distance_study();
+
 protected:
   ConditionalOStream pcout;
 
@@ -170,6 +185,14 @@ protected:
   std::set<types::material_id> moving_material_ids;
   Tensor<1, dim>               motion_direction;
   std::vector<double>          motion_displacements;
+
+  /// obstacle distance study (obstacle_distance_study()): off without
+  /// body material ids
+  std::set<types::material_id> body_material_ids;
+  unsigned int                 body_refinement_level = 3;
+  double                       contact_band          = 0.5;
+  unsigned int                 probe_points          = 25;
+  unsigned int                 near_quadrature_order = 24;
 
   /// the errors of component 0 from the last output_components()
   typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;

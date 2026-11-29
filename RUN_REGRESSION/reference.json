@@ -177,6 +177,12 @@
   "mixed_gauss": "3.10594e-05",
   "mixed_potential": "0.0157188"
  },
+ "obstacle_distance_galerkin": {
+  "distance_band_error": "2.42839e-06",
+  "distance_contact_error": "-4.6048e-10",
+  "iterations": "16",
+  "rhs_norm": "18.3594403664723"
+ },
  "representation_p2": {
   "flux": "0.00242896",
   "gradient": "0.0140551"

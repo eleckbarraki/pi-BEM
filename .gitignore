@@ -22,6 +22,7 @@ __pycache__/
 /RUN_REGRESSION/logs/
 /RUN_REGRESSION/*.inp
 /RUN_REGRESSION/*_rigid_motion.txt
+/RUN_REGRESSION/*_obstacle*
 /RUN_REGRESSION/parameters_bem_[23].prm
 /RUN_REGRESSION/used_parameters_bem_[23].prm
 

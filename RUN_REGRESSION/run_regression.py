@@ -79,6 +79,10 @@ QUANTITIES = {
     'fmm_order': (r'FMM truncation order (\d+):', 'exact'),
     'gap': (r'Rigid motion: position \d+, displacement \S+, gap (\S+) ',
             'six'),
+    'distance_contact_error': (r'd_kappa at the contact point \S+ \(error '
+                               r'(\S+)\)', 'six'),
+    'distance_band_error': (r'in the band \d+ points, largest error (\S+) ',
+                            'six'),
 }
 
 # The mixed problem on the NACA wing: flux on the lower surface, potential
@@ -425,6 +429,14 @@ CASES = {
     # values of the last position.
     'rigid_motion_galerkin': ('sphere_box_rigid_motion.prm', {},
                               ['gap', 'rhs_norm', 'flux', 'iterations']),
+    # The distance from the sphere to the box through the screened equation
+    # (Driver<3>/Obstacle distance, kappa 10): the screened problem with
+    # phi = 1 on the box alone, d_kappa at the vertices of the sphere and at
+    # its contact point, gap 0.005 at the last position.
+    'obstacle_distance_galerkin': ('sphere_box_obstacle_distance.prm', {},
+                                   ['rhs_norm', 'iterations',
+                                    'distance_contact_error',
+                                    'distance_band_error']),
     'complex_galerkin_dirichlet': ('sphere_complex_galerkin.prm',
                                    dict(GALERKIN_COMPLEX,
                                         **{'Dirichlet boundary ids': '1,2',

@@ -250,6 +250,39 @@ public:
   /// closest to the others.
   std::pair<double, Point<dim>>
   gap_between(const std::set<types::material_id> &materials) const;
+
+  /// The material ids of a body to keep apart from the boundary element
+  /// domain: when not empty, read_domain() puts the coarse cells of these
+  /// ids in body_tria and only the others in tria, so the boundary element
+  /// problem is posed on the obstacle alone. Set before read_domain().
+  std::set<types::material_id> body_material_ids;
+
+  /// The cells of body_material_ids, when given, as read (coarse). If their
+  /// vertices lie on a sphere, found by a least-squares fit, the sphere is
+  /// attached as the manifold of all of its cells and faces, and
+  /// body_is_sphere, body_sphere_centre and body_sphere_radius describe it.
+  Triangulation<dim - 1, dim> body_tria;
+  bool                        body_is_sphere = false;
+  Point<dim>                  body_sphere_centre;
+  double                      body_sphere_radius = 0;
+
+  /// Translate body_tria rigidly, with its spherical manifold.
+  void
+  translate_body(const Tensor<1, dim> &shift);
+
+  /// The distance from p to the surface of the active cells of tria, the
+  /// cells taken as pairs of flat triangles through their vertices (exact
+  /// for flat cells), and the closest point.
+  std::pair<double, Point<dim>>
+  distance_to_surface(const Point<dim> &p) const;
+
+private:
+  /// Fill tria with the coarse cells of whole that are not of
+  /// body_material_ids and body_tria with the others.
+  void
+  split_body_from(const Triangulation<dim - 1, dim> &whole);
+
+public:
   /// Here are the members of the class:
   /// they are all public, as the upper level
   /// classes (bem_problem, bem_fma,

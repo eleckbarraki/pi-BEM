@@ -1,9 +1,19 @@
 #include "../include/driver.h"
 
+#include <deal.II/dofs/dof_handler.h>
+
+#include <deal.II/fe/fe_q.h>
+#include <deal.II/fe/mapping_q.h>
+
+#include <deal.II/grid/grid_tools.h>
+
+#include <deal.II/numerics/data_out.h>
+
 #include <sys/time.h>
 
 #include <iomanip>
 
+#include "../include/obstacle_distance.h"
 #include "Teuchos_TimeMonitor.hpp"
 
 using Teuchos::RCP;
@@ -86,6 +96,44 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "file, at which the problem is solved, in this order; empty: no sweep.");
   }
   prm.leave_subsection();
+
+  // The distance from a body to a rigid obstacle through the screened
+  // equation, the body kept out of the boundary element problem.
+  prm.enter_subsection("Obstacle distance");
+  {
+    prm.declare_entry(
+      "Body material ids",
+      "",
+      Patterns::List(Patterns::Integer(0)),
+      "The material ids of the body whose distance to the rest, the "
+      "obstacle, is computed; empty: no study. The screened problem with phi "
+      "= 1 is solved on the obstacle alone (Kernel type = screened), and "
+      "the body moves through the Displacements of the Rigid motion.");
+    prm.declare_entry("Body refinement level",
+                      "3",
+                      Patterns::Integer(0),
+                      "Global refinements of the body, whose vertices are "
+                      "the points where the distance is evaluated.");
+    prm.declare_entry("Contact band",
+                      "0.5",
+                      Patterns::Double(0),
+                      "The errors of the distance are reported for the "
+                      "points closer to the obstacle than this.");
+    prm.declare_entry("Near quadrature order",
+                      "24",
+                      Patterns::Integer(2),
+                      "Gauss points in each direction of the Duffy rules "
+                      "on the panels near a point; 24 keeps the relative "
+                      "error of d_kappa near 1e-5 down to 1e-3 of the cell "
+                      "size, where 12 loses two digits.");
+    prm.declare_entry("Probe points",
+                      "25",
+                      Patterns::Integer(0),
+                      "Points on the line from the obstacle towards the "
+                      "centre of a spherical body, at distances from 1e-4 to "
+                      "1, geometrically spaced; zero: no probe.");
+  }
+  prm.leave_subsection();
 }
 
 template <int dim>
@@ -109,6 +157,19 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
       motion_direction[d] = direction[d];
     motion_displacements = Utilities::string_to_double(
       Utilities::split_string_list(prm.get("Displacements")));
+  }
+  prm.leave_subsection();
+
+  prm.enter_subsection("Obstacle distance");
+  {
+    body_material_ids.clear();
+    for (const auto &id :
+         Utilities::split_string_list(prm.get("Body material ids")))
+      body_material_ids.insert(Utilities::string_to_int(id));
+    body_refinement_level = prm.get_integer("Body refinement level");
+    contact_band          = prm.get_double("Contact band");
+    probe_points          = prm.get_integer("Probe points");
+    near_quadrature_order = prm.get_integer("Near quadrature order");
   }
   prm.leave_subsection();
 
@@ -154,6 +215,7 @@ Driver<dim>::run()
     {
       Teuchos::TimeMonitor LocalTimer(*MeshTime);
       // computational_domain.create_initial_mesh();
+      computational_domain.body_material_ids = body_material_ids;
       computational_domain.read_domain();
       if (global_refinement)
         {
@@ -192,7 +254,9 @@ Driver<dim>::run()
         return;
       }
 
-    if (!motion_displacements.empty())
+    if (!body_material_ids.empty())
+      obstacle_distance_study();
+    else if (!motion_displacements.empty())
       rigid_motion_sweep();
     else
       {
@@ -422,6 +486,255 @@ Driver<dim>::rigid_motion_sweep()
           else
             table << " nan nan nan nan nan";
           table << ' ' << steps << std::endl;
+        }
+    }
+}
+
+template <int dim>
+void
+Driver<dim>::obstacle_distance_study()
+{
+  if constexpr (dim != 3)
+    AssertThrow(false, ExcMessage("The obstacle distance is 3d only."));
+  else
+    {
+      AssertThrow(bem_problem.kernel_type == "screened",
+                  ExcMessage("The obstacle distance needs Kernel type = "
+                             "screened."));
+      AssertThrow(global_refinement,
+                  ExcMessage("The obstacle distance needs Set Global "
+                             "Refinement = true."));
+      const double       kappa = bem_problem.screened_kappa;
+      const std::string &name  = boundary_conditions.output_file_name;
+
+      // The screened problem with phi = 1 on the obstacle, once.
+      {
+        Teuchos::TimeMonitor LocalTimer(*SolveTime);
+        bem_problem.reinit();
+        MPI_Barrier(MPI_COMM_WORLD);
+        solve_components();
+      }
+      boundary_conditions.set_current_phi_component(0);
+      const Vector<double> trace(boundary_conditions.get_phi());
+      const Vector<double> flux(boundary_conditions.get_dphi_dn());
+      // The solution on the obstacle: there is no exact solution to compare
+      // with, so not through output_results().
+      if (this_mpi_process == 0)
+        {
+          DataOut<2, 3> data_out;
+          data_out.attach_dof_handler(bem_problem.dh);
+          data_out.add_data_vector(trace, "phi");
+          data_out.add_data_vector(flux, "dphi_dn");
+          data_out.build_patches(*bem_problem.mapping,
+                                 bem_problem.mapping_degree,
+                                 DataOut<2, 3>::curved_inner_cells);
+          std::ofstream vtu(name + "_obstacle.vtu");
+          data_out.write_vtu(vtu);
+        }
+      unsigned int geometry_degree = bem_problem.mapping_type == "FE" ?
+                                       bem_problem.vector_fe_order :
+                                       bem_problem.mapping_degree;
+      if (const auto *polynomial =
+            dynamic_cast<const MappingQ<2, 3> *>(bem_problem.mapping.get()))
+        geometry_degree = polynomial->get_degree();
+      const ObstacleDistance distance(*bem_problem.mapping,
+                                      bem_problem.dh,
+                                      geometry_degree,
+                                      trace,
+                                      flux,
+                                      kappa,
+                                      mpi_communicator,
+                                      near_quadrature_order);
+      pcout << "Obstacle distance: kappa " << kappa << ", orientation of the "
+            << "obstacle mesh " << distance.orientation() << std::endl;
+
+      auto &body = computational_domain.body_tria;
+      body.refine_global(body_refinement_level);
+      const bool sphere = computational_domain.body_is_sphere;
+      pcout << "Obstacle distance: the body has " << body.n_active_cells()
+            << " cells and " << body.n_used_vertices() << " vertices"
+            << std::endl;
+
+      // The exact closest points of a sphere and of the obstacle: the
+      // sphere's point towards the obstacle point closest to its centre.
+      const auto sphere_contact = [&]() {
+        const Point<3> centre = computational_domain.body_sphere_centre;
+        const double   radius = computational_domain.body_sphere_radius;
+        const auto [to_centre, on_obstacle] =
+          computational_domain.distance_to_surface(centre);
+        const Point<3> on_sphere =
+          centre + radius / to_centre * (on_obstacle - centre);
+        return std::make_tuple(to_centre - radius, on_sphere, on_obstacle);
+      };
+
+      // d_kappa against the distance on the line from the obstacle towards
+      // the centre of the sphere: the planar half-space test of the report,
+      // independent of the body.
+      if (sphere && probe_points > 0)
+        {
+          const auto [gap, on_sphere, on_obstacle] = sphere_contact();
+          const Tensor<1, 3> direction =
+            (on_sphere - on_obstacle) / (on_sphere - on_obstacle).norm();
+          std::vector<Point<3>> points;
+          std::vector<double>   heights;
+          for (unsigned int i = 0; i < probe_points; ++i)
+            {
+              const double h =
+                probe_points == 1 ?
+                  1e-4 :
+                  std::pow(10., -4. + 4. * i / (probe_points - 1));
+              heights.push_back(h);
+              points.push_back(on_obstacle + h * direction);
+            }
+          const auto values = distance.evaluate(points);
+          if (this_mpi_process == 0)
+            {
+              std::ofstream probe(name + "_obstacle_probe.txt");
+              probe << "# from " << on_obstacle << " along " << direction
+                    << "\n# height exact_distance d_kappa phi "
+                       "relative_error\n"
+                    << std::setprecision(12);
+              for (unsigned int i = 0; i < points.size(); ++i)
+                {
+                  const double exact =
+                    computational_domain.distance_to_surface(points[i]).first;
+                  probe << heights[i] << ' ' << exact << ' '
+                        << values[i].distance << ' ' << values[i].potential
+                        << ' ' << std::abs(values[i].distance - exact) / exact
+                        << '\n';
+                }
+            }
+        }
+
+      std::ofstream table;
+      if (this_mpi_process == 0)
+        {
+          table.open(name + "_obstacle_distance.txt");
+          table << "# kappa " << kappa << ", contact band " << contact_band
+                << "\n# position displacement exact_gap d_kappa_at_contact "
+                   "contact_error min_d_kappa band_points "
+                   "band_max_abs_error band_max_relative_error "
+                   "nonpositive_phi\n"
+                << std::setprecision(10);
+        }
+
+      const std::vector<double> displacements = motion_displacements.empty() ?
+                                                  std::vector<double>{0.} :
+                                                  motion_displacements;
+      const Tensor<1, 3> direction = motion_direction / motion_direction.norm();
+      double             displacement = 0;
+      for (unsigned int k = 0; k < displacements.size(); ++k)
+        {
+          computational_domain.translate_body(
+            (displacements[k] - displacement) * direction);
+          displacement = displacements[k];
+
+          // The vertices of the body and, for a sphere, its exact contact
+          // point, last.
+          std::vector<Point<3>> points(body.get_vertices());
+          std::vector<bool>     used      = body.get_used_vertices();
+          double                exact_gap = 0;
+          if (sphere)
+            {
+              const auto [gap, on_sphere, on_obstacle] = sphere_contact();
+              exact_gap                                = gap;
+              points.push_back(on_sphere);
+              used.push_back(true);
+            }
+          const auto values = distance.evaluate(points);
+
+          std::vector<double> exact(points.size(), 0.);
+          for (unsigned int i = 0; i < points.size(); ++i)
+            if (used[i])
+              exact[i] =
+                computational_domain.distance_to_surface(points[i]).first;
+          if (!sphere)
+            {
+              exact_gap = std::numeric_limits<double>::max();
+              for (unsigned int i = 0; i < points.size(); ++i)
+                if (used[i])
+                  exact_gap = std::min(exact_gap, exact[i]);
+            }
+
+          double       min_distance = std::numeric_limits<double>::max();
+          double       band_abs = 0, band_rel = 0;
+          unsigned int band_points = 0, nonpositive = 0;
+          for (unsigned int i = 0; i < points.size(); ++i)
+            if (used[i])
+              {
+                if (!(values[i].potential > 0))
+                  {
+                    ++nonpositive;
+                    continue;
+                  }
+                min_distance = std::min(min_distance, values[i].distance);
+                if (exact[i] < contact_band)
+                  {
+                    const double error =
+                      std::abs(values[i].distance - exact[i]);
+                    ++band_points;
+                    band_abs = std::max(band_abs, error);
+                    band_rel = std::max(band_rel, error / exact[i]);
+                  }
+              }
+          const double at_contact =
+            sphere ? values.back().distance : min_distance;
+
+          pcout << "Obstacle distance: position " << k << ", displacement "
+                << displacement << ": exact gap " << exact_gap
+                << ", d_kappa at the contact point " << at_contact << " (error "
+                << at_contact - exact_gap << "), in the band " << band_points
+                << " points, largest error " << band_abs << " (relative "
+                << band_rel << ")" << std::endl;
+
+          if (this_mpi_process == 0)
+            {
+              table << k << ' ' << displacement << ' ' << exact_gap << ' '
+                    << at_contact << ' ' << at_contact - exact_gap << ' '
+                    << min_distance << ' ' << band_points << ' ' << band_abs
+                    << ' ' << band_rel << ' ' << nonpositive << std::endl;
+
+              const std::string stem = name + "_obstacle_distance_pos" +
+                                       Utilities::int_to_string(k, 2);
+              std::ofstream csv(stem + ".csv");
+              csv << "x,y,z,exact_distance,d_kappa,phi\n"
+                  << std::setprecision(12);
+              for (unsigned int i = 0; i < points.size(); ++i)
+                if (used[i])
+                  csv << points[i][0] << ',' << points[i][1] << ','
+                      << points[i][2] << ',' << exact[i] << ','
+                      << values[i].distance << ',' << values[i].potential
+                      << '\n';
+
+              // The values at the vertices as a field of FE_Q(1) on the
+              // body.
+              const FE_Q<2, 3> fe(1);
+              DoFHandler<2, 3> dof_handler(body);
+              dof_handler.distribute_dofs(fe);
+              Vector<double> exact_field(dof_handler.n_dofs()),
+                screened_field(dof_handler.n_dofs()),
+                error_field(dof_handler.n_dofs()),
+                phi_field(dof_handler.n_dofs());
+              for (const auto &cell : dof_handler.active_cell_iterators())
+                for (const unsigned int v : cell->vertex_indices())
+                  {
+                    const auto dof      = cell->vertex_dof_index(v, 0);
+                    const auto i        = cell->vertex_index(v);
+                    exact_field[dof]    = exact[i];
+                    screened_field[dof] = values[i].distance;
+                    error_field[dof]    = values[i].distance - exact[i];
+                    phi_field[dof]      = values[i].potential;
+                  }
+              DataOut<2, 3> data_out;
+              data_out.attach_dof_handler(dof_handler);
+              data_out.add_data_vector(exact_field, "exact_distance");
+              data_out.add_data_vector(screened_field, "d_kappa");
+              data_out.add_data_vector(error_field, "d_kappa_error");
+              data_out.add_data_vector(phi_field, "phi");
+              data_out.build_patches();
+              std::ofstream vtu(stem + ".vtu");
+              data_out.write_vtu(vtu);
+            }
         }
     }
 }

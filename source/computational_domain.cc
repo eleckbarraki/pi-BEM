@@ -542,8 +542,10 @@ ComputationalDomain<dim>::read_domain()
 {
   std::ifstream in;
   in.open(input_grid_name + "." + input_grid_format);
-  GridIn<dim - 1, dim> gi;
-  gi.attach_triangulation(tria);
+  // With a body to keep apart, the grid is read whole and split below.
+  Triangulation<dim - 1, dim> whole;
+  GridIn<dim - 1, dim>        gi;
+  gi.attach_triangulation(body_material_ids.empty() ? tria : whole);
   if (input_grid_format == "vtk")
     {
       gi.read_vtk(in);
@@ -561,6 +563,8 @@ ComputationalDomain<dim>::read_domain()
     {
       Assert(false, ExcNotImplemented());
     }
+  if (!body_material_ids.empty())
+    split_body_from(whole);
 
   if (input_grid_name == "../grids/coarse_sphere" ||
       input_grid_name == "../grids/coarse_sphere_double_nodes" ||
@@ -2522,6 +2526,160 @@ ComputationalDomain<dim>::gap_between(
   scan(moving_cells, fixed_cells, true);
   scan(fixed_cells, moving_cells, false);
   return {gap, closest};
+}
+
+template <int dim>
+void
+ComputationalDomain<dim>::split_body_from(
+  const Triangulation<dim - 1, dim> &whole)
+{
+  // The coarse cells of the body and of the rest, each with its own
+  // numbering of the vertices, the material and manifold ids kept, the
+  // manifold ids of the faces copied by their vertices afterwards.
+  std::vector<Point<dim>>                                 vertices[2];
+  std::vector<CellData<dim - 1>>                          cells[2];
+  std::map<unsigned int, unsigned int>                    renumbering[2];
+  std::map<std::vector<unsigned int>, types::manifold_id> face_manifolds;
+  for (const auto &cell : whole.active_cell_iterators())
+    {
+      const unsigned int part = body_material_ids.count(cell->material_id());
+      CellData<dim - 1>  data(cell->n_vertices());
+      for (const unsigned int v : cell->vertex_indices())
+        {
+          const auto [it, inserted] =
+            renumbering[part].emplace(cell->vertex_index(v),
+                                      vertices[part].size());
+          if (inserted)
+            vertices[part].push_back(cell->vertex(v));
+          data.vertices[v] = it->second;
+        }
+      data.material_id = cell->material_id();
+      data.manifold_id = cell->manifold_id();
+      cells[part].push_back(data);
+      for (const unsigned int f : cell->face_indices())
+        if (cell->face(f)->manifold_id() != numbers::flat_manifold_id)
+          {
+            std::vector<unsigned int> key;
+            for (const unsigned int v : cell->face(f)->vertex_indices())
+              key.push_back(cell->face(f)->vertex_index(v));
+            std::sort(key.begin(), key.end());
+            face_manifolds[key] = cell->face(f)->manifold_id();
+          }
+    }
+  AssertThrow(!cells[1].empty(),
+              ExcMessage("No cell of the grid has a body material id."));
+  AssertThrow(!cells[0].empty(),
+              ExcMessage("All the cells of the grid belong to the body."));
+
+  Triangulation<dim - 1, dim> *targets[2] = {&tria, &body_tria};
+  for (unsigned int part = 0; part < 2; ++part)
+    {
+      targets[part]->create_triangulation(vertices[part],
+                                          cells[part],
+                                          SubCellData());
+      std::vector<unsigned int> original(vertices[part].size());
+      for (const auto &[old_index, new_index] : renumbering[part])
+        original[new_index] = old_index;
+      for (const auto &cell : targets[part]->active_cell_iterators())
+        for (const unsigned int f : cell->face_indices())
+          {
+            std::vector<unsigned int> key;
+            for (const unsigned int v : cell->face(f)->vertex_indices())
+              key.push_back(original[cell->face(f)->vertex_index(v)]);
+            std::sort(key.begin(), key.end());
+            const auto hit = face_manifolds.find(key);
+            if (hit != face_manifolds.end())
+              cell->face(f)->set_manifold_id(hit->second);
+          }
+    }
+
+  // A sphere through the vertices of the body: |x|^2 = 2 c.x + (R^2 -
+  // |c|^2) is linear in c and the last term, solved in the least-squares
+  // sense.
+  const std::vector<Point<dim>> &points = vertices[1];
+  FullMatrix<double>             normal_matrix(dim + 1, dim + 1);
+  Vector<double>                 rhs(dim + 1), solution(dim + 1);
+  for (const auto &p : points)
+    {
+      double row[dim + 1];
+      for (unsigned int d = 0; d < dim; ++d)
+        row[d] = 2 * p[d];
+      row[dim] = 1;
+      for (unsigned int i = 0; i <= dim; ++i)
+        {
+          rhs(i) += row[i] * p.norm_square();
+          for (unsigned int j = 0; j <= dim; ++j)
+            normal_matrix(i, j) += row[i] * row[j];
+        }
+    }
+  body_is_sphere = false;
+  if (points.size() > dim + 1)
+    {
+      normal_matrix.gauss_jordan();
+      normal_matrix.vmult(solution, rhs);
+      for (unsigned int d = 0; d < dim; ++d)
+        body_sphere_centre[d] = solution(d);
+      const double radius_square =
+        solution(dim) + body_sphere_centre.norm_square();
+      if (radius_square > 0)
+        {
+          body_sphere_radius = std::sqrt(radius_square);
+          double deviation   = 0;
+          for (const auto &p : points)
+            deviation = std::max(deviation,
+                                 std::abs(p.distance(body_sphere_centre) -
+                                          body_sphere_radius));
+          body_is_sphere = deviation < 1e-6 * body_sphere_radius;
+        }
+    }
+  if (body_is_sphere)
+    {
+      body_tria.set_all_manifold_ids(0);
+      body_tria.set_manifold(
+        0, SphericalManifold<dim - 1, dim>(body_sphere_centre));
+    }
+
+  pcout << "Body kept apart: " << cells[1].size() << " cells of the material"
+        << " ids";
+  for (const auto id : body_material_ids)
+    pcout << ' ' << int(id);
+  if (body_is_sphere)
+    pcout << ", a sphere of centre " << body_sphere_centre << " and radius "
+          << body_sphere_radius;
+  pcout << "; " << cells[0].size()
+        << " cells left to the boundary element problem" << std::endl;
+}
+
+template <int dim>
+void
+ComputationalDomain<dim>::translate_body(const Tensor<1, dim> &shift)
+{
+  GridTools::shift(shift, body_tria);
+  if (body_is_sphere)
+    {
+      body_sphere_centre += shift;
+      body_tria.set_manifold(
+        0, SphericalManifold<dim - 1, dim>(body_sphere_centre));
+    }
+}
+
+template <int dim>
+std::pair<double, Point<dim>>
+ComputationalDomain<dim>::distance_to_surface(const Point<dim> &p) const
+{
+  double     distance = std::numeric_limits<double>::max();
+  Point<dim> closest;
+  for (const auto &cell : tria.active_cell_iterators())
+    {
+      const Point<dim> q = closest_point_on_cell<dim>(p, cell);
+      const double     d = p.distance(q);
+      if (d < distance)
+        {
+          distance = d;
+          closest  = q;
+        }
+    }
+  return {distance, closest};
 }
 
 template class ComputationalDomain<2>;
