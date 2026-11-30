@@ -316,6 +316,21 @@ public:
   // moves the mesh of the prescribed displacement
   void 
   apply_mapping_to_triangulation();
+  
+  // compute the normal contact force f = penalty * min{0,g} * dg/dn
+  void
+  compute_contact_force(const TrilinosWrappers::MPI::Vector       &phi,
+                        const TrilinosWrappers::MPI::Vector       &dphi_dn,
+                        TrilinosWrappers::MPI::Vector &contact_force);
+                        
+  // compute estimated gap
+  void
+  compute_estimated_gap(const TrilinosWrappers::MPI::Vector &dphi_dn,
+                        TrilinosWrappers::MPI::Vector       &h_est);                      
+                        
+  // compute vector of material ids
+  void
+  compute_material_ids();
 
 
 
@@ -386,6 +401,9 @@ public:
   /// a set of distributed vectors which contain all the entries of the
   /// b_i vector appearing in the hypersingular BIE
   std::vector<TrilinosWrappers::MPI::Vector> b_i;
+  
+  // vector of material IDs
+  TrilinosWrappers::MPI::Vector material_ids;
 
   mutable TrilinosWrappers::MPI::Vector serv_phi;
   mutable TrilinosWrappers::MPI::Vector serv_dphi_dn;

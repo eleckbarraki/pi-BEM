@@ -136,7 +136,7 @@ Driver<dim>::contact_run()
     Teuchos::TimeMonitor LocalTimer(*TotalTime);
     unsigned int local_refinement_cycles = 0;
 
-    unsigned int n_positions = 3;
+    unsigned int n_positions = 10;   // n = 15, step = 0.0004 || n = 3, step = 0.002 || n = 24, step = 0.00025
     
     computational_domain.read_domain();
     
@@ -161,17 +161,26 @@ Driver<dim>::contact_run()
       {
         {
           Teuchos::TimeMonitor LocalTimer(*SolveTime);
+          
+//          //adaptive refinement
+//          if(k>0)
+//          {
+//            bem_problem.adaptive_refinement(boundary_conditions.get_dphi_dn());
+//            computational_domain.update_triangulation();
+//          }
 
-          bem_problem.reinit();   
+          bem_problem.reinit();
+          bem_problem.compute_material_ids();   
           
           // update mapping for this position
           if (k > 0)
           {
-            double displacement = (k * 0.005);
+            double displacement = -(k * 0.003);
+            // qui something force
             bem_problem.update_mapping(displacement);
           }
-            
-          boundary_conditions.solve_problem();
+                      
+          boundary_conditions.solve_problem_contact();
         }
 
         if (!global_refinement &&  i < local_refinement_cycles)
@@ -183,8 +192,8 @@ Driver<dim>::contact_run()
 
       // Output solution for this position
       std::string filename = boundary_conditions.output_file_name + "_" + std::to_string(k);
-      boundary_conditions.compute_errors();
-      boundary_conditions.output_results(filename);
+      boundary_conditions.compute_errors_contact(filename);
+      boundary_conditions.output_results_contact(filename);
 
     }
   }

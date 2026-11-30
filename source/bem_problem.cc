@@ -331,6 +331,7 @@ BEMProblem<dim>::reinit()
   serv_phi.reinit(this_cpu_set, mpi_communicator);
   serv_dphi_dn.reinit(this_cpu_set, mpi_communicator);
   serv_tmp_rhs.reinit(this_cpu_set, mpi_communicator);
+  material_ids.reinit(this_cpu_set, mpi_communicator);
 
 
   // TrilinosWrappers::SparsityPattern for the BEM matricesreinitialization
@@ -1615,7 +1616,8 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
           // for concave doimains we need the external angle
           if( comp_dom.input_grid_name == "../grids/sphere_box_flipped" ||
               comp_dom.input_grid_name == "../grids/sphere_box_flipped_double_nodes" ||
-              comp_dom.input_grid_name == "../grids/sphere_box_flipped_new")
+              comp_dom.input_grid_name == "../grids/sphere_box_flipped_new" ||
+              comp_dom.input_grid_name == "../grids/coarse_uniform_signorini")
           {
             if(dof_in_material_1[i])
             {
@@ -1623,14 +1625,13 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
               //std::cout << "alpha for concave domains "<< std::endl;
             }
           }
-          
           hyp_alpha(i) = geom_alpha;
 
-          // just in case we need to check the code
-          const Point<dim> refinement_center(0, 0, -1);
-          const double distance_from_center = refinement_center.distance(support_points[i]);         
-          if ((std::abs(geom_alpha - alpha(i)) > 0.01) && (distance_from_center < 0.4)) //(true) //(distance_from_center < 0.1)
-            pcout<<i << " \t" << support_points[i] <<"->\t geom_alpha: "<<geom_alpha<<" \t alpha(i): "<<alpha(i)<<endl; 
+//          // just in case we need to check the code
+//          const Point<dim> refinement_center(0, 0, -1);
+//          const double distance_from_center = refinement_center.distance(support_points[i]);         
+//          if ((std::abs(geom_alpha - alpha(i)) > 0.01) && (distance_from_center < 0.4)) //(true) //(distance_from_center < 0.1)
+//            pcout<<i << " \t" << support_points[i] <<"->\t geom_alpha: "<<geom_alpha<<" \t alpha(i): "<<alpha(i)<<endl; 
           // if (fabs(geom_alpha-alpha(i)) > 1e-3)
           //   pcout<<"HELP! 	fabs(geom_alpha-alpha(i)) > 1e-3"<<endl;
 
@@ -1677,6 +1678,8 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
   pcout << "Alpha abs error: " << error.l2_norm() << endl;
   pcout << "Alpha rel error: " << error.l2_norm() / alpha.l2_norm() << endl;
   pcout << "Alpha maximum error: " << error.linfty_norm() << endl;
+  cell = dh.begin_active();
+  pcout << "cell diameter:" << cell->diameter() << " lambda*diam: " << cell->diameter() * screened_kappa << endl;
 
   // Calculating second free term as in Mantic et al. paper
   // Existence and evaluation of the two free terms in the hypersingular
@@ -2098,6 +2101,8 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
   SolverGMRES<TrilinosWrappers::MPI::Vector> solver(
     solver_control,
     SolverGMRES<TrilinosWrappers::MPI::Vector>::AdditionalData(100));
+    
+    
 
   system_rhs = 0;
   sol        = 0;
@@ -2123,7 +2128,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
 
   compute_constraints(constr_cpu_set, constraints, tmp_rhs);
   
-  save_bem_data();
+  //save_bem_data();
   
   ConstrainedOperator<TrilinosWrappers::MPI::Vector, BEMProblem<dim>> cc(
     *this, constraints, constr_cpu_set, mpi_communicator);
@@ -2147,7 +2152,19 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       assemble_preconditioner();
       // solver.solve (cc, sol, system_rhs, PreconditionIdentity());
       sol.sadd(1., 0., system_rhs);
+      
+      // plot condition number for the martix of the system
+      double condition_number = 0.0;
+      auto connection = solver.connect_condition_number_slot(
+        [&condition_number](const double cond)
+        {
+          condition_number = cond;
+        }
+      );
+
       solver.solve(cc, sol, system_rhs, preconditioner);
+
+      pcout << "Estimated condition number = " << condition_number << std::endl;
     }
   else
     {
@@ -3479,8 +3496,12 @@ BEMProblem<dim>::compute_normals()
                vector_normals_solution,
                vector_normals_rhs,
                mass_prec);
+  
+  std::cout << "SONO QUIIIIII" << std::endl;
 
   vector_constraints.distribute(vector_normals_solution);
+
+//  std::cout << "SONO QUIIIIII" << std::endl;
 }
 
 template <int dim>
@@ -3677,7 +3698,7 @@ BEMProblem<dim>::update_mapping(const double displacement)
           if(dof == 0)
             pcout << "dof 0 before = " << map_vector[vec_index] << std::endl;
           
-          map_vector[vec_index] -= displacement;
+          map_vector[vec_index] += displacement;
 
           if(dof == 0)
             pcout << "dof 0 after = " << map_vector[vec_index] << std::endl;
@@ -3728,6 +3749,94 @@ BEMProblem<dim>::apply_mapping_to_triangulation()
     }
   }
 }
+
+template <int dim>
+void
+BEMProblem<dim>::compute_contact_force(
+    const TrilinosWrappers::MPI::Vector &phi,
+    const TrilinosWrappers::MPI::Vector &dphi_dn,
+    TrilinosWrappers::MPI::Vector       &contact_force)
+{
+    // hanging node constraints matrix
+    AffineConstraints<double> c_hn;
+    DoFTools::make_hanging_node_constraints(dh, c_hn);
+    c_hn.close();
+    
+    const double penalty = 0.3;
+ 
+    contact_force.reinit(phi);
+    
+    // f = penalty * min{0,dphi_dn} * dg/dn
+    for (unsigned int i = 0; i < phi.size(); ++i)
+    {
+      if (this_cpu_set.is_element(i))
+      {
+        if( dphi_dn(i) > penalty)
+        {
+          const double dgap_dn = dphi_dn(i) / (screened_kappa * phi(i));
+          contact_force(i) = penalty * dgap_dn;        
+        }
+        else
+          contact_force(i) = 0.0;
+      }
+      //std::cout << contact_force(i) << std::endl;
+      
+    }
+    // fill hanging node values by interpolating from master dofs
+    c_hn.distribute(contact_force);    
+}
+
+
+template <int dim>
+void
+BEMProblem<dim>::compute_estimated_gap(
+    const TrilinosWrappers::MPI::Vector &dphi_dn,
+    TrilinosWrappers::MPI::Vector       &h_est)
+{
+    h_est.reinit(dphi_dn);
+
+    const double lambda = screened_kappa;
+    const double tol = 1e-12;
+
+    for (unsigned int i = 0; i < dphi_dn.size(); ++i)
+    {
+        if (this_cpu_set.is_element(i))
+        {
+            const double dn = std::abs(dphi_dn(i));
+
+            double ratio = dn / lambda;
+
+            // Check the validity of the inverse relation
+            if (ratio >= 1.0)
+                ratio = 1.0 - tol;
+
+            h_est(i) = (2.0 / lambda) * std::atanh(ratio);
+        }
+    }
+
+    // Apply hanging node constraints
+    AffineConstraints<double> c_hn;
+    DoFTools::make_hanging_node_constraints(dh, c_hn);
+    c_hn.close();
+
+    c_hn.distribute(h_est);
+}
+
+
+template <int dim>
+void
+BEMProblem<dim>::compute_material_ids()
+{
+//  const unsigned int n_cells = dh.get_triangulation().n_active_cells();
+
+//  material_ids.reinit(n_cells);
+  
+  unsigned int i = 0;
+  for (const auto &cell : dh.active_cell_iterators())
+    material_ids[i++] = cell->material_id();
+
+}
+
 
 
 template class BEMProblem<2>;

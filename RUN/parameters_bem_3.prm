@@ -20,8 +20,8 @@ subsection BEMProblem<3>
   set Mapping Type                    = FE
   set Preconditioner                  = ILU
   set Solution method                 = Direct
-  set Kernel type                     = laplace    #laplace or screened
-  set Screened Kappa                  = 0.01
+  set Kernel type                     = screened   #laplace or screened
+  set Screened Kappa                  = 0.004
 
   subsection Grid Refinement
     set Coarsening threshold = 0.03
@@ -44,7 +44,7 @@ subsection BEMProblem<3>
     set Log frequency = 1
     set Log history   = false
     set Log result    = true
-    set Max steps     = 100
+    set Max steps     = 500
     set Tolerance     = 1.e-10
   end
 
@@ -71,7 +71,7 @@ subsection BoundaryConditions<3>
     # formula. (That said, for convenience this class actually defines both
     # `pi' and `Pi' by default, but you get the idea.)
     # set Function constants  =
-    set Function constants  = kappa=0.01
+    set Function constants  = kappa=0.1
 
     # The formula that denotes the function you want to evaluate for
     # particular values of the independent variables. This expression may
@@ -86,8 +86,8 @@ subsection BoundaryConditions<3>
     # If the function you are describing represents a vector-valued function
     # with multiple components, then separate the expressions for individual
     # components by a semicolon.
-    set Function expression = x+y   # default: 0
-    # set Function expression = exp( -kappa * (x + y) / sqrt(2) )
+    #set Function expression = x+y   # default: 0
+    set Function expression = exp( -kappa * (x + y) / sqrt(2) )
 
     # The names of the variables as they will be used in the function,
     # separated by commas. By default, the names of variables at which the
@@ -114,7 +114,7 @@ subsection BoundaryConditions<3>
     # formula. (That said, for convenience this class actually defines both
     # `pi' and `Pi' by default, but you get the idea.)
     # set Function constants  =
-    set Function constants  = kappa=0.01
+    set Function constants  = kappa=0.4
 
     # The formula that denotes the function you want to evaluate for
     # particular values of the independent variables. This expression may
@@ -129,8 +129,10 @@ subsection BoundaryConditions<3>
     # If the function you are describing represents a vector-valued function
     # with multiple components, then separate the expressions for individual
     # components by a semicolon.
-    set Function expression = x+y+z   # default: 0
-    # set Function expression = exp( -kappa/sqrt(3) * (x + y + z) )
+    set Function expression = 1
+    # set Function expression = x+y+z   # default: 0
+    #set Function expression = exp( -kappa/sqrt(3) * (x + y + z) )
+    # set Function expression = exp(-kappa*sqrt(x*x+y*y+z*z))/sqrt(x*x+y*y+z*z)
 
     # The names of the variables as they will be used in the function,
     # separated by commas. By default, the names of variables at which the
@@ -200,7 +202,7 @@ subsection BoundaryConditions<3>
     # formula. (That said, for convenience this class actually defines both
     # `pi' and `Pi' by default, but you get the idea.)
     # set Function constants  = 
-    set Function constants  = kappa=0.01
+    set Function constants  = kappa=0.4
 
     # The formula that denotes the function you want to evaluate for
     # particular values of the independent variables. This expression may
@@ -215,8 +217,9 @@ subsection BoundaryConditions<3>
     # If the function you are describing represents a vector-valued function
     # with multiple components, then separate the expressions for individual
     # components by a semicolon.
-    set Function expression = 1; 1; 1 # default: 0; 0; 0 
-    # set Function expression = -kappa/sqrt(3) * exp(-kappa/sqrt(3)*(x + y + z)); -kappa/sqrt(3) * exp(-kappa/sqrt(3)*(x + y + z)); -kappa/sqrt(3) * exp(-kappa/sqrt(3)*(x + y + z))
+    set Function expression = 0; 0; 0  # 1; 1; 1 # default: 0; 0; 0 
+    #set Function expression = -kappa/sqrt(3) * exp(-kappa/sqrt(3)*(x + y + z)); -kappa/sqrt(3) * exp(-kappa/sqrt(3)*(x + y + z)); -kappa/sqrt(3) * exp(-kappa/sqrt(3)*(x + y + z))
+    #set Function expression = -exp(-kappa*sqrt(x*x+y*y+z*z))*(kappa*sqrt(x*x+y*y+z*z)+1)/pow(x*x+y*y+z*z,1.5); -exp(-kappa*sqrt(x*x+y*y+z*z))*(kappa*sqrt(x*x+y*y+z*z)+1)/pow(x*x+y*y+z*z,1.5); -exp(-kappa*sqrt(x*x+y*y+z*z))*(kappa*sqrt(x*x+y*y+z*z)+1)/pow(x*x+y*y+z*z,1.5)
 
     # The names of the variables as they will be used in the function,
     # separated by commas. By default, the names of variables at which the
@@ -246,10 +249,10 @@ subsection ComputationalDomain<3>
   set Input path to CAD files                                                  = ./
   set Max aspect ratio                                                         = 3.5
   set Maximum number of curvature adaptive refinement cycles                   = 5
-  set Number of cycles                                                         = 1
+  set Number of cycles                                                         = 0
   set Number of global refinement to be executed before local refinement cycle = 0
   set Surface curvature adaptive refinement                                    = false
-  set Use a spheroid                                                           = false
+  set Use a spheroid                                                           = true
   set Use iges surfaces and curves                                             = true #default: false
 
 

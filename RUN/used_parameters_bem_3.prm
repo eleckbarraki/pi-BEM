@@ -10,11 +10,11 @@ subsection BEMFMA<3>
 end
 subsection BEMProblem<3>
   set Continuos gradient across edges = true
-  set Kernel type                     = laplace
+  set Kernel type                     = screened
   set Mapping Q Degree                = 1
   set Mapping Type                    = FE
   set Preconditioner                  = ILU
-  set Screened Kappa                  = 0.01
+  set Screened Kappa                  = 0.004
   set Solution method                 = Direct
   subsection Grid Refinement
     set Coarsening threshold = 0.03
@@ -34,7 +34,7 @@ subsection BEMProblem<3>
     set Log frequency = 1
     set Log history   = false
     set Log result    = true
-    set Max steps     = 100
+    set Max steps     = 500
     set Tolerance     = 1.e-10
   end
   subsection Vector Finite Element
@@ -45,13 +45,13 @@ end
 subsection BoundaryConditions<3>
   set Output file name = result
   subsection Potential 2d
-    set Function constants  = kappa=0.01
-    set Function expression = x+y
+    set Function constants  = kappa=0.1
+    set Function expression = exp( -kappa * (x + y) / sqrt(2) )
     set Variable names      = x,y,t
   end
   subsection Potential 3d
-    set Function constants  = kappa=0.01
-    set Function expression = x+y+z
+    set Function constants  = kappa=0.4
+    set Function expression = 1
     set Variable names      = x,y,z,t
   end
   subsection Wind function 2d
@@ -60,8 +60,8 @@ subsection BoundaryConditions<3>
     set Variable names      = x,y,t
   end
   subsection Wind function 3d
-    set Function constants  = kappa=0.01
-    set Function expression = 1; 1; 1
+    set Function constants  = kappa=0.4
+    set Function expression = 0; 0; 0
     set Variable names      = x,y,z,t
   end
 end
@@ -76,10 +76,10 @@ subsection ComputationalDomain<3>
   set Input path to CAD files                                                  = ./
   set Max aspect ratio                                                         = 3.5
   set Maximum number of curvature adaptive refinement cycles                   = 5
-  set Number of cycles                                                         = 1
+  set Number of cycles                                                         = 0
   set Number of global refinement to be executed before local refinement cycle = 0
   set Surface curvature adaptive refinement                                    = false
-  set Use a spheroid                                                           = false
+  set Use a spheroid                                                           = true
   set Use iges surfaces and curves                                             = true
   subsection Boundary Conditions ID Numbers
     set Dirichlet boundary ids = 1,2,3,110,110

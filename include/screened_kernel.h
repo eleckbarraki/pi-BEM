@@ -20,42 +20,47 @@ namespace ScreenedKernel
   single_layer(const Point<dim> &R, const double kappa)
   {
     switch (dim)
+    {
+      case 2:
+        // G(x, y) = (1 / 2π) * K0(κ * |R|)
+        return ( std::cyl_bessel_k(0, kappa * R.norm()) / (2 * numbers::PI));
+
+      case 3:
       {
-        case 2:
-	  // G(x, y) = (1 / 2π) * K0(κ * |R|)
-          return ( std::cyl_bessel_k(0, kappa * R.norm()) / (2 * numbers::PI));
-
-        case 3:
-          // G(x, y) = (1 / 4π) * exp(-κ * |R|) / |R|
-          return ( std::exp(-kappa * R.norm()) / (R.norm() * 4 * numbers::PI));
-
-        default:
-          Assert(false, ExcInternalError());
-          return 0.;
+        // G(x, y) = (1 / 4π) * exp(-κ * |R|) / |R|
+        const double r = R.norm();
+        return ( std::exp(-kappa * r) / (r * 4 * numbers::PI));
       }
+
+      default:
+        Assert(false, ExcInternalError());
+        return 0.;
+    }
   }
-
-
 
   template <int dim>
   Point<dim>
   double_layer(const Point<dim> &R, const double kappa)
   {
     double r = R.norm();
-    double K1_kr = std::cyl_bessel_k(1, kappa * R.norm());
+    const double kr = kappa*r;
+    
     switch (dim)
+    {
+      case 2:
       {
-        case 2:
-          // ∇G = -κ * K1(κ * |R|) * R / (2π * |R|)
-          return (- kappa * K1_kr  * R / (-2 * numbers::PI * r));
-        case 3:
-          // ∇G = (κ * |R| + 1) * exp(-κ * |R|) * R / (-4π |R|^3)
-          return ((kappa * r + 1.) * std::exp(-kappa * r) * R / (-4 * numbers::PI * R.square() * r));
-
-        default:
-          Assert(false, ExcInternalError());
-          return Point<dim>();
+        // ∇G = -κ * K1(κ * |R|) * R / (2π * |R|)
+        double K1_kr = std::cyl_bessel_k(1, kr);
+        return (- kappa * K1_kr  * R / (2 * numbers::PI * r));
       }
+      case 3:
+        // ∇G = (κ * |R| + 1) * exp(-κ * |R|) * R / (-4π |R|^3)
+        return ((kr + 1.) * std::exp(-kr) * R / (-4 * numbers::PI * r * r * r));
+
+      default:
+        Assert(false, ExcInternalError());
+        return Point<dim>();
+    }
   }
 
   template <int dim> // mio//
@@ -63,34 +68,41 @@ namespace ScreenedKernel
   hypersingular(const Point<dim> &R, const double kappa)
   {
     double r = R.norm();
-    double K0_kr = std::cyl_bessel_k(0, kappa * R.norm());
-    double K1_kr = std::cyl_bessel_k(1, kappa * R.norm());
+    const double kr = kappa*r;
+    
     Tensor<2, dim> Hyper;
+    
     switch (dim)
+    {
+      case 2:
       {
-        case 2:
-          Hyper[0][0] = kappa * kappa * R.square() * K0_kr + kappa * r * K1_kr + kappa * R[0] * R[0] * K1_kr;
-          Hyper[1][1] = kappa * kappa * R.square() * K0_kr + kappa * r * K1_kr + kappa * R[1] * R[1] * K1_kr;
-          Hyper[0][1] = kappa * K1_kr * R[0] * R[1];
-          Hyper[1][0] = kappa * K1_kr * R[0] * R[1];
-          Hyper       = Hyper / (2 * numbers::PI * R.square() * R.norm());
-          return Hyper;
-        case 3:
-          {
-            for (unsigned int i = 0; i < dim; ++i)
-              for (unsigned int j = 0; j < dim; ++j)
-                if (i == j)
-                  Hyper[j][j] = (kappa * kappa * R.square() + 3 * kappa * r + 3) * R[j] * R[j] 
-                  	      - (kappa * r + 1.) * R.square();
-                else
-                  Hyper[i][j] = (kappa * kappa * R.square() + 3 * kappa * r + 3) * R[i] * R[j];
-            return (Hyper * std::exp(-kappa * r) / (4 * numbers::PI * R.square() * R.square() * r));
-          }
-
-        default:
-          Assert(false, ExcInternalError());
-          return Point<dim>();
+        double K0_kr = std::cyl_bessel_k(0, kr);
+        double K1_kr = std::cyl_bessel_k(1, kr);
+    
+        Hyper[0][0] = kr * kr * K0_kr + kr * K1_kr + kappa * R[0] * R[0] * K1_kr;
+        Hyper[1][1] = kr * kr * K0_kr + kr * K1_kr + kappa * R[1] * R[1] * K1_kr;
+        Hyper[0][1] = kappa * K1_kr * R[0] * R[1];
+        Hyper[1][0] = kappa * K1_kr * R[0] * R[1];
+        Hyper       = Hyper / (2 * numbers::PI * r * r * r);
+        return Hyper;
       }
+      case 3:
+      {
+        for (unsigned int i = 0; i < dim; ++i)
+          for (unsigned int j = 0; j < dim; ++j)
+            if (i == j)
+              Hyper[j][j] = (kr * kr + 3 * kr + 3) * R[j] * R[j] - (kr + 1.) * r * r;
+            else
+              Hyper[i][j] = (kr * kr + 3 * kr + 3) * R[i] * R[j];
+        return (Hyper * std::exp(-kr) / (4 * numbers::PI * r * r * r * r * r));
+      }
+
+      default:
+      {
+        Assert(false, ExcInternalError());
+        return Point<dim>();
+      }
+    }
   }
 
   template <int dim>
@@ -98,23 +110,27 @@ namespace ScreenedKernel
   kernels(const Tensor<1, dim> &R, Tensor<1, dim> &D, double &d, const double kappa)
   {
     double r = R.norm();
-    double K0_kr = std::cyl_bessel_k(0, kappa * R.norm());
-    double K1_kr = std::cyl_bessel_k(1, kappa * R.norm());
-    double r2 = r * r;
+    const double kr = kappa*r;
+
     switch (dim)
+    {
+      case 2:
       {
-        case 2:
-          d = K0_kr / (2 * numbers::PI);
-          D = kappa * K1_kr * R / (-2 * numbers::PI * r);
-          break;
-        case 3:
-          d = std::exp(-kappa * r) / (4 * numbers::PI * r);
-          D = std::exp(-kappa * r) * (kappa * r + 1.) * R / (-4 * numbers::PI * r2 * r);
-          break;
-          
-        default:
-          Assert(false, ExcInternalError());
+        double K0_kr = std::cyl_bessel_k(0, kr);
+        double K1_kr = std::cyl_bessel_k(1, kr);
+        d = K0_kr / (2 * numbers::PI);
+        D = kappa * K1_kr * R / (-2 * numbers::PI * r);
+        break;
       }
+      case 3:
+      {
+        d = std::exp(-kr) / (4 * numbers::PI * r);
+        D = std::exp(-kr) * (kr + 1.) * R / (-4 * numbers::PI * r * r * r);
+        break;
+      }  
+      default:
+        Assert(false, ExcInternalError());
+    }
   }
 
   template <int dim> // mio//
@@ -126,48 +142,52 @@ namespace ScreenedKernel
           const double 	       kappa)
   {
     double r = R.norm();
-    double K0_kr = std::cyl_bessel_k(0, kappa * R.norm());
-    double K1_kr = std::cyl_bessel_k(1, kappa * R.norm());
-    double r2 = r * r;
+    const double kr = kappa*r;
+
     switch (dim)
+    {
+      case 2:
       {
-        case 2:
-          d       = K0_kr / (2 * numbers::PI);
-          D       = kappa * K1_kr * R / (-2 * numbers::PI * r);
-          H       = 0;
-          H[0][0] = kappa * kappa * r2 * K0_kr + kappa * r * K1_kr + kappa * R[0] * R[0] * K1_kr;
-          H[1][1] = kappa * kappa * r2 * K0_kr + kappa * r * K1_kr + kappa * R[1] * R[1] * K1_kr;
-          H[0][1] = kappa * K1_kr * R[0] * R[1];
-          H[1][0] = kappa * K1_kr * R[0] * R[1];
-          H       = H / (2 * numbers::PI * r2 * r);
-          break;
-        case 3:
-          d = std::exp(-kappa * r) / (4 * numbers::PI * r);
-          D = std::exp(-kappa * r) * (kappa * r + 1.) * R / (-4 * numbers::PI * r2 * r);
-          H = 0;
-          /*	for(unsigned int i=0;i<dim;++i)
-                for(unsigned int j=0;j<dim;++j)
-                  if(i==j)
-              {
-              H[j][j]=-2*(R[j]*R[j]);
-              for(unsigned int k=0;k<dim;++k)
-                            if(k!=i)
-                H[j][j]+=(R[k]*R[k]);
-              }
-                  else H[i][j]=-3*R[i]*R[j];
-            H=H/( 4*numbers::PI * r2 *r2*r );
-          */
-          for (unsigned int i = 0; i < dim; ++i)
-            for (unsigned int j = 0; j < dim; ++j)
-              H[i][j] = (kappa * kappa * r2 + 3 * kappa * r + 3) * R[i] * R[j];
-          for (unsigned int i = 0; i < dim; ++i)
-            H[i][i] -= (kappa * r + 1.) * r2;
-          H = H * std::exp(-kappa * r) / (4 * numbers::PI * r2 * r2 * r);
-          break;
-          
-        default:
-          Assert(false, ExcInternalError());
+        double K0_kr = std::cyl_bessel_k(0, kr);
+        double K1_kr = std::cyl_bessel_k(1, kr);
+        d       = K0_kr / (2 * numbers::PI);
+        D       = kappa * K1_kr * R / (-2 * numbers::PI * r);
+        H       = 0;
+        H[0][0] = kr * kr * K0_kr + kr * K1_kr + kappa * R[0] * R[0] * K1_kr;
+        H[1][1] = kr * kr * K0_kr + kr * K1_kr + kappa * R[1] * R[1] * K1_kr;
+        H[0][1] = kappa * K1_kr * R[0] * R[1];
+        H[1][0] = kappa * K1_kr * R[0] * R[1];
+        H       = H / (2 * numbers::PI * r * r * r);
+        break;
       }
+      case 3:
+      {
+        d = std::exp(-kr) / (4 * numbers::PI * r);
+        D = std::exp(-kr) * (kr + 1.) * R / (-4 * numbers::PI * r * r * r);
+        H = 0;
+        /*	for(unsigned int i=0;i<dim;++i)
+              for(unsigned int j=0;j<dim;++j)
+                if(i==j)
+            {
+            H[j][j]=-2*(R[j]*R[j]);
+            for(unsigned int k=0;k<dim;++k)
+                          if(k!=i)
+              H[j][j]+=(R[k]*R[k]);
+            }
+                else H[i][j]=-3*R[i]*R[j];
+          H=H/( 4*numbers::PI * r2 *r2*r );
+        */
+        for (unsigned int i = 0; i < dim; ++i)
+          for (unsigned int j = 0; j < dim; ++j)
+            H[i][j] = (kr * kr + 3 * kr + 3) * R[i] * R[j];
+        for (unsigned int i = 0; i < dim; ++i)
+          H[i][i] -= (kr + 1.) * r * r;
+        H = H * std::exp(-kr) / (4 * numbers::PI * r * r * r * r * r);
+        break;
+      }  
+      default:
+        Assert(false, ExcInternalError());
+    }
   }
 
 } // namespace ScreenedKernel

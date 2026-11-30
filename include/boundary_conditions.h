@@ -104,12 +104,21 @@ public:
 
   void
   solve_problem();
+  
+  void
+  solve_problem_contact();
 
   void
   output_results(const std::string);
+  
+  void
+  output_results_contact(const std::string);
 
   void
   compute_errors();
+  
+  void
+  compute_errors_contact(const std::string);
 
   const TrilinosWrappers::MPI::Vector &
   get_phi();
@@ -140,6 +149,8 @@ protected:
   TrilinosWrappers::MPI::Vector tmp_rhs;
   TrilinosWrappers::MPI::Vector phi;
   TrilinosWrappers::MPI::Vector dphi_dn;
+  TrilinosWrappers::MPI::Vector h_est;
+  TrilinosWrappers::MPI::Vector contact_force;
 
   MPI_Comm mpi_communicator;
 

@@ -915,9 +915,57 @@ ComputationalDomain<dim>::refine_and_resize(const unsigned int refinement_level)
     }
   //*/
   
-  if( input_grid_name == "../grids/sphere_box_flipped" ||
-      input_grid_name == "../grids/sphere_box_flipped_double_nodes" ||
+  ///////// section for specific domain refinements
+  
+  if( input_grid_name == "../grids/coarse_uniform_signorini" ||
       input_grid_name == "../grids/sphere_box_flipped_new")
+  {
+    const Point<dim> refinement_center(0, 0, -1);
+    // refine the sphere once more to get the mesh to be more uniform
+    for (unsigned int step = 0; step < 2; ++step)
+    {
+      Triangulation<2, 3>::active_cell_iterator cell = tria.begin_active();
+      Triangulation<2, 3>::active_cell_iterator endc = tria.end();
+      for (; cell != endc; ++cell)
+      {
+        for (unsigned int v = 0; v < GeometryInfo<dim - 1>::vertices_per_cell; ++v)
+        {
+          // const double distance_from_center = refinement_center.distance(cell->vertex(v));
+          //if((int(cell->material_id()) == 1) && (distance_from_center < 0.942809042))  //approx 2/3 * \sqrt(2)
+          if(int(cell->material_id()) == 1) // refine the sphere
+            cell->set_refine_flag();
+        }
+      }
+      tria.prepare_coarsening_and_refinement();
+      tria.execute_coarsening_and_refinement();
+      make_edges_conformal();
+    }
+    
+    // refine the bottom plane one more time with radius 2.25 (box [-4, 4])
+    for (unsigned int step = 0; step < 6; ++step)
+    {
+      Triangulation<2, 3>::active_cell_iterator cell = tria.begin_active();
+      Triangulation<2, 3>::active_cell_iterator endc = tria.end();
+      for (; cell != endc; ++cell)
+      {
+        for (unsigned int v = 0; v < GeometryInfo<dim - 1>::vertices_per_cell; ++v)
+        {
+          //const double distance_from_center = refinement_center.distance(cell->vertex(v));
+          //if((int(cell->material_id()) == 3) && (distance_from_center < 2.25))
+          if(int(cell->material_id()) == 3)  
+            cell->set_refine_flag();
+        }
+      }
+      tria.prepare_coarsening_and_refinement();
+      tria.execute_coarsening_and_refinement();
+      make_edges_conformal();
+    }
+    
+      
+  }
+  
+  if( input_grid_name == "../grids/sphere_box_flipped" ||
+      input_grid_name == "../grids/sphere_box_flipped_double_nodes" )
   {
     //////////  
     // if you want to refine around a point
@@ -935,7 +983,7 @@ ComputationalDomain<dim>::refine_and_resize(const unsigned int refinement_level)
         for (unsigned int v = 0; v < GeometryInfo<dim - 1>::vertices_per_cell; ++v)
         {
           const double distance_from_center = refinement_center.distance(cell->vertex(v));
-          if((int(cell->material_id()) == 3) && (distance_from_center < 0.2))
+          if((int(cell->material_id()) == 3) && (distance_from_center < 0.7))
             cell->set_refine_flag();
         }
       }
@@ -954,7 +1002,7 @@ ComputationalDomain<dim>::refine_and_resize(const unsigned int refinement_level)
         for (unsigned int v = 0; v < GeometryInfo<dim - 1>::vertices_per_cell; ++v)
         {
           const double distance_from_center = refinement_center.distance(cell->vertex(v));
-          if (distance_from_center < 0.1)
+          if (distance_from_center < 0.4)
           {
             cell->set_refine_flag();
             break;
@@ -973,6 +1021,8 @@ ComputationalDomain<dim>::refine_and_resize(const unsigned int refinement_level)
     tria.refine_global(refinement_level);
   }
   
+  
+  ///////////
   //else just do the global refinement  
   //tria.refine_global(refinement_level);
   
@@ -1039,14 +1089,14 @@ ComputationalDomain<dim>::update_triangulation()
         << std::endl;
   GridTools::partition_triangulation(n_mpi_processes, tria);
   
-  if (this_mpi_process == 0)
-  {
-    std::string   filename0 = ("meshResult.inp");
-    std::ofstream logfile0(filename0.c_str());
-    GridOut       grid_out0;
-    grid_out0.write_ucd(tria, logfile0);
-  }
-  MPI_Barrier(mpi_communicator);
+//  if (this_mpi_process == 0)
+//  {
+//    std::string   filename0 = ("meshResult.inp");
+//    std::ofstream logfile0(filename0.c_str());
+//    GridOut       grid_out0;
+//    grid_out0.write_ucd(tria, logfile0);
+//  }
+//  MPI_Barrier(mpi_communicator);
   
 //  std::ostringstream filename;
 //  filename << "mesh.vtu";
