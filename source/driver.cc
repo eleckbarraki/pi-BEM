@@ -146,6 +146,15 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "on the panels near a point; 24 keeps the relative "
                       "error of d_kappa near 1e-5 down to 1e-3 of the cell "
                       "size, where 12 loses two digits.");
+    prm.declare_entry(
+      "Near quadrature study",
+      "",
+      Patterns::List(Patterns::Integer(2)),
+      "Orders of the Duffy rules to compare, the highest the reference: "
+      "d_kappa and its gradient at points above the obstacle where the "
+      "body may touch it, at distances from 1e-4 to 3e-2, with the time "
+      "per point (<Output file name>_near_quadrature.txt), before the "
+      "contact study, which is then skipped. Empty: no study.");
     prm.declare_entry("Probe points",
                       "25",
                       Patterns::Integer(0),
@@ -277,6 +286,10 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     contact_band          = prm.get_double("Contact band");
     probe_points          = prm.get_integer("Probe points");
     near_quadrature_order = prm.get_integer("Near quadrature order");
+    near_quadrature_study_orders.clear();
+    for (const auto &order :
+         Utilities::split_string_list(prm.get("Near quadrature study")))
+      near_quadrature_study_orders.push_back(Utilities::string_to_int(order));
     distance_evaluation   = prm.get("Evaluation");
     distance_fmm_order    = prm.get_integer("FMM order");
   }
@@ -965,6 +978,16 @@ Driver<dim>::obstacle_distance_study()
             }
         }
 
+      if (!near_quadrature_study_orders.empty())
+        {
+          near_quadrature_study(*bem_problem.mapping,
+                                bem_problem.dh,
+                                geometry_degree,
+                                trace,
+                                flux,
+                                kappa);
+          return;
+        }
       if (!contact_indentations.empty())
         {
           if (elastic_model == "kelvin")
@@ -974,6 +997,140 @@ Driver<dim>::obstacle_distance_study()
         }
     }
 }
+
+template <int dim>
+void
+Driver<dim>::near_quadrature_study(const Mapping<2, 3>    &mapping,
+                                   const DoFHandler<2, 3> &dof_handler,
+                                   const unsigned int      geometry_degree,
+                                   const Vector<double>   &trace,
+                                   const Vector<double>   &flux,
+                                   const double            kappa)
+{
+  if constexpr (dim != 3)
+    {
+      (void)mapping, (void)dof_handler, (void)geometry_degree, (void)trace,
+        (void)flux, (void)kappa;
+      AssertThrow(false, ExcMessage("The near quadrature study is 3d only."));
+    }
+  else
+    {
+      AssertThrow(computational_domain.body_is_sphere,
+                  ExcMessage("The near quadrature study needs a spherical "
+                             "body."));
+      AssertThrow(!contact_indentations.empty(),
+                  ExcMessage("The near quadrature study takes its region "
+                             "from the Contact Indentations."));
+      const Point<3> centre = computational_domain.body_sphere_centre;
+      const double   radius = computational_domain.body_sphere_radius;
+      const double   reference =
+        computational_domain.distance_to_surface(centre).first - radius;
+      const double hertz   = hertz_radius();
+      const double largest = *std::max_element(contact_indentations.begin(),
+                                               contact_indentations.end());
+      const double reach   = 1.4 * std::sqrt(hertz * largest);
+
+      // Points of the sphere where it may touch, as the candidate cells of
+      // the Kelvin contact: Fibonacci directions, at most 300 of them.
+      std::vector<Point<3>> on_sphere;
+      const unsigned int    n_directions = 200000;
+      for (unsigned int k = 0; k < n_directions; ++k)
+        {
+          const double z   = 1 - (2. * k + 1) / n_directions;
+          const double rho = std::sqrt(1 - z * z);
+          const double phi = k * numbers::PI * (3 - std::sqrt(5.));
+          const Point<3> x =
+            centre +
+            radius * Point<3>(rho * std::cos(phi), rho * std::sin(phi), z);
+          if (computational_domain.distance_to_surface(x).first - reference <
+              reach * reach / (2 * hertz))
+            on_sphere.push_back(x);
+        }
+      AssertThrow(!on_sphere.empty(),
+                  ExcMessage("No point of the sphere near the obstacle."));
+      const unsigned int stride = (on_sphere.size() + 299) / 300;
+      std::vector<Point<3>> lateral;
+      for (unsigned int k = 0; k < on_sphere.size(); k += stride)
+        lateral.push_back(on_sphere[k]);
+
+      // Above the closest point of the obstacle, along the normal there.
+      const std::array<double, 6> heights{{1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2}};
+      const auto                  to_obstacle =
+        computational_domain.distance_to_surface(lateral);
+      std::vector<Point<3>> points;
+      for (const double t : heights)
+        for (unsigned int k = 0; k < lateral.size(); ++k)
+          {
+            const auto &[d, q] = to_obstacle[k];
+            points.push_back(q + t / d * (lateral[k] - q));
+          }
+      const unsigned int m = lateral.size();
+
+      std::vector<unsigned int> orders = near_quadrature_study_orders;
+      std::sort(orders.begin(), orders.end());
+      std::vector<std::vector<ObstacleDistance::Value>> values;
+      std::vector<double>                               seconds;
+      for (const unsigned int order : orders)
+        {
+          ObstacleDistance::AdditionalData data;
+          data.duffy_order = order;
+          const ObstacleDistance distance(mapping,
+                                          dof_handler,
+                                          geometry_degree,
+                                          trace,
+                                          flux,
+                                          kappa,
+                                          mpi_communicator,
+                                          data);
+          Timer timer;
+          values.push_back(distance.evaluate(points, true));
+          seconds.push_back(timer.wall_time());
+        }
+
+      // Against the highest order, by height: the largest differences of
+      // d_kappa, absolute and relative to the height, and of its gradient.
+      const auto &best = values.back();
+      std::ostringstream table;
+      table << "# kappa " << kappa << ", " << m << " points of the sphere "
+            << "within " << reach << " of a contact, at " << heights.size()
+            << " heights above the obstacle; against order " << orders.back()
+            << "\n# order seconds_per_point height max_abs_error_d "
+            << "max_rel_error_d max_error_grad_d non_finite\n"
+            << std::setprecision(4);
+      for (unsigned int o = 0; o < orders.size(); ++o)
+        for (unsigned int h = 0; h < heights.size(); ++h)
+          {
+            double       error = 0, relative = 0, gradient = 0;
+            unsigned int non_finite = 0;
+            for (unsigned int k = 0; k < m; ++k)
+              {
+                const auto &a = values[o][h * m + k];
+                const auto &b = best[h * m + k];
+                if (!std::isfinite(a.distance) || !std::isfinite(b.distance))
+                  {
+                    ++non_finite;
+                    continue;
+                  }
+                const double e = std::abs(a.distance - b.distance);
+                error          = std::max(error, e);
+                relative       = std::max(relative, e / heights[h]);
+                gradient       = std::max(
+                  gradient, (a.distance_gradient - b.distance_gradient).norm());
+              }
+            table << orders[o] << ' ' << seconds[o] / points.size() << ' '
+                  << heights[h] << ' ' << error << ' ' << relative << ' '
+                  << gradient << ' ' << non_finite << '\n';
+          }
+      pcout << "Near quadrature study:\n" << table.str() << std::flush;
+      if (this_mpi_process == 0)
+        {
+          std::ofstream out(boundary_conditions.output_file_name +
+                            "_near_quadrature.txt");
+          out << table.str();
+        }
+    }
+}
+
 
 template <int dim>
 double
