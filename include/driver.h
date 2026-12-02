@@ -245,7 +245,7 @@ protected:
   bool                write_contact_fields      = false;
   unsigned int        linearisation_iterations  = 0;
   double              linearisation_tolerance   = 1e-10;
-  bool                linearisation_analysis    = true;
+  bool                linearisation_analysis    = false;
 
   /// the errors of component 0 from the last output_components()
   typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;

@@ -231,14 +231,14 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "the largest indentation.");
     prm.declare_entry(
       "Linearisation analysis",
-      "true",
+      "false",
       Patterns::Bool(),
       "kelvin: at each converged state of the iteration, the spectral radius "
       "of the linearised iteration from the model and from central "
       "differences of the gap and of its normal (the \"# rates\" lines of "
       "_kelvin_iterations.txt). It evaluates the gap at 18 points per active "
-      "cell, about as much as the iteration itself; false: only the "
-      "observed ratio of the corrections.");
+      "cell, about as much as the iteration itself, so it is off by "
+      "default; false: only the observed ratio of the corrections.");
   }
   prm.leave_subsection();
 }
