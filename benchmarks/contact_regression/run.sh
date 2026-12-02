@@ -13,10 +13,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 label=${1:?usage: run.sh <label> [build directory]}
 build=$(cd "${2:-$root/build_sca}" && pwd)
+# At most 8 threads (and BLAS threads), whatever the machine.
+threads=${THREADS:-8}
 run="$root/RUN_SCA/regression/$label"
 mkdir -p "$run"
 cp "$here/parameters_bem_3.prm" "$run/"
 cd "$run"
 start=$(date +%s)
-"$build/bem_fma_3d" > run.log 2>&1
-echo "$label: $(( $(date +%s) - start )) s, $run"
+"$build/bem_fma_3d" "$threads" > run.log 2>&1
+echo "$label ($threads threads): $(( $(date +%s) - start )) s, $run"
