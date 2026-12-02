@@ -380,7 +380,7 @@ subsection Driver<3>
   subsection Obstacle distance
     set Body material ids     = 1
     set Body refinement level = 2
-    set Near quadrature order = 48
+    set Near quadrature order = adaptive
     set Contact band          = 0.5
     set Probe points          = 25
   end

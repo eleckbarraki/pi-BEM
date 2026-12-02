@@ -105,6 +105,10 @@ public:
     double curvature = 0.0;
   };
 
+  /// duffy_order: the Gauss points in each direction of the Duffy rules of
+  /// the panels near a point; 0: adaptive, chosen for each panel by the
+  /// ratio of its distance from the point to its diameter, from 48 points
+  /// below 0.1 down to 24 from 0.3 (near_quadrature_order).
   SurfacePotentialEvaluator(const Mapping<2, 3>    &mapping,
                             const DoFHandler<2, 3> &dof_handler,
                             const unsigned int      geometry_degree,
@@ -319,6 +323,34 @@ private:
   const QGauss<1> duffy_rule;
   const QGauss<1> leaf_rule;
   const QGauss<1> deep_leaf_rule;
+  /// With an adaptive order, the rules of the panels farther from the point
+  /// than the bounds of near_quadrature_order(), duffy_rule the closest.
+  std::vector<QGauss<1>> adaptive_rules;
+
+public:
+  /// The orders of the adaptive Duffy rules: order k from the ratio
+  /// distance / diameter bound k on, the last bound zero. On one panel
+  /// (benchmarks/near_quadrature: flat panels of diameter 0.03, curved ones
+  /// of 0.53 on a sphere of radius 2, kappa 5 and 20, the point above the
+  /// centre, an edge, a vertex and near them, on both sides), keeping
+  /// V q - D phi within kappa 1e-13 and its gradient within kappa 1e-10 of
+  /// order 128 (d_kappa within 1e-12, its gradient within 1e-9, tenfold for
+  /// the several panels near a point) takes 20 points from a ratio of 0.3,
+  /// 24 from 0.2, 28 from 0.1, 40 from 1e-2 and 48 below, where the
+  /// gradient reaches the floor of rounding. On the panels of the corner of
+  /// the box and of the cavity (Obstacle distance/Near quadrature study)
+  /// these orders erred threefold beyond the bounds at 0.03 and 0.3; one
+  /// step more on each, and 48 below 0.1, agree with order 48 at the
+  /// points of that study to 1e-13 in d_kappa and 2e-10 in its gradient,
+  /// at 0.6 of its cost.
+  static constexpr std::array<std::pair<double, unsigned int>, 4>
+    near_quadrature_order{{{0.3, 24}, {0.2, 28}, {0.1, 32}, {0., 48}}};
+
+private:
+  /// The Duffy rule of a panel at the ratio distance / diameter from the
+  /// point.
+  const QGauss<1> &
+  near_rule(const double ratio) const;
 
   std::vector<double> lagrange_nodes;
   /// The Lagrange bases through lagrange_nodes and shape_nodes in monomial

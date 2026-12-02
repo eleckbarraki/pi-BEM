@@ -139,18 +139,24 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       Patterns::Integer(1),
                       "Truncation order of the multipole expansions of the "
                       "fmm evaluation.");
-    prm.declare_entry("Near quadrature order",
-                      "24",
-                      Patterns::Integer(2),
-                      "Gauss points in each direction of the Duffy rules "
-                      "on the panels near a point; 24 keeps the relative "
-                      "error of d_kappa near 1e-5 down to 1e-3 of the cell "
-                      "size, where 12 loses two digits.");
+    prm.declare_entry(
+      "Near quadrature order",
+      "adaptive",
+      Patterns::Anything(),
+      "Gauss points in each direction of the Duffy rules on the panels near "
+      "a point. adaptive: by panel, from the ratio of its distance from the "
+      "point to its diameter, 48 points below 0.1 down to 24 from 0.3: the "
+      "accuracy of 48 everywhere (d_kappa within about 1e-12 and its "
+      "gradient within 1e-9 from heights of a few hundredths of the cells "
+      "up), at 0.6 of its cost "
+      "(SurfacePotentialEvaluator::near_quadrature_order); a "
+      "number: that order on every panel.");
     prm.declare_entry(
       "Near quadrature study",
       "",
-      Patterns::List(Patterns::Integer(2)),
-      "Orders of the Duffy rules to compare, the highest the reference: "
+      Patterns::List(Patterns::Anything()),
+      "Orders of the Duffy rules to compare (numbers, or adaptive), the "
+      "highest the reference: "
       "d_kappa and its gradient at points above the obstacle where the "
       "body may touch it, at distances from 1e-4 to 3e-2, with the time "
       "per point (<Output file name>_near_quadrature.txt), before the "
@@ -285,11 +291,21 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     body_refinement_level = prm.get_integer("Body refinement level");
     contact_band          = prm.get_double("Contact band");
     probe_points          = prm.get_integer("Probe points");
-    near_quadrature_order = prm.get_integer("Near quadrature order");
+    // An order, or 0 for adaptive.
+    const auto order_of = [](const std::string &text) {
+      if (text == "adaptive")
+        return 0U;
+      const int order = Utilities::string_to_int(text);
+      AssertThrow(order >= 2,
+                  ExcMessage("A Near quadrature order is adaptive or at "
+                             "least 2."));
+      return static_cast<unsigned int>(order);
+    };
+    near_quadrature_order = order_of(prm.get("Near quadrature order"));
     near_quadrature_study_orders.clear();
     for (const auto &order :
          Utilities::split_string_list(prm.get("Near quadrature study")))
-      near_quadrature_study_orders.push_back(Utilities::string_to_int(order));
+      near_quadrature_study_orders.push_back(order_of(order));
     distance_evaluation   = prm.get("Evaluation");
     distance_fmm_order    = prm.get_integer("FMM order");
   }
@@ -1094,6 +1110,7 @@ Driver<dim>::near_quadrature_study(const Mapping<2, 3>    &mapping,
       table << "# kappa " << kappa << ", " << m << " points of the sphere "
             << "within " << reach << " of a contact, at " << heights.size()
             << " heights above the obstacle; against order " << orders.back()
+            << " (order 0: adaptive)"
             << "\n# order seconds_per_point height max_abs_error_d "
             << "max_rel_error_d max_error_grad_d non_finite\n"
             << std::setprecision(4);

@@ -241,7 +241,8 @@ protected:
   unsigned int                 body_refinement_level = 3;
   double                       contact_band          = 0.5;
   unsigned int                 probe_points          = 25;
-  unsigned int                 near_quadrature_order = 24;
+  /// 0: adaptive
+  unsigned int                 near_quadrature_order = 0;
   std::vector<unsigned int>    near_quadrature_study_orders;
   std::string                  distance_evaluation   = "direct";
   unsigned int                 distance_fmm_order    = 10;

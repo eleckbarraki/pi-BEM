@@ -154,7 +154,8 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
   , maximum_depth(maximum_depth)
   , screening(screening)
   , wants_curl(densities.trace_gradient != nullptr)
-  , duffy_rule(duffy_order)
+  , duffy_rule(duffy_order == 0 ? near_quadrature_order.back().second :
+                                   duffy_order)
   , leaf_rule(8)
   , deep_leaf_rule(12)
 {
@@ -166,6 +167,10 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
                 (densities.trace_function != nullptr),
               ExcMessage("Give the trace either as coefficients or as a "
                          "function."));
+
+  if (duffy_order == 0)
+    for (unsigned int k = 0; k + 1 < near_quadrature_order.size(); ++k)
+      adaptive_rules.emplace_back(near_quadrature_order[k].second);
 
   AssertThrow(this->geometry_degree + 1 <= maximum_nodes,
               ExcMessage("Geometry degree too high for the evaluator."));
@@ -373,6 +378,18 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
       cell_position[cell->active_cell_index()] = cells.size();
       cells.push_back(std::move(data));
     }
+}
+
+
+const QGauss<1> &
+SurfacePotentialEvaluator::near_rule(const double ratio) const
+{
+  if (duffy_order != 0)
+    return duffy_rule;
+  for (unsigned int k = 0; k + 1 < near_quadrature_order.size(); ++k)
+    if (ratio >= near_quadrature_order[k].first)
+      return adaptive_rules[k];
+  return duffy_rule;
 }
 
 
@@ -799,7 +816,7 @@ SurfacePotentialEvaluator::integrate_near(Scratch            &scratch,
     {Point<2>(0, 0), Point<2>(1, 0), Point<2>(1, 1), Point<2>(0, 1)}};
   const std::array<double, 4> heights{
     {apex[1], 1.0 - apex[0], 1.0 - apex[1], apex[0]}};
-  const QGauss<1> &rule = duffy_rule;
+  const QGauss<1> &rule = near_rule(distance / data.diameter);
 
   for (unsigned int side = 0; side < 4; ++side)
     {
