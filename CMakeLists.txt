@@ -35,9 +35,11 @@ IF(NOT "${_main}" STREQUAL "")
 ENDIF()
 
 
+
 CMAKE_MINIMUM_REQUIRED(VERSION 3.13.4)
 
-FIND_PACKAGE(deal.II 9.5.0 REQUIRED
+
+FIND_PACKAGE(deal.II 9.8.0 REQUIRED
   HINTS ${deal.II_DIR} ${DEAL_II_DIR} ../ ../../ $ENV{DEAL_II_DIR}
 )
 
@@ -53,7 +55,6 @@ ENDIF()
 
 DEAL_II_INITIALIZE_CACHED_VARIABLES()
 
-
 PROJECT(${TARGET})
 
 if (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
@@ -62,6 +63,48 @@ endif()
 
 OPTION(BEM_ENABLE_TESTING 
 "Enable deal.II style tests in this application." ON)
+
+# The kernels of the fast multipole method are loops over arrays of doubles
+# that vectorize; deal.II is often compiled for the oldest instruction set
+# of its architecture. These files exchange no vectorized types with
+# deal.II, so they can target the processor of the build machine.
+OPTION(BEM_NATIVE_FMM
+"Compile the FMM kernels for the processor of the build machine." ON)
+SET(_fmm_kernel_files
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/laplace_fmm.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/galerkin_panel_pair_integrator.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/surface_potential_evaluator.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/fmm_expansions.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/fmm_points.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/yukawa_expansions.cc)
+# At -O2 GCC vectorizes only loops it deems very cheap, which the kernels
+# are not; the dynamic cost model vectorizes them without raising the
+# optimization level. Without errno, sqrt vectorizes too.
+SET(_fmm_kernel_options "-fno-math-errno;-fvect-cost-model=dynamic")
+IF(BEM_NATIVE_FMM)
+  LIST(APPEND _fmm_kernel_options "-march=native")
+ENDIF()
+SET_SOURCE_FILES_PROPERTIES(${_fmm_kernel_files} PROPERTIES
+  COMPILE_OPTIONS "${_fmm_kernel_options}")
+# The kernels mark their loops with "#pragma omp simd", which the compiler
+# ignores, with a warning, unless -fopenmp-simd is given. deal.II passes it
+# only when it was configured with it. The flag enables these pragmas
+# alone, without the OpenMP runtime.
+INCLUDE(CheckCXXCompilerFlag)
+CHECK_CXX_COMPILER_FLAG("-fopenmp-simd" BEM_HAVE_OPENMP_SIMD)
+IF(BEM_HAVE_OPENMP_SIMD)
+  ADD_COMPILE_OPTIONS(-fopenmp-simd)
+ENDIF()
+# FEPointEvaluation<1, 2, 3> instantiates apply_diagonal_transformation()
+# of deal.II 9.8, which loops over spacedim entries of a Tensor<1, dim>.
+# That branch is for Cartesian cells, never taken on a surface, but GCC 15
+# sees the read past the end and warns at -O2.
+CHECK_CXX_COMPILER_FLAG("-Wno-aggressive-loop-optimizations"
+  BEM_HAVE_NO_AGGRESSIVE_LOOP_WARNING)
+IF(BEM_HAVE_NO_AGGRESSIVE_LOOP_WARNING)
+  SET_PROPERTY(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/source/galerkin_fmm_operator.cc
+    APPEND PROPERTY COMPILE_OPTIONS "-Wno-aggressive-loop-optimizations")
+ENDIF()
 
 
 # We one library and one target for each type of deal.II library
@@ -91,12 +134,27 @@ FOREACH(_build_type ${_d2_build_types})
 		SET(_exe "${TARGET}_${_dim}d${${_build_type}_postfix}")
 		MESSAGE("-- Configuring executable ${_exe}")
 		ADD_EXECUTABLE(${_exe} ${_main})
-		target_compile_definitions(${_exe} PUBLIC DEAL_II_DIMENSION=${_dim})
+		TARGET_LINK_LIBRARIES(${_exe} ${_lib})
+		target_compile_definitions(${_exe} PUBLIC DEAL_II_DIMENSION=${_dim} )
+		DEAL_II_SETUP_TARGET(${_exe} ${_BUILD_TYPE})
+	ENDFOREACH()
+
+	# Benchmarks of the building blocks of the FMM
+	FOREACH(_bench fmm_expansions fmm_points yukawa_expansions exact_geometry exact_geometry_pibem exact_geometry_surfaces)
+		SET(_exe "${_bench}${_p}")
+		ADD_EXECUTABLE(${_exe} benchmarks/${_bench}.cc)
+		TARGET_INCLUDE_DIRECTORIES(${_exe} PRIVATE
+		  ${CMAKE_CURRENT_SOURCE_DIR}/include)
 		TARGET_LINK_LIBRARIES(${_exe} ${_lib})
 		DEAL_II_SETUP_TARGET(${_exe} ${_BUILD_TYPE})
-    	ENDFOREACH()
+	ENDFOREACH()
 
-
+	# Tools for the preparation of CAD models
+	FOREACH(_tool cut_cad snap_mesh)
+		SET(_exe "${_tool}${_p}")
+		ADD_EXECUTABLE(${_exe} tools/${_tool}.cc)
+		DEAL_II_SETUP_TARGET(${_exe} ${_BUILD_TYPE})
+	ENDFOREACH()
 
 	DEAL_II_SETUP_TARGET(${_lib} ${_BUILD_TYPE})
   SET(TEST_LIBRARIES_${_BUILD_TYPE} ${_lib})
@@ -105,7 +163,7 @@ ENDFOREACH()
 
 INCLUDE_DIRECTORIES(${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests AND BEM_ENABLE_TESTING)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests AND "${BEM_ENABLE_TESTING}")
   ADD_SUBDIRECTORY(tests)
   ENABLE_TESTING()
 endif()

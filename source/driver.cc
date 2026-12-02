@@ -1,7 +1,23 @@
 #include "../include/driver.h"
 
+#include <deal.II/base/timer.h>
+
+#include <deal.II/dofs/dof_handler.h>
+
+#include <deal.II/fe/fe_q.h>
+#include <deal.II/fe/mapping_q.h>
+
+#include <deal.II/grid/grid_tools.h>
+
+#include <deal.II/numerics/data_out.h>
+
 #include <sys/time.h>
 
+#include <iomanip>
+
+#include "../include/half_space_contact.h"
+#include "../include/kelvin_collocation.h"
+#include "../include/obstacle_distance.h"
 #include "Teuchos_TimeMonitor.hpp"
 
 using Teuchos::RCP;
@@ -16,56 +32,184 @@ RCP<Time> SolveTime  = Teuchos::TimeMonitor::getNewTimer("Solve Time");
 using namespace std;
 
 template <int dim>
-Driver<dim>::Driver()
+Driver<dim>::Driver(unsigned int n_components)
   : pcout(std::cout)
   , mpi_communicator(MPI_COMM_WORLD)
   , computational_domain(mpi_communicator)
-  , bem_problem(computational_domain, mpi_communicator)
-  , boundary_conditions(computational_domain, bem_problem)
+  , bem_problem(computational_domain, mpi_communicator, n_components)
+  , boundary_conditions(computational_domain,
+                        bem_problem,
+                        mpi_communicator,
+                        n_components)
   , prm()
   , n_mpi_processes(Utilities::MPI::n_mpi_processes(mpi_communicator))
   , this_mpi_process(Utilities::MPI::this_mpi_process(mpi_communicator))
+  , n_components(n_components)
 {
   pcout.set_condition(this_mpi_process == 0);
-  // PathSearch search_prm("PARAMETER");
-
-  // Declare the parameter entries..
-  // DeclareParameters();
-  //
-  // deallog.depth_console(this_mpi_process == 0 ? 3 : 0);
-  //
-  // vector<string> args;
-  // for (int i=0; i<argc; ++i)
-  //   args.push_back (argv[i]);
-  //
-  // string default_prm;
-  // // The default parameter file is the name of the application plus prm
-  // default_prm = args[0] + ".prm";
-  //
-  // prm.read_input(default_prm, false, true);
-  //
-  // for (int i=1; i<argc; ++i)
-  //   prm.read_input(args[i], true);
-  //
-  // // Now that we have the final version of the parameters, parse them.
-  // ParseParameters();
-  //
-  // // And write the used ones.
-  // default_prm = args.front() + "_used.prm";
-  // ofstream outprm(default_prm.c_str());
-  // prm.print_parameters(outprm, ParameterHandler::ShortText);
 }
 
 template <int dim>
 Driver<dim>::~Driver()
 {}
 
-
 template <int dim>
 void
 Driver<dim>::declare_parameters(ParameterHandler &prm)
 {
+  pcout << "Driver::declare_parameters" << std::endl;
   prm.declare_entry("Set Global Refinement", "true", Patterns::Bool());
+  prm.declare_entry("Potential components", "1", Patterns::Integer());
+  prm.declare_entry(
+    "Complex components",
+    "",
+    Patterns::List(Patterns::Integer(0)),
+    "Lists the indices of the real components of complex-valued problems; empty means no complex problem is present");
+
+  // Dry run: build the mesh, report its size and the memory the dense boundary
+  // element matrix would need, then stop before allocating anything. Lets a
+  // refinement setting be checked without paying for, or running out of memory
+  // on, a full solve.
+  prm.declare_entry("Mesh only", "false", Patterns::Bool());
+
+  // Without global refinement, the levels of global refinement of the mesh
+  // before the first solve; the Number of cycles then counts the adaptive
+  // cycles that follow.
+  prm.declare_entry("Initial refinement level", "0", Patterns::Integer(0));
+
+  // A body translated rigidly through a list of positions, the problem
+  // solved at each on the same mesh: the approach of the sphere to the box
+  // in the sphere-box grids. Without displacements the run is the usual one.
+  prm.enter_subsection("Rigid motion");
+  {
+    prm.declare_entry(
+      "Moving material ids",
+      "1",
+      Patterns::List(Patterns::Integer(0)),
+      "The material ids of the cells of the body that moves; they must share "
+      "no vertex with the other cells.");
+    prm.declare_entry("Direction",
+                      dim == 3 ? "0,0,-1" : "0,-1",
+                      Patterns::List(Patterns::Double(), dim, dim),
+                      "The direction of the translation, normalised.");
+    prm.declare_entry(
+      "Displacements",
+      "",
+      Patterns::List(Patterns::Double()),
+      "The displacements along the direction, from the position of the grid "
+      "file, at which the problem is solved, in this order; empty: no sweep.");
+  }
+  prm.leave_subsection();
+
+  // The distance from a body to a rigid obstacle through the screened
+  // equation, the body kept out of the boundary element problem.
+  prm.enter_subsection("Obstacle distance");
+  {
+    prm.declare_entry(
+      "Body material ids",
+      "",
+      Patterns::List(Patterns::Integer(0)),
+      "The material ids of the body whose distance to the rest, the "
+      "obstacle, is computed; empty: no study. The screened problem with phi "
+      "= 1 is solved on the obstacle alone (Kernel type = screened), and "
+      "the body moves through the Displacements of the Rigid motion.");
+    prm.declare_entry("Body refinement level",
+                      "3",
+                      Patterns::Integer(0),
+                      "Global refinements of the body, whose vertices are "
+                      "the points where the distance is evaluated.");
+    prm.declare_entry("Contact band",
+                      "0.5",
+                      Patterns::Double(0),
+                      "The errors of the distance are reported for the "
+                      "points closer to the obstacle than this.");
+    prm.declare_entry("Evaluation",
+                      "direct",
+                      Patterns::Selection("direct|fmm"),
+                      "How phi is integrated at the points: every cell "
+                      "directly, or the far field by the fast multipole "
+                      "method (the cells within two diameters directly).");
+    prm.declare_entry("FMM order",
+                      "10",
+                      Patterns::Integer(1),
+                      "Truncation order of the multipole expansions of the "
+                      "fmm evaluation.");
+    prm.declare_entry("Near quadrature order",
+                      "24",
+                      Patterns::Integer(2),
+                      "Gauss points in each direction of the Duffy rules "
+                      "on the panels near a point; 24 keeps the relative "
+                      "error of d_kappa near 1e-5 down to 1e-3 of the cell "
+                      "size, where 12 loses two digits.");
+    prm.declare_entry("Probe points",
+                      "25",
+                      Patterns::Integer(0),
+                      "Points on the line from the obstacle towards the "
+                      "centre of a spherical body, at distances from 1e-4 to "
+                      "1, geometrically spaced; zero: no probe.");
+  }
+  prm.leave_subsection();
+
+  // Frictionless contact of the spherical body with the obstacle, against
+  // Hertz: the body an elastic half-space near the contact, or the finite
+  // elastic sphere by Kelvin's boundary elements.
+  prm.enter_subsection("Contact");
+  {
+    prm.declare_entry(
+      "Indentations",
+      "",
+      Patterns::List(Patterns::Double(0)),
+      "Overlaps of the undeformed surfaces at which the contact is solved, "
+      "after the obstacle distance study; empty: no contact. Needs a "
+      "spherical body.");
+    prm.declare_entry("Young modulus", "1", Patterns::Double(0));
+    prm.declare_entry("Poisson ratio", "0.3", Patterns::Double(-1, 0.5));
+    prm.declare_entry("Grid cells per side",
+                      "64",
+                      Patterns::Integer(1),
+                      "Cells of uniform pressure along each side of the "
+                      "square contact grid.");
+    prm.declare_entry("Grid half width",
+                      "0",
+                      Patterns::Double(0),
+                      "Half the side of the contact grid; zero: 1.25 times "
+                      "the Hertz contact radius of the largest indentation.");
+    prm.declare_entry(
+      "Elastic model",
+      "half-space",
+      Patterns::Selection("half-space|kelvin"),
+      "half-space: the body an elastic half-space on a grid of the contact "
+      "plane (HalfSpaceContact); kelvin: the finite body by Kelvin's "
+      "boundary elements on its own mesh (KelvinCollocation), loaded by a "
+      "cap of prescribed displacement on the side away from the obstacle.");
+    prm.declare_entry("Contact refinement levels",
+                      "4",
+                      Patterns::Integer(0),
+                      "kelvin: local refinements of the body about its "
+                      "contact point, after the Body refinement level.");
+    prm.declare_entry("Contact refinement radius",
+                      "0.3",
+                      Patterns::Double(0),
+                      "kelvin: cells closer than this to the contact point "
+                      "are refined at the first local level, the radius "
+                      "shrinking by 0.6 at each next one.");
+    prm.declare_entry("Cap height",
+                      "0.5",
+                      Patterns::Double(-1, 1),
+                      "kelvin: cells farther from the centre than this "
+                      "fraction of the radius, on the side away from the "
+                      "obstacle, have their displacement prescribed: the "
+                      "rigid approach towards the obstacle.");
+    prm.declare_entry(
+      "Write fields",
+      "false",
+      Patterns::Bool(),
+      "kelvin: write the cells of the body (<Output file name>_kelvin_mesh"
+      ".csv) and, for every indentation, the displacement of every cell with "
+      "the exact gap and the pressures of all the variants "
+      "(_kelvin_state_<k>.csv), for visualisation.");
+  }
+  prm.leave_subsection();
 }
 
 template <int dim>
@@ -73,8 +217,87 @@ void
 Driver<dim>::parse_parameters(ParameterHandler &prm)
 {
   global_refinement = prm.get_bool("Set Global Refinement");
-}
+  mesh_only         = prm.get_bool("Mesh only");
+  initial_level     = prm.get_integer("Initial refinement level");
+  n_components      = prm.get_integer("Potential components");
 
+  prm.enter_subsection("Rigid motion");
+  {
+    moving_material_ids.clear();
+    for (const auto &id :
+         Utilities::split_string_list(prm.get("Moving material ids")))
+      moving_material_ids.insert(Utilities::string_to_int(id));
+    const std::vector<double> direction = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Direction")));
+    for (unsigned int d = 0; d < dim; ++d)
+      motion_direction[d] = direction[d];
+    motion_displacements = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Displacements")));
+  }
+  prm.leave_subsection();
+
+  prm.enter_subsection("Obstacle distance");
+  {
+    body_material_ids.clear();
+    for (const auto &id :
+         Utilities::split_string_list(prm.get("Body material ids")))
+      body_material_ids.insert(Utilities::string_to_int(id));
+    body_refinement_level = prm.get_integer("Body refinement level");
+    contact_band          = prm.get_double("Contact band");
+    probe_points          = prm.get_integer("Probe points");
+    near_quadrature_order = prm.get_integer("Near quadrature order");
+    distance_evaluation   = prm.get("Evaluation");
+    distance_fmm_order    = prm.get_integer("FMM order");
+  }
+  prm.leave_subsection();
+
+  prm.enter_subsection("Contact");
+  {
+    contact_indentations = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Indentations")));
+    young_modulus             = prm.get_double("Young modulus");
+    poisson_ratio             = prm.get_double("Poisson ratio");
+    contact_grid_cells        = prm.get_integer("Grid cells per side");
+    contact_grid_half_width   = prm.get_double("Grid half width");
+    elastic_model             = prm.get("Elastic model");
+    contact_refinement_levels = prm.get_integer("Contact refinement levels");
+    contact_refinement_radius = prm.get_double("Contact refinement radius");
+    cap_height                = prm.get_double("Cap height");
+    write_contact_fields      = prm.get_bool("Write fields");
+  }
+  prm.leave_subsection();
+
+  // what's the order of parse_parameter calls?
+  boundary_conditions.set_n_phi_components(n_components);
+  bem_problem.set_n_phi_components(n_components);
+
+  complex_problems.clear();
+  std::vector<std::string> complex_problems_list =
+    Utilities::split_string_list(prm.get("Complex components"));
+  if (complex_problems_list.size())
+    {
+      for (unsigned int i = 0; i < complex_problems_list.size(); ++i)
+        {
+          std::istringstream key_reader(complex_problems_list[i]);
+          types::manifold_id id;
+          key_reader >> id;
+          if (id)
+            {
+              Assert(
+                complex_problems.count(id) == 0 &&
+                  complex_problems.count(id - 1) == 0,
+                ExcMessage(
+                  "Found soperposition of real and imaginary components of complex problems"));
+            }
+          complex_problems.insert(id);
+        }
+    }
+
+  for (auto i : complex_problems)
+    {
+      pcout << "Found complex problem " << i << ", " << (i + 1) << std::endl;
+    }
+}
 
 template <int dim>
 void
@@ -84,114 +307,1249 @@ Driver<dim>::run()
     Teuchos::TimeMonitor LocalTimer(*TotalTime);
     unsigned int         local_refinement_cycles = 0;
     {
-      // Teuchos::TimeMonitor LocalTimer(*MeshTime);
+      Teuchos::TimeMonitor LocalTimer(*MeshTime);
       // computational_domain.create_initial_mesh();
+      computational_domain.body_material_ids = body_material_ids;
       computational_domain.read_domain();
       if (global_refinement)
-      {
-        computational_domain.refine_and_resize(computational_domain.n_cycles);
-        //computational_domain.conditional_refine_and_resize(computational_domain.n_cycles);
-      }
+        {
+          computational_domain.refine_and_resize(computational_domain.n_cycles);
+          // computational_domain.conditional_refine_and_resize(computational_domain.n_cycles);
+        }
       else
-      {
-        //computational_domain.conditional_refine_and_resize(computational_domain.n_cycles);
-        //local_refinement_cycles = 0;
-        computational_domain.refine_and_resize(computational_domain.pre_global_refinements);
-        local_refinement_cycles = computational_domain.n_cycles;
-      }
-      // computational_domain.generate_octree_blocking();
-    }
-    computational_domain.update_triangulation();
-    
-    for (unsigned int i = 0; i <= local_refinement_cycles; ++i)
-    {
-      {
-        Teuchos::TimeMonitor LocalTimer(*SolveTime);
-        bem_problem.reinit();
-        boundary_conditions.solve_problem();
-      }
-      if (!global_refinement && i < local_refinement_cycles)
-      {
-        // Compute error estimator and local refinement strategy
-        bem_problem.adaptive_refinement(boundary_conditions.get_phi());
-        computational_domain.update_triangulation();
-      }
+        {
+          // computational_domain.conditional_refine_and_resize(computational_domain.n_cycles);
+          // local_refinement_cycles = 0;
+          //  refine_and_resize() applies pre_global_refinements itself.  The
+          //  following cycles are driven by the adaptive estimator below.
+          computational_domain.refine_and_resize(initial_level);
+          local_refinement_cycles = computational_domain.n_cycles;
+        }
+
+      computational_domain.update_triangulation();
     }
 
-    std::string filename = (boundary_conditions.output_file_name);
-    boundary_conditions.compute_errors();
-    boundary_conditions.output_results(filename);
+    if (mesh_only)
+      {
+        // The dense matrix costs about 18 bytes per entry once the Trilinos
+        // column indices and container overhead are counted alongside the
+        // doubles; that constant was measured on this build, not assumed.
+        const types::global_dof_index cells =
+          computational_domain.tria.n_active_cells();
+        for (const unsigned int degree : {0u, 1u, 2u})
+          {
+            const types::global_dof_index dofs =
+              cells * (degree + 1) * (degree + 1);
+            computational_domain.pcout
+              << "Mesh only: FE_DGQ(" << degree << ") would give " << dofs
+              << " dofs, dense matrix about "
+              << 18.0 * double(dofs) * double(dofs) / 1e9 << " GB" << std::endl;
+          }
+        return;
+      }
+
+    if (!body_material_ids.empty())
+      obstacle_distance_study();
+    else if (!motion_displacements.empty())
+      rigid_motion_sweep();
+    else
+      {
+        // Adaptive refinement keeps the near-field blocks of the pairs of cells
+        // it does not refine.
+        bem_problem.reuse_near_field = !global_refinement;
+        for (unsigned int i = 0; i <= local_refinement_cycles; ++i)
+          {
+            {
+              Teuchos::TimeMonitor LocalTimer(*SolveTime);
+              bem_problem.reinit();
+              MPI_Barrier(MPI_COMM_WORLD);
+              solve_components();
+            }
+
+            if (!global_refinement && i < local_refinement_cycles)
+              {
+                // Compute error estimator and local refinement strategy
+                MPI_Barrier(MPI_COMM_WORLD);
+                bem_problem.adaptive_refinement(boundary_conditions.get_phi());
+                computational_domain.update_triangulation(true);
+                // PIBEM_KEEP_MESHES: the mesh of every adaptive cycle, as
+                // mesh_cycle_<i>.inp.
+                if (std::getenv("PIBEM_KEEP_MESHES") != nullptr &&
+                    Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+                  {
+                    std::ofstream out("mesh_cycle_" + std::to_string(i + 1) +
+                                      ".inp");
+                    GridOut().write_ucd(computational_domain.tria, out);
+                  }
+              }
+          }
+
+        output_components("");
+      }
+
+    /* sample output using the norm vectors
+    if (boundary_conditions.n_phi_components() > 1)
+      {
+        const auto phi_comp_normed =
+          Vector<double>(boundary_conditions.get_phi_components_norm());
+        const auto dphi_dn =
+          Vector<double>(boundary_conditions.get_dphi_dn_components_norm());
+
+        if (!this_mpi_process)
+          {
+            // do something with it
+            DataOut<dim - 1, DoFHandler<dim - 1, dim>> dataout_scalar;
+
+            dataout_scalar.attach_dof_handler(bem_problem.dh);
+
+            dataout_scalar.add_data_vector(
+              phi_comp_normed,
+              "phi",
+              DataOut<dim - 1, DoFHandler<dim - 1, dim>>::type_dof_data);
+
+            dataout_scalar.add_data_vector(
+              dphi_dn,
+              "dphi_dn",
+              DataOut<dim - 1, DoFHandler<dim - 1, dim>>::type_dof_data);
+
+            //dataout_scalar.add_data_vector(
+            //  alpha,
+            //  "alpha",
+            //  DataOut<dim - 1, DoFHandler<dim - 1, dim>>::type_dof_data);
+
+            dataout_scalar.build_patches(
+              *bem_problem.mapping,
+              bem_problem.mapping_degree,
+              DataOut<dim - 1, DoFHandler<dim - 1, dim>>::curved_inner_cells);
+
+            std::ofstream file_scalar("result_scalar_components_norm.vtu");
+
+            dataout_scalar.write_vtu(file_scalar);
+          }
+        }
+    */
     // }
   }
   // Write a summary of all timers
   Teuchos::TimeMonitor::summarize();
 }
 
+template <int dim>
+void
+Driver<dim>::solve_components()
+{
+  for (unsigned int i = 0; i < boundary_conditions.n_phi_components(); ++i)
+    {
+      boundary_conditions.set_current_phi_component(i);
+      if (!complex_problems.count(i))
+        {
+          pcout << "solving for component " << i << std::endl;
+          // this is a purely real problem
+          boundary_conditions.solve_problem(i == 0);
+        }
+      else
+        {
+          pcout << "solving for components " << i << " real and " << i + 1
+                << " imaginary" << std::endl;
+          // this is a complex-valued problem
+          boundary_conditions.solve_complex_problem(i == 0);
+
+          ++i;
+        }
+      MPI_Barrier(MPI_COMM_WORLD);
+    }
+
+  boundary_conditions.set_current_phi_component(0);
+}
 
 template <int dim>
 void
-Driver<dim>::contact_run()
+Driver<dim>::output_components(const std::string &suffix)
 {
-  {
-    Teuchos::TimeMonitor LocalTimer(*TotalTime);
-    unsigned int local_refinement_cycles = 0;
-
-    unsigned int n_positions = 3;
-    
-    computational_domain.read_domain();
-    
-    if (global_refinement)
-      computational_domain.refine_and_resize(computational_domain.n_cycles);
-    else
+  for (unsigned int i = 0; i < boundary_conditions.n_phi_components(); ++i)
     {
-      computational_domain.refine_and_resize(computational_domain.pre_global_refinements);
-      local_refinement_cycles = computational_domain.n_cycles;
-    }
-    
-    computational_domain.update_triangulation();  
-    
-    for (unsigned int k = 0; k < n_positions; ++k)
-    {
-      pcout << "====================================" << std::endl;
-      pcout << "Sphere position: " << k << std::endl;
-      pcout << "====================================" << std::endl;      
-                  
-      // Solve the problem for the current position
-      for (unsigned int i = 0; i <= local_refinement_cycles; ++i)
-      {
+      pcout << "output component " << i << std::endl;
+
+      std::string filename = boundary_conditions.output_file_name;
+      if (i)
         {
-          Teuchos::TimeMonitor LocalTimer(*SolveTime);
-
-          bem_problem.reinit();   
-          
-          // update mapping for this position
-          if (k > 0)
-          {
-            double displacement = (k * 0.005);
-            bem_problem.update_mapping(displacement);
-          }
-            
-          boundary_conditions.solve_problem();
+          filename += "_" + Utilities::int_to_string(i);
         }
+      filename += suffix;
 
-        if (!global_refinement &&  i < local_refinement_cycles)
+      boundary_conditions.set_current_phi_component(i);
+      if (!complex_problems.count(i))
         {
-          bem_problem.adaptive_refinement(boundary_conditions.get_phi());
-          computational_domain.update_triangulation();
+          pcout << "error for component " << i << std::endl;
+          boundary_conditions.compute_errors(false, true);
+          boundary_conditions.output_results(filename);
         }
-      }
-
-      // Output solution for this position
-      std::string filename = boundary_conditions.output_file_name + "_" + std::to_string(k);
-      boundary_conditions.compute_errors();
-      boundary_conditions.output_results(filename);
-
+      else
+        {
+          pcout << "error for components " << i << " real and " << i + 1
+                << " imaginary" << std::endl;
+          boundary_conditions.compute_errors(true, true);
+          boundary_conditions.output_results(filename);
+        }
+      if (i == 0)
+        errors_of_component_0 = boundary_conditions.last_errors;
+      if (complex_problems.count(i))
+        {
+          ++i;
+          filename = boundary_conditions.output_file_name + "_" +
+                     Utilities::int_to_string(i) + suffix;
+          boundary_conditions.set_current_phi_component(i);
+          boundary_conditions.compute_errors(true, false);
+          boundary_conditions.output_results(filename);
+        }
     }
-  }
-
-  Teuchos::TimeMonitor::summarize();
+  boundary_conditions.set_current_phi_component(0);
 }
 
+template <int dim>
+void
+Driver<dim>::rigid_motion_sweep()
+{
+  AssertThrow(global_refinement,
+              ExcMessage("The rigid motion sweep needs Set Global Refinement "
+                         "= true: the mesh stays fixed while the body moves."));
+  AssertThrow(!moving_material_ids.empty(),
+              ExcMessage("Rigid motion: Displacements are given, but no "
+                         "Moving material ids."));
+  AssertThrow(motion_direction.norm() > 0,
+              ExcMessage("Rigid motion: the Direction is zero."));
+  const Tensor<1, dim> direction = motion_direction / motion_direction.norm();
+
+  // One line per position: displacement, gap, the errors of component 0
+  // against the exact solution and the steps of its linear solve.
+  std::ofstream table;
+  if (this_mpi_process == 0)
+    {
+      table.open(boundary_conditions.output_file_name + "_rigid_motion.txt");
+      table << "# position displacement gap closest_x closest_y"
+            << (dim == 3 ? " closest_z" : "")
+            << " phi_nodes_linf phi_l2 dphi_dn_nodes_linf dphi_dn_l2 "
+               "dphi_dn_relative_l2 solver_steps\n";
+      table << std::setprecision(10);
+    }
+
+  double displacement = 0;
+  for (unsigned int k = 0; k < motion_displacements.size(); ++k)
+    {
+      // The displacements are measured from the position of the grid file,
+      // so the steps do not accumulate rounding.
+      const double step = motion_displacements[k] - displacement;
+      if (step != 0)
+        {
+          computational_domain.translate_cells(moving_material_ids,
+                                               step * direction);
+          bem_problem.geometry_changed();
+          displacement = motion_displacements[k];
+        }
+      const auto [gap, closest] =
+        computational_domain.gap_between(moving_material_ids);
+      pcout << "====================================" << std::endl
+            << "Rigid motion: position " << k << ", displacement "
+            << displacement << ", gap " << gap << " at " << closest << std::endl
+            << "====================================" << std::endl;
+      AssertThrow(gap > 0,
+                  ExcMessage("Rigid motion: the moving body touches or "
+                             "penetrates the others at displacement " +
+                             std::to_string(displacement) + "."));
+
+      {
+        Teuchos::TimeMonitor LocalTimer(*SolveTime);
+        bem_problem.reinit();
+        MPI_Barrier(MPI_COMM_WORLD);
+        solve_components();
+      }
+      const unsigned int steps = bem_problem.last_solver_steps;
+
+      output_components("_pos" + Utilities::int_to_string(k, 2));
+
+      const auto &errors = errors_of_component_0;
+      if (this_mpi_process == 0)
+        {
+          table << k << ' ' << displacement << ' ' << gap;
+          for (unsigned int d = 0; d < dim; ++d)
+            table << ' ' << closest[d];
+          if (errors.valid)
+            table << ' ' << errors.phi_nodes_linf << ' ' << errors.phi_l2 << ' '
+                  << errors.dphi_dn_nodes_linf << ' ' << errors.dphi_dn_l2
+                  << ' ' << errors.dphi_dn_relative_l2;
+          else
+            table << " nan nan nan nan nan";
+          table << ' ' << steps << std::endl;
+        }
+    }
+}
+
+template <int dim>
+void
+Driver<dim>::obstacle_distance_study()
+{
+  if constexpr (dim != 3)
+    AssertThrow(false, ExcMessage("The obstacle distance is 3d only."));
+  else
+    {
+      AssertThrow(bem_problem.kernel_type == "screened",
+                  ExcMessage("The obstacle distance needs Kernel type = "
+                             "screened."));
+      AssertThrow(global_refinement,
+                  ExcMessage("The obstacle distance needs Set Global "
+                             "Refinement = true."));
+      const double       kappa = bem_problem.screened_kappa;
+      const std::string &name  = boundary_conditions.output_file_name;
+
+      // The screened problem with phi = 1 on the obstacle, once.
+      {
+        Teuchos::TimeMonitor LocalTimer(*SolveTime);
+        bem_problem.reinit();
+        MPI_Barrier(MPI_COMM_WORLD);
+        solve_components();
+      }
+      boundary_conditions.set_current_phi_component(0);
+      const Vector<double> trace(boundary_conditions.get_phi());
+      const Vector<double> flux(boundary_conditions.get_dphi_dn());
+      // The solution on the obstacle: there is no exact solution to compare
+      // with, so not through output_results().
+      if (this_mpi_process == 0)
+        {
+          DataOut<2, 3> data_out;
+          data_out.attach_dof_handler(bem_problem.dh);
+          data_out.add_data_vector(trace, "phi");
+          data_out.add_data_vector(flux, "dphi_dn");
+          data_out.build_patches(*bem_problem.mapping,
+                                 bem_problem.mapping_degree,
+                                 DataOut<2, 3>::curved_inner_cells);
+          std::ofstream vtu(name + "_obstacle.vtu");
+          data_out.write_vtu(vtu);
+        }
+      unsigned int geometry_degree = bem_problem.mapping_type == "FE" ?
+                                       bem_problem.vector_fe_order :
+                                       bem_problem.mapping_degree;
+      if (const auto *polynomial =
+            dynamic_cast<const MappingQ<2, 3> *>(bem_problem.mapping.get()))
+        geometry_degree = polynomial->get_degree();
+      ObstacleDistance::AdditionalData distance_data;
+      distance_data.duffy_order = near_quadrature_order;
+      distance_data.use_fmm     = distance_evaluation == "fmm";
+      distance_data.fmm_order   = distance_fmm_order;
+      const ObstacleDistance distance(*bem_problem.mapping,
+                                      bem_problem.dh,
+                                      geometry_degree,
+                                      trace,
+                                      flux,
+                                      kappa,
+                                      mpi_communicator,
+                                      distance_data);
+      pcout << "Obstacle distance: kappa " << kappa << ", orientation of the "
+            << "obstacle mesh " << distance.orientation() << ", evaluation "
+            << distance_evaluation << std::endl;
+
+      auto &body = computational_domain.body_tria;
+      body.refine_global(body_refinement_level);
+      const bool sphere = computational_domain.body_is_sphere;
+      pcout << "Obstacle distance: the body has " << body.n_active_cells()
+            << " cells and " << body.n_used_vertices() << " vertices"
+            << std::endl;
+
+      // The exact closest points of a sphere and of the obstacle: the
+      // sphere's point towards the obstacle point closest to its centre.
+      const auto sphere_contact = [&]() {
+        const Point<3> centre = computational_domain.body_sphere_centre;
+        const double   radius = computational_domain.body_sphere_radius;
+        const auto [to_centre, on_obstacle] =
+          computational_domain.distance_to_surface(centre);
+        const Point<3> on_sphere =
+          centre + radius / to_centre * (on_obstacle - centre);
+        return std::make_tuple(to_centre - radius, on_sphere, on_obstacle);
+      };
+
+      // d_kappa against the distance on the line from the obstacle towards
+      // the centre of the sphere: the planar half-space test of the report,
+      // independent of the body.
+      if (sphere && probe_points > 0)
+        {
+          const auto [gap, on_sphere, on_obstacle] = sphere_contact();
+          const Tensor<1, 3> direction =
+            (on_sphere - on_obstacle) / (on_sphere - on_obstacle).norm();
+          std::vector<Point<3>> points;
+          std::vector<double>   heights;
+          for (unsigned int i = 0; i < probe_points; ++i)
+            {
+              const double h =
+                probe_points == 1 ?
+                  1e-4 :
+                  std::pow(10., -4. + 4. * i / (probe_points - 1));
+              heights.push_back(h);
+              points.push_back(on_obstacle + h * direction);
+            }
+          const auto values = distance.evaluate(points);
+          if (this_mpi_process == 0)
+            {
+              std::ofstream probe(name + "_obstacle_probe.txt");
+              probe << "# from " << on_obstacle << " along " << direction
+                    << "\n# height exact_distance d_kappa phi "
+                       "relative_error\n"
+                    << std::setprecision(12);
+              for (unsigned int i = 0; i < points.size(); ++i)
+                {
+                  const double exact =
+                    computational_domain.distance_to_surface(points[i]).first;
+                  probe << heights[i] << ' ' << exact << ' '
+                        << values[i].distance << ' ' << values[i].potential
+                        << ' ' << std::abs(values[i].distance - exact) / exact
+                        << '\n';
+                }
+            }
+        }
+
+      std::ofstream table;
+      if (this_mpi_process == 0)
+        {
+          table.open(name + "_obstacle_distance.txt");
+          table << "# kappa " << kappa << ", contact band " << contact_band
+                << "\n# position displacement exact_gap d_kappa_at_contact "
+                   "contact_error min_d_kappa band_points "
+                   "band_max_abs_error band_max_relative_error "
+                   "nonpositive_phi band_max_normal_angle_degrees "
+                   "band_max_gradient_norm_error\n"
+                << std::setprecision(10);
+        }
+
+      const std::vector<double> displacements = motion_displacements.empty() ?
+                                                  std::vector<double>{0.} :
+                                                  motion_displacements;
+      const Tensor<1, 3> direction = motion_direction / motion_direction.norm();
+      double             displacement = 0;
+      for (unsigned int k = 0; k < displacements.size(); ++k)
+        {
+          computational_domain.translate_body(
+            (displacements[k] - displacement) * direction);
+          displacement = displacements[k];
+
+          // The vertices of the body and, for a sphere, its exact contact
+          // point, last.
+          std::vector<Point<3>> points(body.get_vertices());
+          std::vector<bool>     used      = body.get_used_vertices();
+          double                exact_gap = 0;
+          if (sphere)
+            {
+              const auto [gap, on_sphere, on_obstacle] = sphere_contact();
+              exact_gap                                = gap;
+              points.push_back(on_sphere);
+              used.push_back(true);
+            }
+          const auto values = distance.evaluate(points, true);
+
+          // The exact distance and normal, from the closest point.
+          std::vector<double>       exact(points.size(), 0.);
+          std::vector<Tensor<1, 3>> exact_normal(points.size());
+          std::vector<Point<3>>     closest_points(points.size());
+          for (unsigned int i = 0; i < points.size(); ++i)
+            if (used[i])
+              {
+                const auto [d, closest] =
+                  computational_domain.distance_to_surface(points[i]);
+                exact[i]          = d;
+                exact_normal[i]   = (points[i] - closest) / d;
+                closest_points[i] = closest;
+              }
+            else
+              closest_points[i] =
+                computational_domain.distance_to_surface(points[i]).second;
+          // The boundary slopes at the closest points, for the matched gap
+          // d_kappa / a(pi(x)) (report, proposition 11.11).
+          const std::vector<double> slopes =
+            distance.boundary_slopes(closest_points);
+          if (!sphere)
+            {
+              exact_gap = std::numeric_limits<double>::max();
+              for (unsigned int i = 0; i < points.size(); ++i)
+                if (used[i])
+                  exact_gap = std::min(exact_gap, exact[i]);
+            }
+
+          double min_distance = std::numeric_limits<double>::max();
+          double band_abs = 0, band_rel = 0, band_angle = 0, band_norm = 0;
+          // Against the exact screened field of a spherical cavity,
+          // phi = R sinh(kappa r) / (r sinh(kappa R)): the error of the
+          // boundary elements, the bias of the screening, and the error of
+          // the normalised gap d_kappa / |grad d_kappa|.
+          const bool cavity =
+            computational_domain.obstacle_is_sphere &&
+            (!sphere || computational_domain.body_sphere_centre.distance(
+                          computational_domain.obstacle_sphere_centre) <
+                          computational_domain.obstacle_sphere_radius);
+          double band_bem = 0, band_bias = 0, band_normalised = 0;
+          // The two corrections of the gap, for any obstacle.
+          double       band_corrected = 0, band_matched = 0;
+          unsigned int band_points = 0, nonpositive = 0;
+          for (unsigned int i = 0; i < points.size(); ++i)
+            if (used[i])
+              {
+                if (!(values[i].potential > 0))
+                  {
+                    ++nonpositive;
+                    continue;
+                  }
+                min_distance = std::min(min_distance, values[i].distance);
+                if (exact[i] < contact_band)
+                  {
+                    const double error =
+                      std::abs(values[i].distance - exact[i]);
+                    ++band_points;
+                    band_abs = std::max(band_abs, error);
+                    band_rel = std::max(band_rel, error / exact[i]);
+                    band_corrected =
+                      std::max(band_corrected,
+                               std::abs(values[i].distance /
+                                          values[i].distance_gradient.norm() -
+                                        exact[i]));
+                    band_matched =
+                      std::max(band_matched,
+                               std::abs(values[i].distance / slopes[i] -
+                                        exact[i]));
+                    if (cavity)
+                      {
+                        const double R =
+                          computational_domain.obstacle_sphere_radius;
+                        const double r = points[i].distance(
+                          computational_domain.obstacle_sphere_centre);
+                        const double exact_phi =
+                          R / r * std::exp(kappa * (r - R)) *
+                          (1 - std::exp(-2 * kappa * r)) /
+                          (1 - std::exp(-2 * kappa * R));
+                        const double exact_d = -std::log(exact_phi) / kappa;
+                        band_bem =
+                          std::max(band_bem,
+                                   std::abs(values[i].distance - exact_d));
+                        band_bias =
+                          std::max(band_bias, std::abs(exact_d - exact[i]));
+                        band_normalised =
+                          std::max(band_normalised,
+                                   std::abs(
+                                     values[i].distance /
+                                       values[i].distance_gradient.norm() -
+                                     exact[i]));
+                      }
+                    // Strategy B: the normal from grad d_kappa, of unit
+                    // length up to the screening bias.
+                    const Tensor<1, 3> &gradient = values[i].distance_gradient;
+                    band_norm =
+                      std::max(band_norm, std::abs(gradient.norm() - 1));
+                    band_angle =
+                      std::max(band_angle,
+                               std::acos(
+                                 std::min(1.,
+                                          std::max(-1.,
+                                                   gradient * exact_normal[i] /
+                                                     gradient.norm()))) *
+                                 180 / numbers::PI);
+                  }
+              }
+          const double at_contact =
+            sphere ? values.back().distance : min_distance;
+
+          pcout << "Obstacle distance: position " << k << ", displacement "
+                << displacement << ": exact gap " << exact_gap
+                << ", d_kappa at the contact point " << at_contact << " (error "
+                << at_contact - exact_gap << "), in the band " << band_points
+                << " points, largest error " << band_abs << " (relative "
+                << band_rel << ")" << std::endl;
+          pcout << "Obstacle distance: position " << k
+                << ", normal from grad d_kappa in the band: largest angle to "
+                << "the exact normal " << band_angle
+                << " degrees, largest | |grad d_kappa| - 1 | " << band_norm
+                << std::endl;
+          pcout << "Obstacle distance: position " << k
+                << ", corrected gaps in the band: largest error of d_kappa / "
+                << "|grad d_kappa| " << band_corrected
+                << ", of d_kappa / a(pi(x)) " << band_matched << std::endl;
+          if (cavity)
+            pcout << "Obstacle distance: position " << k
+                  << ", against the exact screened field of the cavity in the "
+                  << "band: largest error of the boundary elements " << band_bem
+                  << ", largest bias of the screening " << band_bias
+                  << ", largest error of d_kappa / |grad "
+                  << "d_kappa| " << band_normalised << std::endl;
+
+          if (this_mpi_process == 0)
+            {
+              table << k << ' ' << displacement << ' ' << exact_gap << ' '
+                    << at_contact << ' ' << at_contact - exact_gap << ' '
+                    << min_distance << ' ' << band_points << ' ' << band_abs
+                    << ' ' << band_rel << ' ' << nonpositive << ' '
+                    << band_angle << ' ' << band_norm << std::endl;
+
+              const std::string stem = name + "_obstacle_distance_pos" +
+                                       Utilities::int_to_string(k, 2);
+              std::ofstream csv(stem + ".csv");
+              csv << "x,y,z,exact_distance,d_kappa,phi,grad_x,grad_y,grad_z,"
+                     "exact_normal_x,exact_normal_y,exact_normal_z\n"
+                  << std::setprecision(12);
+              for (unsigned int i = 0; i < points.size(); ++i)
+                if (used[i])
+                  csv << points[i][0] << ',' << points[i][1] << ','
+                      << points[i][2] << ',' << exact[i] << ','
+                      << values[i].distance << ',' << values[i].potential << ','
+                      << values[i].distance_gradient[0] << ','
+                      << values[i].distance_gradient[1] << ','
+                      << values[i].distance_gradient[2] << ','
+                      << exact_normal[i][0] << ',' << exact_normal[i][1] << ','
+                      << exact_normal[i][2] << '\n';
+
+              // The values at the vertices as a field of FE_Q(1) on the
+              // body.
+              const FE_Q<2, 3> fe(1);
+              DoFHandler<2, 3> dof_handler(body);
+              dof_handler.distribute_dofs(fe);
+              Vector<double> exact_field(dof_handler.n_dofs()),
+                screened_field(dof_handler.n_dofs()),
+                error_field(dof_handler.n_dofs()),
+                phi_field(dof_handler.n_dofs());
+              for (const auto &cell : dof_handler.active_cell_iterators())
+                for (const unsigned int v : cell->vertex_indices())
+                  {
+                    const auto dof      = cell->vertex_dof_index(v, 0);
+                    const auto i        = cell->vertex_index(v);
+                    exact_field[dof]    = exact[i];
+                    screened_field[dof] = values[i].distance;
+                    error_field[dof]    = values[i].distance - exact[i];
+                    phi_field[dof]      = values[i].potential;
+                  }
+              DataOut<2, 3> data_out;
+              data_out.attach_dof_handler(dof_handler);
+              data_out.add_data_vector(exact_field, "exact_distance");
+              data_out.add_data_vector(screened_field, "d_kappa");
+              data_out.add_data_vector(error_field, "d_kappa_error");
+              data_out.add_data_vector(phi_field, "phi");
+              data_out.build_patches();
+              std::ofstream vtu(stem + ".vtu");
+              data_out.write_vtu(vtu);
+            }
+        }
+
+      if (!contact_indentations.empty())
+        {
+          if (elastic_model == "kelvin")
+            kelvin_contact_study(distance);
+          else
+            half_space_contact_study(distance);
+        }
+    }
+}
+
+template <int dim>
+double
+Driver<dim>::hertz_radius() const
+{
+  const double radius = computational_domain.body_sphere_radius;
+  if (!computational_domain.obstacle_is_sphere)
+    return radius;
+  const double obstacle = computational_domain.obstacle_sphere_radius;
+  const bool   concave =
+    computational_domain.body_sphere_centre.distance(
+      computational_domain.obstacle_sphere_centre) < obstacle;
+  return 1. / (1. / radius + (concave ? -1. : 1.) / obstacle);
+}
+
+template <int dim>
+void
+Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
+{
+  if constexpr (dim != 3)
+    {
+      (void)distance;
+      AssertThrow(false, ExcMessage("The half-space contact is 3d only."));
+    }
+  else
+    {
+      AssertThrow(computational_domain.body_is_sphere,
+                  ExcMessage("The half-space contact needs a spherical "
+                             "body."));
+      const std::string &name   = boundary_conditions.output_file_name;
+      const Point<3>     centre = computational_domain.body_sphere_centre;
+      const double       radius = computational_domain.body_sphere_radius;
+      const auto [to_centre, on_obstacle] =
+        computational_domain.distance_to_surface(centre);
+      // The obstacle normal towards the body, and the gap of the reference
+      // position, the last of the study.
+      const Tensor<1, 3> normal    = (centre - on_obstacle) / to_centre;
+      const double       reference = to_centre - radius;
+      // Hertz's radius: the sphere's, or its combination with that of a
+      // spherical obstacle, concave when the body is inside it.
+      const double hertz = hertz_radius();
+      AssertThrow(reference > 0,
+                  ExcMessage("The half-space contact starts from a position "
+                             "where the body does not touch the obstacle."));
+
+      // The contact plane: tangent to the sphere at its point closest to
+      // the obstacle.
+      Tensor<1, 3> first;
+      first[std::abs(normal[0]) < 0.9 ? 0 : 1] = 1;
+      first -= (first * normal) * normal;
+      first /= first.norm();
+      const Tensor<1, 3> second = cross_product_3d(normal, first);
+
+      const double modulus =
+        young_modulus / (1 - poisson_ratio * poisson_ratio);
+      const double largest    = *std::max_element(contact_indentations.begin(),
+                                               contact_indentations.end());
+      const double half_width = contact_grid_half_width > 0 ?
+                                  contact_grid_half_width :
+                                  1.25 * std::sqrt(hertz * largest);
+      AssertThrow(half_width < radius / 2,
+                  ExcMessage("The contact grid is not small against the "
+                             "sphere: the half-space model does not hold."));
+      const HalfSpaceContact contact(contact_grid_cells, half_width, modulus);
+
+      // The points of the sphere over the cell centres, and their gaps to
+      // the obstacle: exact, and through the screened equation.
+      const unsigned int    n_cells = contact.n_cells();
+      std::vector<Point<3>> points(n_cells);
+      for (unsigned int i = 0; i < n_cells; ++i)
+        {
+          const auto   uv  = contact.centre(i);
+          const double rho = std::hypot(uv[0], uv[1]);
+          points[i] = centre - std::sqrt(radius * radius - rho * rho) * normal +
+                      uv[0] * first + uv[1] * second;
+        }
+      const auto          screened = distance.evaluate(points);
+      std::vector<double> exact(n_cells);
+      for (unsigned int i = 0; i < n_cells; ++i)
+        exact[i] = computational_domain.distance_to_surface(points[i]).first;
+      double largest_gap_error = 0;
+      for (unsigned int i = 0; i < n_cells; ++i)
+        largest_gap_error = std::max(largest_gap_error,
+                                     std::abs(screened[i].distance - exact[i]));
+      pcout << "Half-space contact: E* " << modulus << ", sphere radius "
+            << radius << ", grid of " << contact_grid_cells << "^2 cells, half "
+            << "width " << half_width << "; largest error of the screened gap "
+            << "on the grid " << largest_gap_error << std::endl;
+
+      if (this_mpi_process != 0)
+        return;
+
+      std::ofstream table(name + "_contact.txt");
+      table << "# E* " << modulus << ", R " << hertz << ", sphere radius "
+            << radius << ", grid " << contact_grid_cells << "^2, half width "
+            << half_width
+            << "\n# indentation gap force hertz_force contact_radius "
+               "hertz_radius peak_pressure hertz_peak radius_from_force "
+               "peak_from_force active_cells iterations\n"
+            << std::setprecision(10);
+
+      std::vector<std::vector<double>> last_pressures(2);
+      for (const double indentation : contact_indentations)
+        {
+          // Hertz, rigid flat and elastic sphere.
+          const double a_hertz = std::sqrt(hertz * indentation);
+          const double f_hertz =
+            4. / 3. * modulus * std::sqrt(hertz) * std::pow(indentation, 1.5);
+          const double p_hertz = 2 * modulus * a_hertz / (numbers::PI * hertz);
+          for (unsigned int variant = 0; variant < 2; ++variant)
+            {
+              // The rigid approach that makes the exact surfaces overlap by
+              // the indentation, along the normal: n.v = -(reference +
+              // indentation).
+              std::vector<double> gap(n_cells);
+              for (unsigned int i = 0; i < n_cells; ++i)
+                gap[i] = (variant == 0 ? exact[i] : screened[i].distance) -
+                         (reference + indentation);
+              const auto solution = contact.solve(gap);
+              AssertThrow(solution.converged,
+                          ExcMessage("The contact active set did not "
+                                     "converge."));
+              const double a = std::sqrt(solution.contact_area / numbers::PI);
+              // Hertz from the computed force: radius and peak pressure.
+              const double a_force =
+                std::cbrt(3 * solution.force * hertz / (4 * modulus));
+              const double p_force =
+                3 * solution.force / (2 * numbers::PI * a_force * a_force);
+              const char *gap_name = variant == 0 ? "exact" : "screened";
+              pcout << "Half-space contact: indentation " << indentation << ", "
+                    << gap_name << " gap: force " << solution.force
+                    << " (Hertz " << f_hertz << ", relative error "
+                    << solution.force / f_hertz - 1 << "), contact radius " << a
+                    << " (Hertz " << a_hertz << "), peak pressure "
+                    << solution.peak_pressure << " (Hertz " << p_hertz << "), "
+                    << solution.active_cells << " cells in contact, "
+                    << solution.iterations << " iterations" << std::endl;
+              table << indentation << ' ' << gap_name << ' ' << solution.force
+                    << ' ' << f_hertz << ' ' << a << ' ' << a_hertz << ' '
+                    << solution.peak_pressure << ' ' << p_hertz << ' '
+                    << a_force << ' ' << p_force << ' ' << solution.active_cells
+                    << ' ' << solution.iterations << std::endl;
+              if (indentation == largest)
+                last_pressures[variant] = solution.pressure;
+            }
+        }
+
+      // The pressures at the largest indentation with the Hertz profile
+      // p0 sqrt(1 - r^2 / a^2).
+      const double  a_hertz = std::sqrt(hertz * largest);
+      const double  p_hertz = 2 * modulus * a_hertz / (numbers::PI * hertz);
+      std::ofstream csv(name + "_contact_pressure.csv");
+      csv << "u,v,r,pressure_exact_gap,pressure_screened_gap,hertz\n"
+          << std::setprecision(10);
+      for (unsigned int i = 0; i < n_cells; ++i)
+        {
+          const auto   uv = contact.centre(i);
+          const double r  = std::hypot(uv[0], uv[1]);
+          csv << uv[0] << ',' << uv[1] << ',' << r << ','
+              << last_pressures[0][i] << ',' << last_pressures[1][i] << ','
+              << (r < a_hertz ?
+                    p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
+                    0.)
+              << '\n';
+        }
+    }
+}
+
+template <int dim>
+void
+Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
+{
+  if constexpr (dim != 3)
+    {
+      (void)distance;
+      AssertThrow(false, ExcMessage("The Kelvin contact is 3d only."));
+    }
+  else
+    {
+      AssertThrow(computational_domain.body_is_sphere,
+                  ExcMessage("The Kelvin contact needs a spherical body."));
+      const std::string &name   = boundary_conditions.output_file_name;
+      const Point<3>     centre = computational_domain.body_sphere_centre;
+      const double       radius = computational_domain.body_sphere_radius;
+      const auto [to_centre, on_obstacle] =
+        computational_domain.distance_to_surface(centre);
+      // The obstacle normal at the first contact, the smallest gap, and the
+      // direction in which the cap pushes the body (Rigid motion, Direction).
+      const Tensor<1, 3> normal    = (centre - on_obstacle) / to_centre;
+      const double       reference = to_centre - radius;
+      AssertThrow(reference > 0,
+                  ExcMessage("The Kelvin contact starts from a position "
+                             "where the body does not touch the obstacle."));
+      const Tensor<1, 3> push = motion_direction / motion_direction.norm();
+      AssertThrow(push * normal < 0,
+                  ExcMessage("The Kelvin contact: the Direction of the Rigid "
+                             "motion does not move the body towards the "
+                             "obstacle."));
+      const double hertz = hertz_radius();
+      // The gap of a point of the sphere at the distance rho from a contact
+      // point grows like rho^2 / (2 R*): the cells near some contact are
+      // those whose gap exceeds the smallest by less than that.
+      const auto near_contact = [&](const Point<3> &x, const double rho) {
+        // The point of the sphere over x: cell centres lie inside it.
+        const Point<3> on_sphere =
+          centre + radius / x.distance(centre) * (x - centre);
+        return computational_domain.distance_to_surface(on_sphere).first -
+                 reference <
+               rho * rho / (2 * hertz);
+      };
+
+      // The body refined about its contacts.
+      auto &body = computational_domain.body_tria;
+      for (unsigned int level = 0; level < contact_refinement_levels; ++level)
+        {
+          const double within =
+            contact_refinement_radius * std::pow(0.6, level);
+          for (const auto &cell : body.active_cell_iterators())
+            if (near_contact(cell->center(), within))
+              cell->set_refine_flag();
+          body.execute_coarsening_and_refinement();
+        }
+      const MappingQ<2, 3> mapping(2);
+      const double         modulus =
+        young_modulus / (1 - poisson_ratio * poisson_ratio);
+      KelvinCollocation  kelvin(body, mapping, young_modulus, poisson_ratio);
+      const unsigned int n_cells = kelvin.n_cells();
+
+      // The cells that may touch: within 1.4 Hertz radii of the largest
+      // indentation from a contact; the cap on the side away from the push.
+      const double largest = *std::max_element(contact_indentations.begin(),
+                                               contact_indentations.end());
+      const double reach   = 1.4 * std::sqrt(hertz * largest);
+      std::vector<unsigned int> candidates;
+      std::vector<bool>         dirichlet(n_cells, false);
+      double                    smallest_cell = 1e300;
+      for (unsigned int i = 0; i < n_cells; ++i)
+        {
+          if (near_contact(kelvin.centre(i), reach))
+            {
+              candidates.push_back(i);
+              smallest_cell =
+                std::min(smallest_cell, std::sqrt(kelvin.area(i)));
+            }
+          dirichlet[i] =
+            (kelvin.centre(i) - centre) * (-push) > cap_height * radius;
+        }
+      const unsigned int    n_candidates = candidates.size();
+      std::vector<Point<3>> points;
+      for (const unsigned int i : candidates)
+        points.push_back(kelvin.centre(i));
+      // Collective: the screened gap and its gradient at the candidate
+      // centres; the normal of Strategy B is grad d_kappa / |grad d_kappa|.
+      const auto                screened = distance.evaluate(points, true);
+      std::vector<Tensor<1, 3>> field_normal(n_candidates);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        field_normal[k] =
+          screened[k].distance_gradient / screened[k].distance_gradient.norm();
+      // The exact gap and the exact obstacle normal at each cell, from its
+      // closest point of the obstacle (Strategy A on a curved obstacle).
+      std::vector<double>       exact(n_candidates);
+      std::vector<Tensor<1, 3>> exact_normal(n_candidates);
+      std::vector<Point<3>>     closest_points(n_candidates);
+      double                    largest_gap_error = 0, largest_angle = 0;
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          const auto [d, closest] =
+            computational_domain.distance_to_surface(points[k]);
+          exact[k]          = d;
+          exact_normal[k]   = (points[k] - closest) / d;
+          closest_points[k] = closest;
+          largest_angle =
+            std::max(largest_angle,
+                     std::acos(
+                       std::min(1., field_normal[k] * exact_normal[k])) *
+                       180 / numbers::PI);
+          largest_gap_error =
+            std::max(largest_gap_error,
+                     std::abs(screened[k].distance - exact[k]));
+        }
+
+      // The contacts: the candidates grouped by their exact normal (within
+      // 20 degrees of the first cell of a group); each has its contact
+      // point, the cell of smallest gap, and is compared with Hertz alone.
+      std::vector<unsigned int> contact_of(n_candidates);
+      std::vector<unsigned int> first_of_contact;
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          unsigned int c = 0;
+          for (; c < first_of_contact.size(); ++c)
+            if (exact_normal[k] * exact_normal[first_of_contact[c]] >
+                std::cos(20. * numbers::PI / 180))
+              break;
+          if (c == first_of_contact.size())
+            first_of_contact.push_back(k);
+          contact_of[k] = c;
+        }
+      const unsigned int        n_contacts = first_of_contact.size();
+      std::vector<unsigned int> contact_cell(n_contacts);
+      for (unsigned int c = 0; c < n_contacts; ++c)
+        contact_cell[c] = first_of_contact[c];
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        if (exact[k] < exact[contact_cell[contact_of[k]]])
+          contact_cell[contact_of[k]] = k;
+
+      pcout << "Kelvin contact: the body has " << n_cells << " cells ("
+            << 3 * n_cells << " unknowns), "
+            << std::count(dirichlet.begin(), dirichlet.end(), true)
+            << " in the cap; " << n_candidates << " candidate cells in "
+            << n_contacts << " contact(s), within " << reach
+            << " of a contact point, the smallest of size " << smallest_cell
+            << "; largest error of the screened gap there " << largest_gap_error
+            << ", largest angle of the normal from "
+            << "grad d_kappa to the exact one " << largest_angle << " degrees"
+            << std::endl;
+
+      if (this_mpi_process != 0)
+        return;
+
+      Timer timer;
+      kelvin.assemble();
+      kelvin.factorize(dirichlet);
+      pcout << "Kelvin contact: assembled and factorised in "
+            << timer.wall_time() << " s" << std::endl;
+
+      // Check: a uniform uniaxial stress E e along the push, u = eps (x - c),
+      // eps = e (n n - nu (I - n n)), t = sigma n on the free cells, u on
+      // the cap.
+      {
+        const double e = 1e-3;
+        Tensor<2, 3> strain, stress;
+        for (unsigned int a = 0; a < 3; ++a)
+          for (unsigned int b = 0; b < 3; ++b)
+            {
+              const double nn = push[a] * push[b];
+              strain[a][b]    = e * (nn - poisson_ratio * ((a == b) - nn));
+              stress[a][b]    = young_modulus * e * nn;
+            }
+        std::vector<Tensor<1, 3>> prescribed(n_cells);
+        for (unsigned int i = 0; i < n_cells; ++i)
+          prescribed[i] = dirichlet[i] ? strain * (kelvin.centre(i) - centre) :
+                                         stress * kelvin.normal(i);
+        const auto solution = kelvin.solve(prescribed);
+        double     u_error = 0, u_scale = 0, t_error = 0;
+        for (unsigned int i = 0; i < n_cells; ++i)
+          if (dirichlet[i])
+            t_error =
+              std::max(t_error,
+                       (solution[i] - stress * kelvin.normal(i)).norm());
+          else
+            {
+              const Tensor<1, 3> u = strain * (kelvin.centre(i) - centre);
+              u_error = std::max(u_error, (solution[i] - u).norm());
+              u_scale = std::max(u_scale, u.norm());
+            }
+        pcout << "Kelvin contact: check on a uniform uniaxial stress, largest "
+              << "relative error of the displacement " << u_error / u_scale
+              << ", of the traction on the cap "
+              << t_error / (young_modulus * e) << std::endl;
+      }
+
+      // The response to a unit push of the cap, and the compliance of the
+      // candidate cells: normal displacements under unit pressures
+      // (traction p n on the body, n pointing from the obstacle).
+      std::vector<Tensor<1, 3>> approach(n_cells);
+      for (unsigned int i = 0; i < n_cells; ++i)
+        if (dirichlet[i])
+          approach[i] = push;
+      const auto          moved = kelvin.solve(approach);
+      std::vector<double> approach_gap(n_candidates);
+      std::vector<double> areas(n_candidates);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          approach_gap[k] = exact_normal[k] * moved[candidates[k]];
+          areas[k]        = kelvin.area(candidates[k]);
+        }
+      const auto response =
+        kelvin.responses(candidates, exact_normal, candidates);
+      std::vector<double> compliance(n_candidates * n_candidates);
+      for (unsigned int j = 0; j < n_candidates; ++j)
+        for (unsigned int i = 0; i < n_candidates; ++i)
+          compliance[i * n_candidates + j] = exact_normal[i] * response[j][i];
+      // Strategy B: the pressure along the normal of each cell from the
+      // screened field, and the gap measured along it.
+      std::vector<double> field_approach_gap(n_candidates);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        field_approach_gap[k] = field_normal[k] * moved[candidates[k]];
+      const auto field_response =
+        kelvin.responses(candidates, field_normal, candidates);
+      std::vector<double> field_compliance(n_candidates * n_candidates);
+      for (unsigned int j = 0; j < n_candidates; ++j)
+        for (unsigned int i = 0; i < n_candidates; ++i)
+          field_compliance[i * n_candidates + j] =
+            field_normal[i] * field_response[j][i];
+      pcout << "Kelvin contact: compliance of the candidate cells in "
+            << timer.wall_time() << " s" << std::endl;
+
+      std::ofstream table(name + "_kelvin_contact.txt");
+      table << "# E " << young_modulus << ", nu " << poisson_ratio << ", E* "
+            << modulus << ", R " << hertz << ", sphere radius " << radius
+            << ", " << n_cells << " cells, " << n_candidates << " candidates, "
+            << n_contacts << " contacts\n# indentation gap force "
+            << "hertz_force_at_indentation contact_radius "
+            << "hertz_radius_at_force peak_pressure hertz_peak_at_force "
+            << "active_cells iterations contact force_x force_y force_z\n"
+            << std::setprecision(10);
+      // The boundary slopes at the closest points, for the matched gap.
+      const std::vector<double> slopes =
+        distance.boundary_slopes(closest_points);
+      std::vector<std::vector<double>> last_pressures(5);
+      std::vector<double>              last_force(n_contacts, 0.);
+      // The push that makes the exact surfaces overlap by the indentation at
+      // the first contact.
+      const double rate = -(push * normal);
+      // The cells of the body for visualisation: vertices, centre, normal,
+      // area, cap flag and candidate index.
+      std::vector<int> candidate_of(n_cells, -1);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        candidate_of[candidates[k]] = k;
+      if (write_contact_fields)
+        {
+          std::ofstream mesh(name + "_kelvin_mesh.csv");
+          mesh << "cell,x0,y0,z0,x1,y1,z1,x2,y2,z2,x3,y3,z3,cx,cy,cz,nx,ny,nz,"
+                  "area,cap,candidate\n"
+               << std::setprecision(12);
+          unsigned int i = 0;
+          for (const auto &cell : body.active_cell_iterators())
+            {
+              mesh << i;
+              for (const unsigned int v : cell->vertex_indices())
+                for (unsigned int d = 0; d < 3; ++d)
+                  mesh << ',' << cell->vertex(v)[d];
+              for (unsigned int d = 0; d < 3; ++d)
+                mesh << ',' << kelvin.centre(i)[d];
+              for (unsigned int d = 0; d < 3; ++d)
+                mesh << ',' << kelvin.normal(i)[d];
+              mesh << ',' << kelvin.area(i) << ',' << int(dirichlet[i]) << ','
+                   << candidate_of[i] << '\n';
+              ++i;
+            }
+          std::ofstream summary(name + "_kelvin_fields.txt");
+          summary << "# centre " << centre << "\n# radius " << radius
+                  << "\n# push " << push << "\n# normal " << normal
+                  << "\n# reference_gap " << reference << "\n# hertz_radius "
+                  << hertz << "\n# effective_modulus " << modulus
+                  << "\n# state indentation travel\n";
+          for (unsigned int k = 0; k < contact_indentations.size(); ++k)
+            summary << k << ' ' << contact_indentations[k] << ' '
+                    << (reference + contact_indentations[k]) / rate << '\n';
+        }
+      std::vector<std::vector<double>> state_pressures(5);
+      unsigned int                     state = 0;
+      for (const double indentation : contact_indentations)
+        for (unsigned int variant = 0; variant < 5; ++variant)
+          {
+            // Variants: exact gap, screened gap (both with the exact
+            // obstacle normals, Strategy A), screened gap and normal
+            // (Strategy B), the gap normalised by the length of its
+            // gradient, d_kappa / |grad d_kappa| (report, remark 11.12), and
+            // the gap matched by the boundary slope at the closest point,
+            // d_kappa / a(pi(x)) (proposition 11.11), both with that normal.
+            const double        travel = (reference + indentation) / rate;
+            const bool          field  = variant >= 2;
+            std::vector<double> gap(n_candidates);
+            for (unsigned int k = 0; k < n_candidates; ++k)
+              {
+                const double g0 =
+                  variant == 0 ? exact[k] :
+                  variant == 3 ? screened[k].distance /
+                                   screened[k].distance_gradient.norm() :
+                  variant == 4 ? screened[k].distance / slopes[k] :
+                                 screened[k].distance;
+                gap[k] = g0 + travel * (field ? field_approach_gap[k] :
+                                                approach_gap[k]);
+              }
+            const std::vector<double> &matrix =
+              field ? field_compliance : compliance;
+            const auto solution = solve_signorini(
+              [&](const unsigned int i, const unsigned int j) {
+                return matrix[i * n_candidates + j];
+              },
+              gap,
+              areas,
+              false);
+            AssertThrow(solution.converged,
+                        ExcMessage("The contact active set did not "
+                                   "converge."));
+            const char *gap_name = variant == 0 ? "exact" :
+                                   variant == 1 ? "screened" :
+                                   variant == 2 ? "screened+normal" :
+                                   variant == 3 ? "normalised+normal" :
+                                                  "matched+normal";
+            for (unsigned int c = 0; c < n_contacts; ++c)
+              {
+                // This contact alone: its force (resultant along the
+                // normals used), area and peak pressure.
+                double       force = 0, area = 0, peak = 0;
+                unsigned int active = 0;
+                Tensor<1, 3> resultant;
+                for (unsigned int k = 0; k < n_candidates; ++k)
+                  if (contact_of[k] == c && solution.pressure[k] > 0)
+                    {
+                      const double load = solution.pressure[k] * areas[k];
+                      force += load;
+                      area += areas[k];
+                      peak = std::max(peak, solution.pressure[k]);
+                      resultant +=
+                        load * (field ? field_normal[k] : exact_normal[k]);
+                      ++active;
+                    }
+                const double a = std::sqrt(area / numbers::PI);
+                const double a_force =
+                  std::cbrt(3 * force * hertz / (4 * modulus));
+                const double p_force =
+                  3 * force / (2 * numbers::PI * a_force * a_force);
+                // The indentation of this contact, from its own gap and the
+                // rate at which the push closes it.
+                const unsigned int k0 = contact_cell[c];
+                const double       own =
+                  -travel * (push * exact_normal[k0]) - exact[k0];
+                const double f_indentation = 4. / 3. * modulus *
+                                             std::sqrt(hertz) *
+                                             std::pow(std::max(own, 0.), 1.5);
+                pcout << "Kelvin contact"
+                      << (n_contacts > 1 ? " " + std::to_string(c) : "")
+                      << ": indentation " << indentation << ", " << gap_name
+                      << " gap: force " << force
+                      << " (Hertz at the indentation " << f_indentation
+                      << "), contact radius " << a << " (Hertz at the force "
+                      << a_force << ", relative error " << a / a_force - 1
+                      << "), peak pressure " << peak << " (Hertz at the force "
+                      << p_force << ", relative error " << peak / p_force - 1
+                      << "), " << active << " cells in contact, "
+                      << solution.iterations << " iterations" << std::endl;
+                table << indentation << ' ' << gap_name << ' ' << force << ' '
+                      << f_indentation << ' ' << a << ' ' << a_force << ' '
+                      << peak << ' ' << p_force << ' ' << active << ' '
+                      << solution.iterations << ' ' << c << ' ' << resultant[0]
+                      << ' ' << resultant[1] << ' ' << resultant[2]
+                      << std::endl;
+                if (indentation == largest && variant == 0)
+                  last_force[c] = force;
+              }
+            if (indentation == largest)
+              last_pressures[variant] = solution.pressure;
+            state_pressures[variant] = solution.pressure;
+            if (write_contact_fields && variant == 4)
+              {
+                // The displacement of every cell with the exact gap: the cap
+                // moved, the pressures of the exact gap on the candidates.
+                std::vector<Tensor<1, 3>> prescribed(n_cells);
+                for (unsigned int i = 0; i < n_cells; ++i)
+                  if (dirichlet[i])
+                    prescribed[i] = travel * push;
+                  else if (candidate_of[i] >= 0)
+                    prescribed[i] = state_pressures[0][candidate_of[i]] *
+                                    exact_normal[candidate_of[i]];
+                const auto    unknowns = kelvin.solve(prescribed);
+                std::ofstream out(name + "_kelvin_state_" +
+                                  Utilities::int_to_string(state, 3) + ".csv");
+                out << "cell,ux,uy,uz,p_exact,p_screened,p_screened_normal,"
+                       "p_normalised,p_matched\n"
+                    << std::setprecision(10);
+                for (unsigned int i = 0; i < n_cells; ++i)
+                  {
+                    const Tensor<1, 3> u =
+                      dirichlet[i] ? travel * push : unknowns[i];
+                    out << i << ',' << u[0] << ',' << u[1] << ',' << u[2];
+                    for (unsigned int w = 0; w < 5; ++w)
+                      out << ','
+                          << (candidate_of[i] >= 0 ?
+                                state_pressures[w][candidate_of[i]] :
+                                0.);
+                    out << '\n';
+                  }
+                ++state;
+              }
+          }
+
+      // The pressures at the largest indentation, with Hertz's profile at
+      // the force of the exact gap, each cell measured from the contact
+      // point of its contact in its tangent plane.
+      std::ofstream csv(name + "_kelvin_contact_pressure.csv");
+      csv << "contact,r,area,pressure_exact_gap,pressure_screened_gap,"
+             "pressure_screened_gap_and_normal,"
+             "pressure_normalised_gap_and_normal,"
+             "pressure_matched_gap_and_normal,hertz\n"
+          << std::setprecision(10);
+      for (unsigned int k = 0; k < n_candidates; ++k)
+        {
+          const unsigned int c  = contact_of[k];
+          const unsigned int k0 = contact_cell[c];
+          Tensor<1, 3>       d  = points[k] - points[k0];
+          d -= (d * exact_normal[k0]) * exact_normal[k0];
+          const double r = d.norm();
+          const double a_hertz =
+            std::cbrt(3 * last_force[c] * hertz / (4 * modulus));
+          const double p_hertz =
+            3 * last_force[c] / (2 * numbers::PI * a_hertz * a_hertz);
+          csv << c << ',' << r << ',' << areas[k] << ',' << last_pressures[0][k]
+              << ',' << last_pressures[1][k] << ',' << last_pressures[2][k]
+              << ',' << last_pressures[3][k] << ',' << last_pressures[4][k]
+              << ','
+              << (r < a_hertz ?
+                    p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
+                    0.)
+              << '\n';
+        }
+    }
+}
 
 template class Driver<2>;
 template class Driver<3>;

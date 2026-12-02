@@ -1,0 +1,296 @@
+{
+ "cavity_kelvin_contact": {
+  "cavity_bem_error": "7.44625e-06",
+  "cavity_normalised_error": "0.00487338",
+  "kelvin_peak": "0.00209667",
+  "kelvin_peak_normalised": "-0.00461168",
+  "matched_error": "0.00395961"
+ },
+ "collocation_q1": {
+  "flux": "0.0708263",
+  "gradient": "0.301983",
+  "iterations": "47"
+ },
+ "complex_collocation_errors": {
+  "flux": "0.0682755",
+  "gradient": "0.0615189",
+  "phi_nodes": "0.00626694",
+  "steps": "32"
+ },
+ "complex_galerkin_dense": {
+  "iterations": "76",
+  "mixed_flux": "0.0678791",
+  "mixed_flux_real": "0.0747613",
+  "mixed_potential": "0.0104098",
+  "mixed_potential_real": "0.000592501",
+  "mixed_robin_flux": "0.068535"
+ },
+ "complex_galerkin_dirichlet": {
+  "iterations": "20",
+  "rhs_norm": "0.1326830116392819"
+ },
+ "complex_galerkin_fma": {
+  "iterations": "29",
+  "mixed_flux": "0.0678796",
+  "mixed_flux_real": "0.0747627",
+  "mixed_potential": "0.0104093",
+  "mixed_potential_real": "0.000592954",
+  "mixed_robin_flux": "0.068535"
+ },
+ "components_dirichlet_dg": {
+  "flux": "0.000114057",
+  "iterations": "28",
+  "rhs_norm": "0.06720018000309132"
+ },
+ "components_mixed_dense": {
+  "iterations": "63",
+  "mixed_flux": "0.0655028",
+  "mixed_potential": "0.00483511"
+ },
+ "continuous_laplace_q2": {
+  "V_frobenius": "31.86535925295528",
+  "best_ratio": "1.05372",
+  "energy": "0.0036827",
+  "flux": "0.0033315",
+  "gradient": "0.0189804",
+  "iterations": "64",
+  "rhs_norm": "0.9950078645655051"
+ },
+ "continuous_laplace_q2_fmm": {
+  "best_ratio": "1.05373",
+  "flux": "0.00333152",
+  "gradient": "0.0189805",
+  "iterations": "53",
+  "rhs_norm": "0.9950078641281711"
+ },
+ "dg_laplace_p1": {
+  "V_frobenius": "26.02570230850356",
+  "best_ratio": "1.08392",
+  "energy": "0.0133982",
+  "flux": "0.0135441",
+  "gradient": "0.0801257",
+  "gradient_pointwise": "0.07993",
+  "iterations": "69",
+  "rhs_norm": "0.8876459786385664"
+ },
+ "dg_laplace_p1_fmm": {
+  "best_ratio": "1.08392",
+  "flux": "0.0135441",
+  "gradient": "0.0801258",
+  "iterations": "70",
+  "rhs_norm": "0.8876459784747458"
+ },
+ "dg_screened_p2": {
+  "V_frobenius": "13.3532413831403",
+  "flux": "0.00242546",
+  "gradient": "0.0125099",
+  "iterations": "73",
+  "rhs_norm": "0.287909732108765"
+ },
+ "dg_screened_p2_fmm": {
+  "flux": "0.00242545",
+  "gradient": "0.0125099",
+  "iterations": "46",
+  "rhs_norm": "0.2879097330881725"
+ },
+ "dg_screened_p2_fmm_manufactured": {
+  "flux": "0.00241083",
+  "gradient": "0.0124772",
+  "iterations": "47",
+  "manufactured_norm": "0.28791",
+  "rhs_difference": "5.70054e-07"
+ },
+ "dg_screened_plane_p1_fmm": {
+  "flux": "0.0453473",
+  "gradient": "8.32409e+33",
+  "iterations": "25",
+  "rhs_norm": "2.547026117757465e+32"
+ },
+ "edge_kelvin_contact": {
+  "contacts": "2",
+  "kelvin_peak_normalised": "0.0365172",
+  "kelvin_radius": "0.0550086",
+  "matched_error": "0.0827377"
+ },
+ "half_space_contact": {
+  "contact_force_exact": "-2.17387e-05",
+  "contact_force_screened": "-2.16591e-05"
+ },
+ "helmholtz_collocation_robin": {
+  "flux": "0.158263",
+  "gradient": "0.0883492",
+  "phi_nodes": "0.00693229",
+  "steps": "44"
+ },
+ "helmholtz_collocation_robin_fma": {
+  "flux": "0.158263",
+  "gradient": "0.0883492",
+  "phi_nodes": "0.00693229",
+  "steps": "43"
+ },
+ "helmholtz_galerkin_robin": {
+  "iterations": "41",
+  "mixed_flux": "0.155709",
+  "mixed_flux_real": "0.0541354",
+  "mixed_potential": "0.00575687",
+  "mixed_potential_real": "0.00813869",
+  "mixed_robin_flux": "0.154855"
+ },
+ "helmholtz_galerkin_robin_fma": {
+  "iterations": "41",
+  "mixed_flux": "0.155709",
+  "mixed_flux_real": "0.0541353",
+  "mixed_potential": "0.00575689",
+  "mixed_potential_real": "0.00813872",
+  "mixed_robin_flux": "0.154855"
+ },
+ "kelvin_contact": {
+  "kelvin_check": "0.0121202",
+  "kelvin_peak": "0.00161195",
+  "kelvin_peak_strategy_b": "0.00161212",
+  "kelvin_radius": "-0.000389509"
+ },
+ "naca_mixed_adaptive_p1_fmm": {
+  "iterations": "36",
+  "memory_kb": "561676",
+  "mixed_flux": "0.0413621",
+  "mixed_gauss": "2.79151e-06",
+  "mixed_potential": "0.00982656"
+ },
+ "naca_mixed_curvature_p2_fmm": {
+  "iterations": "49",
+  "memory_kb": "713488",
+  "mixed_flux": "0.0146279",
+  "mixed_gauss": "6.33687e-07",
+  "mixed_potential": "0.00548058"
+ },
+ "naca_mixed_exact_p2_fmm": {
+  "iterations": "49",
+  "memory_kb": "669128",
+  "mixed_flux": "0.0152186",
+  "mixed_gauss": "7.76333e-07",
+  "mixed_potential": "0.00548079"
+ },
+ "naca_mixed_exact_p2_fmm_adapted": {
+  "iterations": "49",
+  "memory_kb": "626612",
+  "mixed_flux": "0.0152187",
+  "mixed_gauss": "1.72234e-06",
+  "mixed_potential": "0.00548079"
+ },
+ "naca_mixed_exact_p2_fmm_order_from_mesh": {
+  "fmm_order": "8",
+  "iterations": "49",
+  "memory_kb": "673984",
+  "mixed_flux": "0.0152186",
+  "mixed_gauss": "7.76343e-07",
+  "mixed_potential": "0.00548079"
+ },
+ "naca_mixed_graded_p1_dense": {
+  "iterations": "44",
+  "memory_kb": "631668",
+  "mixed_flux": "0.0169983",
+  "mixed_gauss": "3.03939e-06",
+  "mixed_potential": "0.00618302"
+ },
+ "naca_mixed_tips_dirichlet_p1_fmm": {
+  "iterations": "94",
+  "memory_kb": "537520",
+  "mixed_flux": "0.043829",
+  "mixed_gauss": "3.10594e-05",
+  "mixed_potential": "0.0157188"
+ },
+ "obstacle_distance_fmm": {
+  "distance_band_error": "3.21512e-06",
+  "distance_contact_error": "8.14948e-09",
+  "iterations": "16",
+  "normal_angle": "0.0292777"
+ },
+ "obstacle_distance_galerkin": {
+  "distance_band_error": "2.42839e-06",
+  "distance_contact_error": "-4.6048e-10",
+  "iterations": "16",
+  "rhs_norm": "18.3594403664723"
+ },
+ "representation_p2": {
+  "flux": "0.00242896",
+  "gradient": "0.0140551"
+ },
+ "rigid_motion_galerkin": {
+  "flux": "0.0131415",
+  "gap": "0.005",
+  "iterations": "61",
+  "rhs_norm": "0.8621391314547574"
+ },
+ "robin_2d": {
+  "iterations": "21",
+  "phi_nodes": "0",
+  "robin_residual": "0.0780134"
+ },
+ "robin_complex_direct": {
+  "phi_nodes": "0",
+  "robin_residual": "0.0185769",
+  "steps": "31"
+ },
+ "robin_complex_fma": {
+  "phi_nodes": "0",
+  "robin_residual": "0.018587",
+  "steps": "30"
+ },
+ "robin_galerkin_fma": {
+  "iterations": "60",
+  "mixed_flux": "0.074793",
+  "mixed_potential": "0.00180881",
+  "mixed_robin_flux": "0.0754911"
+ },
+ "robin_real_fma": {
+  "iterations": "28",
+  "phi_nodes": "0",
+  "robin_residual": "0.0125917"
+ },
+ "screened_collocation_jump_p2_fma": {
+  "flux": "1.36752e-05",
+  "iterations": "32",
+  "phi_nodes": "2.85264e-07"
+ },
+ "screened_collocation_robin": {
+  "iterations": "23",
+  "phi_nodes": "0",
+  "robin_residual": "0.16088"
+ },
+ "screened_collocation_robin_fma": {
+  "iterations": "22",
+  "phi_nodes": "0",
+  "robin_residual": "0.160859"
+ },
+ "screened_mixed_robin": {
+  "iterations": "19",
+  "mixed_flux": "0.173821",
+  "mixed_potential": "0.00635622",
+  "mixed_robin_flux": "0.0405729"
+ },
+ "screened_mixed_robin_fma": {
+  "iterations": "19",
+  "mixed_flux": "0.173811",
+  "mixed_potential": "0.00635646",
+  "mixed_robin_flux": "0.0405729"
+ },
+ "slots_collocation": {
+  "flux": "0.0754656",
+  "gradient": "0.0137152",
+  "phi_nodes": "0.00102597"
+ },
+ "slots_dirichlet_dg": {
+  "iterations": "28",
+  "rhs_norm": "0.1058830260899982"
+ },
+ "slots_dirichlet_fma": {
+  "iterations": "30",
+  "rhs_norm": "0.1058830270672579"
+ },
+ "slots_mixed_fma": {
+  "iterations": "64",
+  "mixed_flux": "0.0728705",
+  "mixed_potential": "0.000199358"
+ }
+}

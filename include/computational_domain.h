@@ -20,11 +20,11 @@
 
 #include <deal.II/base/conditional_ostream.h>
 #include <deal.II/base/convergence_table.h>
+#include <deal.II/base/observer_pointer.h>
 #include <deal.II/base/parameter_acceptor.h>
 #include <deal.II/base/parsed_function.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/quadrature_selector.h>
-#include <deal.II/base/smartpointer.h>
 #include <deal.II/base/types.h>
 #include <deal.II/base/utilities.h>
 
@@ -78,9 +78,6 @@
 #include <set>
 #include <string>
 
-#include "../include/ass_leg_function.h"
-#include "../include/local_expansion.h"
-#include "../include/multipole_expansion.h"
 
 using namespace dealii;
 
@@ -91,6 +88,58 @@ using namespace dealii;
  * (METIS);
  *  - it reads the domain from an external file.
  */
+/**
+ * The arclength projection onto a CAD curve with a check. Where the two
+ * branches of a closed curve come close, as at the closed trailing edge of a
+ * wing, the pull-back of OpenCASCADE may return the parameter of the other
+ * branch, and the new point lands on the wrong side of the curve, silently
+ * in release mode. A new point farther from the closest point of the curve
+ * to the weighted average of the surrounding points than 5% of their
+ * largest distance plus twice the distance of the average from the curve is
+ * replaced by that closest point; every other point is that of the base
+ * class.
+ */
+class CheckedArclengthProjectionLineManifold
+  : public OpenCASCADE::ArclengthProjectionLineManifold<2, 3>
+{
+public:
+  CheckedArclengthProjectionLineManifold(const TopoDS_Shape &shape,
+                                         const double        tolerance);
+
+  std::unique_ptr<Manifold<2, 3>>
+  clone() const override;
+
+  Point<3>
+  get_intermediate_point(const Point<3> &p1,
+                         const Point<3> &p2,
+                         const double    w) const override;
+
+  Point<3>
+  get_new_point(const ArrayView<const Point<3>> &surrounding_points,
+                const ArrayView<const double>   &weights) const override;
+
+  void
+  get_new_points(const ArrayView<const Point<3>> &surrounding_points,
+                 const Table<2, double>          &weights,
+                 ArrayView<Point<3>>              new_points) const override;
+
+  /// The number of new points replaced so far, by all manifolds of this
+  /// class in the process.
+  static unsigned int
+  n_corrected();
+
+private:
+  /// The candidate, or the closest point of the curve to the average if the
+  /// candidate is far from it.
+  Point<3>
+  checked(const Point<3>                  &candidate,
+          const ArrayView<const Point<3>> &surrounding_points,
+          const ArrayView<const double>   &weights) const;
+
+  const TopoDS_Shape shape;
+  const double       tolerance;
+};
+
 template <int dim>
 class ComputationalDomain : public ParameterAcceptor
 {
@@ -130,17 +179,39 @@ public:
   /// alternative method to read initial mesh
   /// from file
 
-  void 
-  read_domain(const std::string &grid_name,
-              const std::string &grid_format);  
-
   void
   read_domain();
+
+  /// Load configured CAD surfaces/curves and attach their manifolds. Return
+  /// the largest shape tolerance for subsequent projection-based refinement.
+  double
+  load_cad_objects();
+
+  /// Refine cells exceeding the configured maximum aspect ratio and repair
+  /// edge conformity. Call after loading the domain and its CAD objects.
+  void
+  refine_and_resize_by_aspect_ratio();
+
+  /// Apply configured CAD curvature/projection refinement using max_tol
+  /// from load_cad_objects(); honor the configured curvature-cycle limit.
+  void
+  refine_and_resize_by_cad_projections(double max_tol);
+
+  /// Remove the hanging nodes left by the refinement above, refine globally
+  /// to the level (locally on the sphere-box grids), then apply the
+  /// configured edge, curvature, material, graded and exponential
+  /// refinements and the planar smoothing.
+  void
+  refine_and_resize_by_level(const unsigned int refinement_level);
+
+  /// Partition the current triangulation over the communicator and write
+  /// meshResult.inp. This is the final stage of refine_and_resize().
+  void
+  refine_and_resize_wrapup();
 
   /// method to refine the imported mesh
   /// according to the level requested in
   /// the parameters file
-
   void
   refine_and_resize(const unsigned int refinement_level);
 
@@ -148,7 +219,79 @@ public:
   conditional_refine_and_resize(const unsigned int refinement_level);
 
   void
-  update_triangulation();
+  update_triangulation(const bool isotropic_conformity = false);
+
+  /// Whether the grid is one of the sphere-box grids (sphere_box_flipped*):
+  /// a unit sphere of material 1 inside a box (materials 2 and 3), the
+  /// domain lying between them. The grid is recognised by the name of its
+  /// file, with or without a directory.
+  bool
+  is_sphere_box_grid() const;
+
+  /// Translate the cells of the given material ids rigidly by shift. Their
+  /// vertices move, and a spherical manifold attached to them is recentred,
+  /// so that mappings of any degree and later refinements follow the moved
+  /// surface. The moved cells must share neither vertices nor manifold ids
+  /// with the other cells, and their manifolds must be flat or spherical.
+  /// Returns the number of vertices moved. Call on every process with the
+  /// same arguments; the BEMProblem must then be told (geometry_changed())
+  /// and reinitialised.
+  unsigned int
+  translate_cells(const std::set<types::material_id> &materials,
+                  const Tensor<1, dim>               &shift);
+
+  /// The smallest distance between the surface of the cells of the given
+  /// material ids and the surface of the other cells, the cells taken as
+  /// pairs of flat triangles through their vertices. A body on a single
+  /// spherical manifold is taken as the exact sphere, so its gap to flat
+  /// cells is exact; otherwise the distances run from the vertices of either
+  /// side to the triangles of the other, which is exact when the closest
+  /// points are vertices. Returns the gap and the point of the moving body
+  /// closest to the others.
+  std::pair<double, Point<dim>>
+  gap_between(const std::set<types::material_id> &materials) const;
+
+  /// The material ids of a body to keep apart from the boundary element
+  /// domain: when not empty, read_domain() puts the coarse cells of these
+  /// ids in body_tria and only the others in tria, so the boundary element
+  /// problem is posed on the obstacle alone. Set before read_domain().
+  std::set<types::material_id> body_material_ids;
+
+  /// The cells of body_material_ids, when given, as read (coarse). If their
+  /// vertices lie on a sphere, found by a least-squares fit, the sphere is
+  /// attached as the manifold of all of its cells and faces, and
+  /// body_is_sphere, body_sphere_centre and body_sphere_radius describe it.
+  Triangulation<dim - 1, dim> body_tria;
+  bool                        body_is_sphere = false;
+  Point<dim>                  body_sphere_centre;
+  double                      body_sphere_radius = 0;
+
+  /// The rest of the grid, the obstacle, when its vertices also fit one
+  /// sphere: it gets the sphere as manifold (id obstacle_manifold_id), and
+  /// distance_to_surface() measures to the exact sphere.
+  bool                                obstacle_is_sphere = false;
+  Point<dim>                          obstacle_sphere_centre;
+  double                              obstacle_sphere_radius = 0;
+  static constexpr types::manifold_id obstacle_manifold_id   = 100;
+
+  /// Translate body_tria rigidly, with its spherical manifold.
+  void
+  translate_body(const Tensor<1, dim> &shift);
+
+  /// The distance from p to the surface of the active cells of tria, the
+  /// cells taken as pairs of flat triangles through their vertices (exact
+  /// for flat cells), and the closest point; for a spherical obstacle, to
+  /// the exact sphere.
+  std::pair<double, Point<dim>>
+  distance_to_surface(const Point<dim> &p) const;
+
+private:
+  /// Fill tria with the coarse cells of whole that are not of
+  /// body_material_ids and body_tria with the others.
+  void
+  split_body_from(const Triangulation<dim - 1, dim> &whole);
+
+public:
   /// Here are the members of the class:
   /// they are all public, as the upper level
   /// classes (bem_problem, bem_fma,
@@ -195,52 +338,126 @@ public:
 
   void
   compute_double_vertex_cache();
-  // const unsigned int fe_degree;
-  // const unsigned int mapping_degree;
 
   Triangulation<dim - 1, dim> tria;
-
-  /// here we are just renaming the cell
-  /// iterator
-
-
 
   // values to be imported from the
   // parameters file:
 
   /// number of refining cycles
-
   unsigned int n_cycles;
 
   /// number of global refinement to executed before a local refinement cycle;
-
   unsigned int pre_global_refinements;
 
-  /// maximum cell aspect ratio
+  /// material ids refined further than the global level, and how many extra
+  /// cycles they receive. Used to correct a resolution imbalance already
+  /// present in the input grid, which uniform refinement would preserve.
 
+  std::set<types::material_id> extra_refinement_material_ids;
+
+  unsigned int extra_refinement_cycles;
+
+  /// a second set of material ids with its own number of cycles, refined
+  /// after the first
+  std::set<types::material_id> additional_refinement_material_ids;
+
+  unsigned int additional_refinement_cycles;
+
+  /// graded refinement: the cell size on these material ids is driven towards
+  /// size_ratio times the distance from the focus, with a floor at
+  /// minimum_size, so the far field stays coarse where the solution is flat.
+
+  std::set<types::material_id> graded_refinement_material_ids;
+
+  Point<dim> graded_refinement_focus;
+  /// all the focus points, the first being graded_refinement_focus
+  std::vector<Point<dim>> graded_refinement_foci;
+
+  double graded_refinement_size_ratio;
+
+  double graded_refinement_minimum_size;
+
+  double graded_refinement_growth_exponent;
+
+  unsigned int graded_refinement_maximum_cycles;
+
+  /// exponential refinement, for a solution that varies like e^{-k.x}: the
+  /// cell diameter is driven towards minimum_size e^{g k.(x - x*)}, x* the
+  /// point of the mesh where the solution is largest; empty k disables it.
+
+  std::vector<double> exponential_refinement_decay_vector;
+
+  double exponential_refinement_minimum_size;
+
+  double exponential_refinement_grading;
+
+  unsigned int exponential_refinement_maximum_cycles;
+
+  /// maximum cell aspect ratio
   double max_element_aspect_ratio;
+
+
+  // we make frequent use of AVS UCD grids, which only admit a single flag per
+  // each cell so, we can either set a manifold_id or a material_id with it. we
+  // make use of both. the former to refine the grid and the second to apply
+  // boundary conditions. however, it often happens that we have more boundary
+  // conditions than manifolds associated to cad surfaces. In such a case a
+  // deal.II exception is triggered, as manifold_ids are defined but no
+  // manifolds are attached to them. this option can be used to avoid a similar
+  // exception. If the option is set to true, all manifold_ids are scanned, and
+  // those with no manifold attached are attached to a flat manifold. This
+  // preserves the possibility of importing AVS UCD grids or similar (which,
+  // however, have not been deprecated by deal.II)
+
+  bool attach_flat_manifold_to_manifold_ids_with_unset_manifold;
 
   // flag to assess if the software will look for cad surfaces (form files
   // Color_*.iges) and curves (from files Curve_*.iges), and use such geometries
   // to refine the grid. the program will import as many curves and surfaces as
   // there are available in the present folder, and progressively associate them
   // to the manifold IDS available in the mesh file.
-  //
   bool use_cad_surface_and_curves;
 
   // flag to require surface refinement based on CAD surface curvature. Can only
   // be activated if previous flag is true
-  //
   bool surface_curvature_refinement;
 
   // used if curvature adaptive refinement is true. the cells are refined until
   // their size is 1/cells_per_circle of the circumference the radius of which
   // is the local max curvature radius
-  //
   double cells_per_circle;
 
   // maximum number of curvature based refinement cycles
   unsigned int max_curvature_ref_cycles;
+
+  // refine across the directions of the cell in which the normal of the CAD
+  // surface turns too much, instead of isotropically by the diameter
+  bool anisotropic_curvature_refinement = false;
+
+  // after the curvature refinement, cut every cell longer than this ratio
+  // times its neighbour across a face, in the direction across that face,
+  // until none is (zero: no grading)
+  double curvature_refinement_grading = 0;
+
+  // after the curvature refinement, cut the cells whose aspect ratio
+  // exceeds the maximum again
+  bool aspect_ratio_after_curvature_refinement = false;
+  /// Cut the coarse side of every hanging node across the edge that holds
+  /// it, until none is left, before the global refinement.
+  bool remove_hanging_nodes = false;
+  /// Cycles of refinement of the cells with a vertex on an edge of the
+  /// surface (a boundary face, where two CAD surfaces meet), after the global
+  /// refinement.
+  unsigned int edge_refinement_cycles = 0;
+  /// Curvature refinement cycles and the turning angle (degrees) of the
+  /// surface across a cell above which it is cut in that direction.
+  unsigned int curvature_refinement_cycles = 0;
+  double       curvature_refinement_angle  = 20.;
+
+  /// Optimize interior vertices on selected planar patches after refinement.
+  std::set<types::material_id> planar_smoothing_material_ids;
+  unsigned int                 planar_smoothing_iterations = 0;
 
   // ratio between the tolerance found in the cad files and the
   // one to be prescribed to the projectors
@@ -257,12 +474,19 @@ public:
   /// the material ID numbers in the mesh
   /// input file, for the neumann_nodes
   std::vector<unsigned int> neumann_boundary_ids;
+  /// Manifold IDs carrying Robin conditions; disjoint from Dirichlet/Neumann
+  /// IDs.
+  std::vector<unsigned int> robin_boundary_ids;
 
+  /// Map mesh manifold IDs to BoundaryConditionType codes.
+  std::map<unsigned int, unsigned int> manifold2bcondition_map;
+  /// Map mesh manifold IDs to parsed-function slots (0 or 1), for all
+  /// components.
+  std::map<unsigned int, unsigned int> manifold2bcondition_slot_map;
 
   MPI_Comm mpi_communicator;
 
   unsigned int n_mpi_processes;
-
   unsigned int this_mpi_process;
 
   // to deal with conformity on edges with double nodes
@@ -281,7 +505,6 @@ public:
 
   ConditionalOStream pcout;
 
-
   /// vectors containing the CAD surfaces and curves to be
   /// (optionally) used for refinement of the triangulation
   std::vector<TopoDS_Shape> cad_surfaces;
@@ -292,8 +515,7 @@ public:
   std::vector<
     std::shared_ptr<OpenCASCADE::NormalToMeshProjectionManifold<2, 3>>>
     normal_to_mesh_projectors;
-  std::vector<
-    std::shared_ptr<OpenCASCADE::ArclengthProjectionLineManifold<2, 3>>>
+  std::vector<std::shared_ptr<CheckedArclengthProjectionLineManifold>>
     line_projectors;
 };
 

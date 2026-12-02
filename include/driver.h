@@ -17,11 +17,11 @@
 
 #include <deal.II/base/conditional_ostream.h>
 #include <deal.II/base/convergence_table.h>
+#include <deal.II/base/observer_pointer.h>
 #include <deal.II/base/parameter_acceptor.h>
 #include <deal.II/base/parsed_function.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/quadrature_selector.h>
-#include <deal.II/base/smartpointer.h>
 #include <deal.II/base/utilities.h>
 
 #include <deal.II/lac/full_matrix.h>
@@ -62,12 +62,23 @@
 #include <deal.II/fe/mapping_q1.h>
 #include <deal.II/fe/mapping_q1_eulerian.h>
 
+#include <deal.II/grid/grid_generator.h>
+#include <deal.II/grid/grid_in.h>
+#include <deal.II/grid/grid_out.h>
+#include <deal.II/grid/tria.h>
+#include <deal.II/grid/tria_accessor.h>
+#include <deal.II/grid/tria_iterator.h>
+
+#include <deal.II/lac/full_matrix.h>
+#include <deal.II/lac/precondition.h>
+#include <deal.II/lac/solver_control.h>
+#include <deal.II/lac/solver_gmres.h>
+#include <deal.II/lac/sparse_matrix.h>
+#include <deal.II/lac/vector.h>
+
 #include <deal.II/numerics/data_out.h>
 #include <deal.II/numerics/solution_transfer.h>
 #include <deal.II/numerics/vector_tools.h>
-
-// And here are a few C++ standard header
-// files that we will need:
 
 #include <cmath>
 #include <fstream>
@@ -79,10 +90,8 @@
 #include "bem_problem.h"
 #include "boundary_conditions.h"
 #include "computational_domain.h"
+#include "obstacle_distance.h"
 using namespace dealii;
-
-// using namespace TrilinosWrappers::MPI::Vector;
-// using namespace TrilinosWrappers::MPI::SparseMatrix;
 
 /**
  * This class is in charge of organising the overall BEM simulation. It has
@@ -92,7 +101,10 @@ template <int dim>
 class Driver : public ParameterAcceptor
 {
 public:
-  Driver();
+  /// Create the simulation with n_components real storage components. The
+  /// Driver parameter subsection can grow this count; complex potentials are
+  /// identified by their real component index in Complex components.
+  Driver(unsigned int n_components = 1);
 
   ~Driver();
 
@@ -108,12 +120,81 @@ public:
   virtual void
   parse_parameters(ParameterHandler &prm) override;
 
-
+  /// Read/refine the domain, solve real components and consecutive complex
+  /// pairs, then compute errors and output each component. Invoke collectively.
   void
   run();
-  
+
+  /// Solve every component on the current mesh (real ones alone, complex
+  /// ones with their imaginary part), the operators assembled for the first.
+  /// Invoke collectively after BEMProblem::reinit().
   void
-  contact_run();
+  solve_components();
+
+  /// Compute the errors of every component and write its results, the file
+  /// names ending with suffix. Invoke collectively after a solve.
+  void
+  output_components(const std::string &suffix);
+
+  /// The rigid motion sweep: the cells of moving_material_ids are translated
+  /// along motion_direction to each of motion_displacements in turn,
+  /// measured from the position in the grid file, and the problem is solved
+  /// at each position on the same mesh. The results of position k end with
+  /// _pos<k>; <Output file name>_rigid_motion.txt lists, by position, the
+  /// displacement, the gap between the moving body and the others with its
+  /// closest point, the errors of component 0 against the exact solution
+  /// and the steps of the linear solver.
+  void
+  rigid_motion_sweep();
+
+  /// The distance from a body to a rigid obstacle through the screened
+  /// equation (Driver<dim>/Obstacle distance): the cells of
+  /// body_material_ids are kept apart (ComputationalDomain::body_material_ids),
+  /// the screened problem with phi = 1 is solved once on the rest, the
+  /// obstacle, and d_kappa = -log(phi) / kappa (ObstacleDistance) is
+  /// evaluated at the vertices of the body, refined body_refinement_level
+  /// times, at each position of the Rigid motion (only the grid position
+  /// without displacements). It is compared with the exact distance to the
+  /// obstacle mesh. Written: <Output file name>_obstacle_distance.txt, a
+  /// line per position; _obstacle_distance_pos<k>.csv and .vtu, the values
+  /// at the vertices; _obstacle_probe.txt, d_kappa against the distance on
+  /// a line from the obstacle towards a spherical body. 3d only.
+  void
+  obstacle_distance_study();
+
+  /// Frictionless contact of the spherical body of the obstacle distance
+  /// study with the obstacle (Driver<dim>/Contact, Elastic model = half-space),
+  /// the body an elastic half-space near the contact (HalfSpaceContact). From
+  /// the last position of the study, the body is pressed along the obstacle
+  /// normal until the undeformed surfaces overlap by each of the indentations;
+  /// the undeformed gap at the cells of the contact grid is the exact distance
+  /// to the obstacle mesh or d_kappa, plus the rigid approach (the gap of
+  /// the linearised kinematics, g0 + n.v). Both are compared with Hertz:
+  /// <Output file name>_contact.txt by indentation, and
+  /// _contact_pressure.csv, the pressures at the largest indentation.
+  /// The radius of Hertz's formulas: the body sphere's, combined with that
+  /// of a spherical obstacle, 1/R* = 1/R1 -+ 1/R2, minus when the body is
+  /// inside it (conformal contact).
+  double
+  hertz_radius() const;
+
+  void
+  half_space_contact_study(const ObstacleDistance &distance);
+
+  /// The same contact with the finite sphere (Driver<dim>/Contact, Elastic
+  /// model = kelvin): the body, refined about its contact point, by
+  /// Kelvin's boundary elements (KelvinCollocation), a cap on the far side
+  /// moved rigidly towards the obstacle and the rest free of traction. The
+  /// elastic solution is first checked on a uniform uniaxial strain. The
+  /// compliance of the cells near the contact, their normal displacements
+  /// under unit pressures, comes from one factorisation; the Signorini
+  /// conditions are then solved with the exact and the screened gaps.
+  /// Since the approach of a finite body is not Hertz's, the contact radius,
+  /// the peak pressure and the profile are compared with Hertz at the
+  /// computed force: <Output file name>_kelvin_contact.txt and
+  /// _kelvin_contact_pressure.csv.
+  void
+  kelvin_contact_study(const ObstacleDistance &distance);
 
 protected:
   ConditionalOStream pcout;
@@ -128,10 +209,47 @@ protected:
 
   ParameterHandler prm;
 
-  bool global_refinement;
+  bool                   global_refinement;
+  std::set<unsigned int> complex_problems;
+
+  /// build the mesh, report its cost and stop before allocating the matrix
+  bool         mesh_only;
+  unsigned int initial_level = 0;
+
+  /// rigid motion sweep (rigid_motion_sweep()): off without displacements
+  std::set<types::material_id> moving_material_ids;
+  Tensor<1, dim>               motion_direction;
+  std::vector<double>          motion_displacements;
+
+  /// obstacle distance study (obstacle_distance_study()): off without
+  /// body material ids
+  std::set<types::material_id> body_material_ids;
+  unsigned int                 body_refinement_level = 3;
+  double                       contact_band          = 0.5;
+  unsigned int                 probe_points          = 25;
+  unsigned int                 near_quadrature_order = 24;
+  std::string                  distance_evaluation   = "direct";
+  unsigned int                 distance_fmm_order    = 10;
+
+  /// half-space contact (half_space_contact_study()): off without
+  /// indentations
+  std::vector<double> contact_indentations;
+  double              young_modulus             = 1;
+  double              poisson_ratio             = 0.3;
+  unsigned int        contact_grid_cells        = 64;
+  double              contact_grid_half_width   = 0;
+  std::string         elastic_model             = "half-space";
+  unsigned int        contact_refinement_levels = 4;
+  double              contact_refinement_radius = 0.3;
+  double              cap_height                = 0.5;
+  bool                write_contact_fields      = false;
+
+  /// the errors of component 0 from the last output_components()
+  typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;
 
   const unsigned int n_mpi_processes;
   const unsigned int this_mpi_process;
+  unsigned int       n_components;
 };
 
 #endif

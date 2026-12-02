@@ -20,24 +20,44 @@
 // of include files that we will use in the
 // various parts of the program.
 
-
 #include <deal.II/base/conditional_ostream.h>
 #include <deal.II/base/convergence_table.h>
+#include <deal.II/base/function.h>
+#include <deal.II/base/observer_pointer.h>
 #include <deal.II/base/parameter_acceptor.h>
 #include <deal.II/base/parsed_function.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/quadrature_selector.h>
-#include <deal.II/base/smartpointer.h>
 #include <deal.II/base/types.h>
 #include <deal.II/base/utilities.h>
 
+#include <deal.II/dofs/dof_accessor.h>
+#include <deal.II/dofs/dof_handler.h>
+#include <deal.II/dofs/dof_renumbering.h>
+#include <deal.II/dofs/dof_tools.h>
+
 #include <deal.II/fe/fe_dgq.h>
+#include <deal.II/fe/fe_q.h>
+#include <deal.II/fe/fe_system.h>
 #include <deal.II/fe/fe_tools.h>
+#include <deal.II/fe/fe_values.h>
+#include <deal.II/fe/mapping_fe_field.h>
+#include <deal.II/fe/mapping_q1.h>
+#include <deal.II/fe/mapping_q1_eulerian.h>
+
+#include <deal.II/grid/grid_generator.h>
+#include <deal.II/grid/grid_in.h>
+#include <deal.II/grid/grid_out.h>
+#include <deal.II/grid/manifold_lib.h>
+#include <deal.II/grid/tria.h>
+#include <deal.II/grid/tria_accessor.h>
+#include <deal.II/grid/tria_iterator.h>
 
 #include <deal.II/lac/affine_constraints.h>
 #include <deal.II/lac/block_sparsity_pattern.h>
 #include <deal.II/lac/full_matrix.h>
 #include <deal.II/lac/precondition.h>
+#include <deal.II/lac/solver_cg.h>
 #include <deal.II/lac/solver_control.h>
 #include <deal.II/lac/solver_gmres.h>
 #include <deal.II/lac/sparse_direct.h>
@@ -48,6 +68,9 @@
 #include <deal.II/lac/trilinos_sparse_matrix.h>
 #include <deal.II/lac/trilinos_vector.h>
 #include <deal.II/lac/vector.h>
+
+#include <atomic>
+
 
 // #include <deal.II/lac/petsc_vector.h>
 // #include <deal.II/lac/petsc_parallel_vector.h>
@@ -81,32 +104,32 @@
 #include <deal.II/numerics/solution_transfer.h>
 #include <deal.II/numerics/vector_tools.h>
 
-
-
 // And here are a few C++ standard header
 // files that we will need:
 
+
 #include <mpi.h>
 
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
 
-#include "../include/ass_leg_function.h"
 #include "../include/bem_fma.h"
+#include "../include/cad_projectors.h"
+#include "../include/collocation_fmm_operator.h"
 #include "../include/computational_domain.h"
 #include "../include/constrained_matrix.h"
-#include "../include/local_expansion.h"
-#include "../include/multipole_expansion.h"
-#include "../include/octree_block.h"
+#include "../include/galerkin_calderon_fmm_operator.h"
+#include "../include/galerkin_fmm_operator.h"
+#include "../include/projected_mapping.h"
+#include "../include/projected_quadrature.h"
 
 using namespace dealii;
-
-// using namespace TrilinosWrappers;
-// using namespace TrilinosWrappers::MPI;
 
 /**
  * - BEMProblem. This class is the core of the BEM simulation
@@ -122,13 +145,40 @@ class BEMProblem : public ParameterAcceptor
 public:
   typedef typename DoFHandler<dim - 1, dim>::active_cell_iterator cell_it;
 
+  /// Create a problem on comp_dom and comm with n_components real storage
+  /// components. A complex potential occupies two consecutive components.
   BEMProblem(ComputationalDomain<dim> &comp_dom,
-             const MPI_Comm            comm = MPI_COMM_WORLD);
+             const MPI_Comm            comm         = MPI_COMM_WORLD,
+             unsigned int              n_components = 1);
 
   void
+
   solve(TrilinosWrappers::MPI::Vector       &phi,
         TrilinosWrappers::MPI::Vector       &dphi_dn,
-        const TrilinosWrappers::MPI::Vector &tmp_rhs);
+        const TrilinosWrappers::MPI::Vector &tmp_rhs,
+        const Function<dim>                 *dirichlet_function = nullptr,
+        const Function<dim>                 *dirichlet_gradient = nullptr,
+        bool                                 reset_matrix       = true);
+
+  /// Solve for potential and normal derivative using real vectors. The overload
+  /// with imaginary vectors solves a complex problem as a two-block real
+  /// system. All ranks in the communicator must participate. With
+  /// reset_matrix=false, reuse previously assembled integral operators; mesh,
+  /// mapping, quadrature and discretization must be unchanged. Boundary data
+  /// must already be prepared. The Galerkin formulation needs the analytical
+  /// data of the real and of the imaginary part, as the real overload.
+  void
+  solve(TrilinosWrappers::MPI::Vector              &phi,
+        TrilinosWrappers::MPI::Vector              &phi_imag,
+        TrilinosWrappers::MPI::Vector              &dphi_dn,
+        TrilinosWrappers::MPI::Vector              &dphi_dn_imag,
+        const TrilinosWrappers::MPI::Vector        &tmp_rhs,
+        const TrilinosWrappers::MPI::Vector        &tmp_rhs_imag,
+        const std::array<const Function<dim> *, 2> &dirichlet_functions =
+          {{nullptr, nullptr}},
+        const std::array<const Function<dim> *, 2> &dirichlet_gradients =
+          {{nullptr, nullptr}},
+        bool reset_matrix = true);
 
   /// This function takes care of the proper initialization of all the elements
   /// needed by the bem problem class. Since we need to sum elements associated
@@ -140,15 +190,84 @@ public:
   void
   reinit();
 
-  const Quadrature<dim - 1> &
-  get_singular_quadrature(const unsigned int index) const;
+  /// The vertices of the triangulation have moved without a change of the
+  /// mesh (ComputationalDomain::translate_cells()): forget what depends on
+  /// the old positions, the near-field blocks kept for adaptive refinement
+  /// and the transferred traces. A Q or FE mapping follows the vertices and
+  /// manifolds at the next reinit(), which must come before the next solve;
+  /// the exact geometry keeps its projectors, so it is refused.
+  void
+  geometry_changed();
 
   const Quadrature<dim - 1>
-  get_quasi_singular_quadrature(const typename DoFHandler<dim-1,dim>::active_cell_iterator &cell,
-                                const Mapping<dim-1,dim> &mapping,
-                                const Point<dim> &singularity,
-                                const Point<dim-1> &ref_projection,
-                                const double exponent) const;
+  get_quasi_singular_quadrature(
+    const typename DoFHandler<dim - 1, dim>::active_cell_iterator &cell,
+    const Mapping<dim - 1, dim>                                   &mapping,
+    const Point<dim>                                              &singularity,
+    const Point<dim - 1> &ref_projection,
+    const unsigned int    exponent,
+    const unsigned int    quadrature_order_override = 0,
+    const double          normalized_distance =
+      std::numeric_limits<double>::infinity()) const;
+
+  /// The rule of a collocation row on a cell.
+  enum class CollocationRule
+  {
+    regular,
+    quasi_singular,
+    singular
+  };
+
+  /// What the adaptive rules of the collocation rows did, counted by the
+  /// threads that integrate them.
+  struct CollocationRuleStatistics
+  {
+    std::atomic<unsigned int> adaptive_singular_interactions{0},
+      adaptive_quasi_neumann_interactions{0},
+      adaptive_quasi_dirichlet_interactions{0},
+      adaptive_unconverged_singular_neumann{0},
+      adaptive_unconverged_singular_dirichlet{0},
+      adaptive_unconverged_quasi_neumann{0},
+      adaptive_unconverged_quasi_dirichlet{0}, adaptive_largest_order_used{0};
+
+    void
+    raise_largest_order(const unsigned int order)
+    {
+      unsigned int largest = adaptive_largest_order_used.load();
+      while (order > largest &&
+             !adaptive_largest_order_used.compare_exchange_weak(largest, order))
+        ;
+    }
+  };
+
+  /**
+   * The rows of the double-layer (Neumann) and single-layer (Dirichlet)
+   * matrices of the collocation at the support point of i on a cell, with
+   * the rule its distance asks for: singular if the cell holds i or a
+   * double node of it, quasi-singular within the quasi-singular distance
+   * ratio, and else the regular rule of regular_values, reinitialized on
+   * the cell; without them the regular rows are left zero. Returns the
+   * rule.
+   *
+   * If laplace_neumann_sum is given, it is set to the sum over the degrees
+   * of freedom of the cell of the row of the double layer of the Laplace
+   * kernel, with the same rule at the order the kernel took: summed over
+   * the cells, minus the jump coefficient consistent with the rules. The
+   * other kernels share the singular part of the Laplace kernel, so that
+   * this coefficient cancels the error of the rules on a constant, as the
+   * row sums of the double layer do for the Laplace kernel.
+   */
+  CollocationRule
+  integrate_collocation_rows(
+    const typename DoFHandler<dim - 1, dim>::active_cell_iterator &cell,
+    const std::vector<types::global_dof_index> &local_dof_indices,
+    const types::global_dof_index               i,
+    const std::vector<Point<dim>>              &support_points,
+    const FEValues<dim - 1, dim>               *regular_values,
+    Vector<double>                             &neumann_row,
+    Vector<double>                             &dirichlet_row,
+    CollocationRuleStatistics                  &statistics,
+    double *laplace_neumann_sum = nullptr) const;
 
   /// This function compute a very specific case, a double node that has a
   /// dirichlet-dirichlet condition. In this case there is a constraint for
@@ -186,8 +305,8 @@ public:
   /// it.
   void
   compute_alpha();
-  
-  /// This function computes the free coefficients for the Screened Poisson 
+
+  /// This function computes the free coefficients for the Screened Poisson
   /// problem. The computation involves evaluating exp(-kappa/sqrt(3) * (x+y+z))
   /// and its normal derivative on the degrees of freedom.
   void
@@ -197,14 +316,24 @@ public:
   /// method. We compute both the Double Layer Operator (Neumann matrix) and
   /// Single Layer Operator (Dirichlet matrix). Then we have to use dirichlet
   /// and neumann vector to assemble properly the system matrix and its right
-  /// hand side.
+  /// hand side. The real and the complex solve use it; the rows of each
+  /// process are integrated in parallel with MultithreadInfo::n_threads().
   void
   assemble_system();
-  
-  // temporary, saves the marices of the rhs on separate files for condition number analysis
-  void 
-  save_bem_data() const;
 
+  void
+  assemble_galerkin_system();
+
+  /// With Solution method = FMA, the Galerkin single-layer operator is
+  /// applied by GalerkinFMMOperator instead of the dense matrix, which is
+  /// then never allocated. This sets it up: geometry, octree, near field of
+  /// the operator and of the right-hand sides that the solve will need.
+  void
+  setup_galerkin_fmm(const Function<dim> *dirichlet_function,
+                     const Function<dim> *exact_gradient);
+
+  void
+  initialize_calderon_dual_space();
 
   /// The next three methods are
   /// needed by the GMRES solver:
@@ -214,17 +343,72 @@ public:
   /// and Dirichlet matrices) by the
   /// vector src. The result is stored
   /// in the vector dst.
+  /// Apply the current BEM operator collectively. The four-vector overload
+  /// accepts separate real and imaginary inputs and outputs.
   void
   vmult(TrilinosWrappers::MPI::Vector       &dst,
         const TrilinosWrappers::MPI::Vector &src) const;
 
+  void
+  apply_single_layer(TrilinosWrappers::MPI::Vector       &dst,
+                     const TrilinosWrappers::MPI::Vector &src) const;
+
+  void
+  apply_jump_term(TrilinosWrappers::MPI::Vector       &dst,
+                  const TrilinosWrappers::MPI::Vector &src) const;
+  /// Apply the current BEM operator collectively. The four-vector overload
+  /// accepts separate real and imaginary inputs and outputs.
+  void
+  vmult(TrilinosWrappers::MPI::Vector       &dst,
+        TrilinosWrappers::MPI::Vector       &dst_imag,
+        const TrilinosWrappers::MPI::Vector &src,
+        const TrilinosWrappers::MPI::Vector &src_imag) const;
+
   /// The second method computes the
   /// right hand side vector of the
   /// system.
-
+  /// Form the boundary integral right hand side. The four-vector overload
+  /// uses separate real and imaginary parts and the current Robin data.
   void
   compute_rhs(TrilinosWrappers::MPI::Vector       &dst,
               const TrilinosWrappers::MPI::Vector &src) const;
+
+  void
+  assemble_explicit_system(TrilinosWrappers::SparseMatrix &system_matrix) const;
+
+  void
+  assemble_exact_regularized_dirichlet_rhs(
+    const Function<dim> &dirichlet_function);
+
+  void
+  assemble_exact_galerkin_dirichlet_rhs(
+    const Function<dim> &dirichlet_function,
+    const Function<dim> *exact_gradient = nullptr);
+
+  /// The mixed problem in the symmetric Galerkin formulation: the flux on
+  /// the Dirichlet part and the potential on the Neumann part, both in the
+  /// continuous space of the scalar element, from the block system
+  ///   [ V  -K ] [t]   [ (1/2 M + K) u_D - V g_N   ]
+  ///   [ K'  W ] [u] = [ (1/2 M - K') g_N - W u_D ],
+  /// tested on the Dirichlet and on the Neumann part, with K' the transpose
+  /// of K. Dense matrices; the Laplace kernel.
+  /// With two parts, the real and the imaginary part of a complex problem,
+  /// one system for both: the operators act on each part, and the parts are
+  /// coupled by the complex coefficient a/b of the Robin part
+  /// (robin_matrix_diagonal and robin_matrix_diagonal_imag).
+  void
+  solve_galerkin_mixed(
+    const std::vector<TrilinosWrappers::MPI::Vector *> &phi,
+    const std::vector<TrilinosWrappers::MPI::Vector *> &dphi_dn,
+    const std::vector<const Function<dim> *>           &potential,
+    const std::vector<const Function<dim> *>           &gradient);
+  /// Form the boundary integral right hand side. The four-vector overload
+  /// uses separate real and imaginary parts and the current Robin data.
+  void
+  compute_rhs(TrilinosWrappers::MPI::Vector       &dst,
+              TrilinosWrappers::MPI::Vector       &dst_imag,
+              const TrilinosWrappers::MPI::Vector &src,
+              const TrilinosWrappers::MPI::Vector &src_imag) const;
 
   /// The third method computes the
   /// product between the solution vector
@@ -236,13 +420,69 @@ public:
   void
   assemble_preconditioner();
 
+  /// Set up the collocation matrices through the FMM: the regular rule of
+  /// the cells as its sources, and the rows of assemble_system() on the
+  /// cells near each support point as its corrections.
+  void
+  setup_collocation_fmm();
+
+  /// The truncation order of the multipole method on the current mesh
+  /// (BEMFMA::truncation_order(diameter, cell_size, degree)): the diameter
+  /// of the bounding box of the surface, the mean size of its cells
+  /// (surface measure over their number, to the power 1/(dim-1)) and the
+  /// degree of the element. Printed with the quantities it comes from.
+  unsigned int
+  fmm_truncation_order() const;
+
+  /// The preconditioner of the collocation system through the FMM, the
+  /// ILU (or AMG) of the system on the near band, assembled as by
+  /// assemble_preconditioner().
+  TrilinosWrappers::PreconditionBase &
+  assemble_fmm_preconditioner();
+
+  /// Build the preconditioner for the two-block real representation of the
+  /// complex system, using the current boundary masks and Robin coefficients.
+  void
+  assemble_preconditioner_complex();
+
+  /// Return the configured ILU or AMG preconditioner. Set complex=true for
+  /// the complex-system preconditioner. The returned object is owned by this
+  /// problem and must have been initialized before use.
+  TrilinosWrappers::PreconditionBase &
+  get_preconditioner(bool complex)
+  {
+    if (preconditioner_type == "ILU")
+      {
+        return complex ? preconditioner_complex : preconditioner;
+      }
+    else if (preconditioner_type == "AMG")
+      {
+        return complex ? preconditioner_complex_amg : preconditioner_amg;
+      }
+
+    AssertThrow(false, ExcMessage("Invalid preconditioner type"));
+  }
+
   /// This is the function that guides the execution of the BEM problem.
   /// Depending on the resolution stategy we go whether for the direct or fma
   /// strategy.
+  /// Solve the prepared system and recover potential and normal derivative.
+  /// The overload with imaginary vectors uses two real blocks. Integral
+  /// operators and boundary/Robin data must already be initialized.
   void
   solve_system(TrilinosWrappers::MPI::Vector       &phi,
                TrilinosWrappers::MPI::Vector       &dphi_dn,
                const TrilinosWrappers::MPI::Vector &tmp_rhs);
+  /// Solve the prepared system and recover potential and normal derivative.
+  /// The overload with imaginary vectors uses two real blocks. Integral
+  /// operators and boundary/Robin data must already be initialized.
+  void
+  solve_system(TrilinosWrappers::MPI::Vector       &phi,
+               TrilinosWrappers::MPI::Vector       &phi_imag,
+               TrilinosWrappers::MPI::Vector       &dphi_dn,
+               TrilinosWrappers::MPI::Vector       &dphi_dn_imag,
+               const TrilinosWrappers::MPI::Vector &tmp_rhs,
+               const TrilinosWrappers::MPI::Vector &tmp_rhs_imag);
 
 
   void
@@ -263,6 +503,18 @@ public:
   /// solve a mass matrix system. We want the gradients to be continuos so we
   /// need  to make good use of both surface gradients and the normal
   /// derivative.
+  /** Energy norm of the flux error, sqrt of the double integral of the
+   * single-layer kernel against e(x) e(y) with e = lambda - lambda_h. This is
+   * the norm in which the Galerkin method for the first-kind equation is
+   * quasi-optimal; the L2 norm is not, so on a graded mesh the ratio of the L2
+   * error to the best L2 projection is not a diagnostic of the method.
+   *
+   * Costs one pass over all panel pairs, so it is gated by a parameter.
+   */
+  double
+  compute_energy_norm_error(const TrilinosWrappers::MPI::Vector &dphi_dn,
+                            const Function<dim> &exact_gradient) const;
+
   void
   compute_gradients(const TrilinosWrappers::MPI::Vector &phi,
                     const TrilinosWrappers::MPI::Vector &dphi_dn);
@@ -271,9 +523,38 @@ public:
   /// We compute the potential gradients also in an alternative way.
   /// Here we make use of the hypersingular integrals computed with the
   /// SingularKernelIntegral class
+  /// Compute hypersingular gradients in 3D. The unsupported 2D case throws
+  /// ExcNotImplemented in both Debug and Release before accessing vectors.
   void
   compute_gradients_hypersingular(const TrilinosWrappers::MPI::Vector &phi,
                                   const TrilinosWrappers::MPI::Vector &dphi_dn);
+
+  /// Recover the gradient in weak form: the tangential part comes from
+  /// integrating by parts on each cell the analytical trace, so the trace is
+  /// never differentiated; it is projected alone, with the curvature term,
+  /// and the full field is the L2 projection of that part plus the flux
+  /// times the normal.
+  void
+  compute_gradients_weak(const TrilinosWrappers::MPI::Vector &dphi_dn,
+                         const Function<dim>                 &analytic_phi);
+
+  /// Recover the gradient from the Galerkin form of its boundary integral
+  /// representation, the route that leads to the hypersingular equation. On
+  /// the boundary the representation gives
+  ///     grad u = grad_S (2 sigma (V lambda - K phi)) + 2 sigma (K' lambda + W
+  ///     phi) n,
+  /// with sigma the orientation of the mesh normals relative to the outward
+  /// normal of the domain. The tangential part is tested with the vector
+  /// space and integrated by parts on each cell, edges included, so neither
+  /// the trace nor the potentials are differentiated; W is taken in Maue's
+  /// form, with the edge terms that discontinuous test functions leave. Only
+  /// the tangential gradient of the trace enters, through n x grad phi; the
+  /// normal component of trace_gradient is used for diagnostics alone.
+  void
+  compute_gradients_hypersingular_weak(
+    const TrilinosWrappers::MPI::Vector &dphi_dn,
+    const Function<dim>                 &analytic_phi,
+    const Function<dim>                 &trace_gradient);
 
   /// We have parallelised the computation of the L2 projection of the normal
   /// vector. We need a solution vector that has also ghost cells. for this
@@ -287,10 +568,8 @@ public:
   /// this method is needed to
   /// separate Dirichlet dofs from
   /// Neumann nodes.
-
   void
   compute_dirichlet_and_neumann_dofs_vectors();
-
 
   /// in the imported mesh, the nodes on the
   /// domain edges are doubled: this routine
@@ -299,7 +578,6 @@ public:
   /// double(s). Since the geometry is shared among
   /// all processors we can let every processors to compute_normals
   /// the overall double nodes set.
-
   void
   compute_double_nodes_set();
 
@@ -308,41 +586,353 @@ public:
 
   void
   adaptive_refinement(const TrilinosWrappers::MPI::Vector &error_vector);
-  
-  // updates mapping vector of prescribed displacement
-  void 
-  update_mapping(const double displacement);
-  
-  // moves the mesh of the prescribed displacement
-  void 
-  apply_mapping_to_triangulation();
 
+  // the components are activated one at a time
+  /// Return the number of real storage components, including imaginary parts.
+  unsigned int
+  n_phi_components() const
+  {
+    return n_components;
+  }
 
+  /// Grow component storage; shrinking is unsupported. Call before reinit()
+  /// to initialize distributed gradient vectors for the new components.
+  void
+  set_n_phi_components(unsigned int n_components)
+  {
+    assert(this->n_components <= n_components);
+    if (this->n_components != n_components)
+      {
+        vector_gradients_solutions.resize(n_components);
+        vector_surface_gradients_solutions.resize(n_components);
 
+        this->n_components = n_components;
+      }
+  }
+
+  /// Return the zero-based active real storage component.
+  unsigned int
+  get_current_phi_component() const
+  {
+    return current_component;
+  }
+
+  /// Select a component smaller than n_phi_components(). This selects gradient
+  /// storage; it does not resize or assemble the problem.
+  void
+  set_current_phi_component(unsigned int component)
+  {
+    assert(component < n_components);
+    current_component = component;
+  }
+
+  // accessors to wrap the solution Vectors; non-const&, open borders
+  /// Return mutable gradient storage for the active component, or for the
+  /// explicit component index. The reference remains valid until storage is
+  /// resized.
+  TrilinosWrappers::MPI::Vector &
+  get_vector_gradients_solution()
+  {
+    return vector_gradients_solutions[current_component];
+  }
+
+  /// Return mutable tangential-gradient storage for the active component, or
+  /// for the explicit component index. Resizing storage invalidates references.
+  TrilinosWrappers::MPI::Vector &
+  get_vector_surface_gradients_solution()
+  {
+    return vector_surface_gradients_solutions[current_component];
+  }
+
+  // component selection
+  /// Return mutable gradient storage for the active component, or for the
+  /// explicit component index. The reference remains valid until storage is
+  /// resized.
+  TrilinosWrappers::MPI::Vector &
+  get_vector_gradients_solution(unsigned int component)
+  {
+    assert(component < n_components);
+    return vector_gradients_solutions[component];
+  }
+
+  /// Return mutable tangential-gradient storage for the active component, or
+  /// for the explicit component index. Resizing storage invalidates references.
+  TrilinosWrappers::MPI::Vector &
+  get_vector_surface_gradients_solution(unsigned int component)
+  {
+    assert(component < n_components);
+    return vector_surface_gradients_solutions[component];
+  }
+
+  /// Collect the assembled real operator into a dense N-by-N matrix on each
+  /// participating rank, including boundary masks, alpha and Robin terms.
+  /// Requires direct matrices; this diagnostic incurs quadratic memory per rank
+  /// and does not apply the constrained-operator row replacement.
+  FullMatrix<double>
+  get_system_matrix() const
+  {
+    Vector<double> localized_dirichlet_nodes(dirichlet_nodes);
+    Vector<double> localized_neumann_nodes(neumann_nodes);
+    Vector<double> localized_robin_nodes(robin_nodes);
+    Vector<double> localized_alpha(alpha);
+    Vector<double> localized_robin_matrix_diagonal(robin_matrix_diagonal);
+
+    SparsityPattern spattern(dh.n_dofs(), dh.n_dofs(), dh.n_dofs());
+    for (unsigned int i = 0; i < dh.n_dofs(); ++i)
+      {
+        for (unsigned int j = 0; j < dh.n_dofs(); ++j)
+          {
+            spattern.add(i, j);
+          }
+      }
+    spattern.compress();
+
+    SparseMatrix<double> localized_dirichlet_matrix(spattern);
+    localized_dirichlet_matrix.copy_from(dirichlet_matrix);
+    SparseMatrix<double> localized_neumann_matrix(spattern);
+    localized_neumann_matrix.copy_from(neumann_matrix);
+
+    FullMatrix<double> ret(dh.n_dofs(), dh.n_dofs());
+
+    for (unsigned int i = 0; i < dh.n_dofs(); ++i)
+      {
+        for (unsigned int j = 0; j < dh.n_dofs(); ++j)
+          {
+            if (localized_dirichlet_nodes(j))
+              {
+                ret.set(i, j, localized_neumann_matrix(i, j));
+                if (i == j)
+                  {
+                    ret.add(i, j, localized_alpha(i));
+                  }
+              }
+            else if (localized_neumann_nodes(j))
+              {
+                ret.set(i, j, -localized_dirichlet_matrix(i, j));
+              }
+            else
+              {
+                ret.set(i, j, localized_neumann_matrix(i, j));
+                ret.add(i,
+                        j,
+                        localized_dirichlet_matrix(i, j) *
+                          localized_robin_matrix_diagonal(j));
+                if (i == j)
+                  {
+                    ret.add(i, j, localized_alpha(i));
+                  }
+              }
+          }
+      }
+
+    return ret;
+  }
+
+  /// Collect the assembled complex operator as a dense 2N-by-2N real matrix,
+  /// ordered real then imaginary, on every participating rank. Requires direct
+  /// matrices and current Robin data; constraint rows are not replaced here.
+  FullMatrix<double>
+  get_system_matrix_complex() const
+  {
+    Vector<double> localized_dirichlet_nodes(dirichlet_nodes);
+    Vector<double> localized_neumann_nodes(neumann_nodes);
+    Vector<double> localized_robin_nodes(robin_nodes);
+    Vector<double> localized_alpha(alpha);
+    Vector<double> localized_robin_matrix_diagonal(robin_matrix_diagonal);
+    Vector<double> localized_robin_matrix_diagonal_imag(
+      robin_matrix_diagonal_imag);
+
+    SparsityPattern spattern(dh.n_dofs(), dh.n_dofs(), dh.n_dofs());
+    for (unsigned int i = 0; i < dh.n_dofs(); ++i)
+      {
+        for (unsigned int j = 0; j < dh.n_dofs(); ++j)
+          {
+            spattern.add(i, j);
+          }
+      }
+    spattern.compress();
+
+    SparseMatrix<double> localized_dirichlet_matrix(spattern);
+    localized_dirichlet_matrix.copy_from(dirichlet_matrix);
+    SparseMatrix<double> localized_neumann_matrix(spattern);
+    localized_neumann_matrix.copy_from(neumann_matrix);
+
+    FullMatrix<double> ret(2 * dh.n_dofs(), 2 * dh.n_dofs());
+
+    for (unsigned int i = 0; i < dh.n_dofs(); ++i)
+      {
+        for (unsigned int j = 0; j < dh.n_dofs(); ++j)
+          {
+            if (localized_dirichlet_nodes(j))
+              {
+                ret.set(i, j, localized_neumann_matrix(i, j));
+                ret.set(i + dh.n_dofs(),
+                        j + dh.n_dofs(),
+                        localized_neumann_matrix(i, j));
+                if (i == j)
+                  {
+                    ret.add(i, j, localized_alpha(i));
+                    ret.add(i + dh.n_dofs(),
+                            j + dh.n_dofs(),
+                            localized_alpha(i));
+                  }
+              }
+            else if (localized_neumann_nodes(j))
+              {
+                ret.set(i, j, -localized_dirichlet_matrix(i, j));
+                ret.set(i + dh.n_dofs(),
+                        j + dh.n_dofs(),
+                        -localized_dirichlet_matrix(i, j));
+              }
+            else
+              {
+                ret.set(i, j, localized_neumann_matrix(i, j));
+                ret.set(i + dh.n_dofs(),
+                        j + dh.n_dofs(),
+                        localized_neumann_matrix(i, j));
+
+                // in the diagonal blocks, it's just the real part of the robin
+                // datastructs
+                ret.add(i,
+                        j,
+                        localized_dirichlet_matrix(i, j) *
+                          localized_robin_matrix_diagonal(j));
+                ret.add(i + dh.n_dofs(),
+                        j + dh.n_dofs(),
+                        localized_dirichlet_matrix(i, j) *
+                          localized_robin_matrix_diagonal(j));
+                // but the in the other quadrants, it's the imaginary part with
+                // flipping of the sign
+                ret.add(i,
+                        j + dh.n_dofs(),
+                        -localized_dirichlet_matrix(i, j) *
+                          localized_robin_matrix_diagonal_imag(j));
+                ret.add(i + dh.n_dofs(),
+                        j,
+                        localized_dirichlet_matrix(i, j) *
+                          localized_robin_matrix_diagonal_imag(j));
+
+                if (i == j)
+                  {
+                    ret.add(i, j, localized_alpha(i));
+                    ret.add(i + dh.n_dofs(),
+                            j + dh.n_dofs(),
+                            localized_alpha(i));
+                  }
+              }
+          }
+      }
+
+    return ret;
+  }
+
+  unsigned int              n_components;
+  unsigned int              current_component;
   ConditionalOStream        pcout;
   ComputationalDomain<dim> &comp_dom;
 
-  std::string                                  scalar_fe_type, vector_fe_type;
-  unsigned int                                 scalar_fe_order, vector_fe_order;
+  std::string  scalar_fe_type, vector_fe_type;
+  unsigned int scalar_fe_order, vector_fe_order;
+
   std::unique_ptr<FiniteElement<dim - 1, dim>> fe;
   std::unique_ptr<FiniteElement<dim - 1, dim>> gradient_fe;
+  std::unique_ptr<FiniteElement<dim - 1, dim>> calderon_fe;
   DoFHandler<dim - 1, dim>                     dh;
   DoFHandler<dim - 1, dim>                     gradient_dh;
+  DoFHandler<dim - 1, dim>                     calderon_dh;
 
-  // FE_Q<dim-1,dim>                   fe;
-  // FESystem<dim-1,dim>      gradient_fe;
 
   double refinement_threshold, coarsening_threshold;
 
   /// An Eulerian Mapping is created to deal
   /// with the free surface and boat mesh
   /// deformation
-
   Vector<double>                         map_vector;
   std::shared_ptr<Mapping<dim - 1, dim>> mapping;
   unsigned int                           mapping_degree;
-  Vector<double>                         map_points;
 
+  /// Integrate over the exact geometry: the mapping is an
+  /// ExactGeometry::ProjectedMapping of degree mapping_degree, whose
+  /// projectors come from the CAD surfaces of the domain or from the
+  /// analytic manifolds attached to the triangulation.
+  bool        exact_geometry = false;
+  std::string exact_geometry_source;
+  std::string exact_geometry_map             = "projection";
+  std::string mixed_galerkin_preconditioner  = "diagonal";
+  std::string mixed_galerkin_dirichlet_datum = "projection";
+  /// Error indicators of the mixed Galerkin problem for adaptive
+  /// refinement (none, jumps, exact), the fraction of their sum that the
+  /// marked cells carry, and their values on the active cells after a
+  /// solve, eta_T^2, which adaptive_refinement() uses and clears.
+  std::string    mixed_galerkin_error_indicator     = "none";
+  double         mixed_galerkin_refinement_fraction = 0.5;
+  std::string    mixed_galerkin_indicator_norm      = "energy";
+  double         mixed_galerkin_solver_reduction    = 1e-12;
+  Vector<double> mixed_indicators;
+
+  /// Keep the exact near-field blocks of the multipole method of the mixed
+  /// problem from one solve to the next, for adaptive refinement: the pairs
+  /// of cells that were not refined keep their blocks (the Driver sets it
+  /// without global refinement).
+  bool                                        reuse_near_field = false;
+  GalerkinCalderonFMMOperator::NearFieldCache near_field_cache;
+  /// The operators of the mixed problem, V, K and W as dense matrices or
+  /// through the multipole method, kept for the next component on the same
+  /// mesh (galerkin_reuse_operators, from reset_matrix false) and freed
+  /// after the last component and by reinit(); mixed_operators_size is the
+  /// number of indices they were built for, zero when there are none.
+  TrilinosWrappers::SparseMatrix mixed_single_layer, mixed_double_layer,
+    mixed_hypersingular;
+  /// With the Helmholtz kernel, the operators above are the real parts and
+  /// these the imaginary parts.
+  TrilinosWrappers::SparseMatrix mixed_single_layer_imag,
+    mixed_double_layer_imag, mixed_hypersingular_imag;
+  std::unique_ptr<GalerkinCalderonFMMOperator> mixed_calderon;
+  types::global_dof_index                      mixed_operators_size     = 0;
+  bool                                         galerkin_reuse_operators = false;
+  /// With reuse_near_field, the discrete traces of the last solve on its
+  /// cells, the flux on the Dirichlet cells and the potential on the
+  /// Neumann cells, by level and index, and the degree of the element: the
+  /// next solve on a refined mesh starts GMRES from them.
+  std::map<std::array<int, 2>, std::vector<double>> transfer_values;
+  unsigned int                                      transfer_degree = 0;
+  /// The element, the mapping and the rules the cache was filled with.
+  std::vector<double> near_field_signature;
+  /// Degree of the polynomial interpolation of the exact geometry, a
+  /// MappingQCache filled by ExactGeometry::interpolate_exact_geometry, or
+  /// zero for the lowest degree that meets the tolerance; zero degree and
+  /// zero tolerance project every point.
+  unsigned int exact_geometry_degree = 0;
+  /// The degree of the interpolated exact geometry in use, as chosen.
+  unsigned int geometry_degree_in_use   = 0;
+  double       exact_geometry_tolerance = 1e-10;
+  /// Nodal normals of the collocation data and constraints: the L2
+  /// projection of the normals of the mapping (projection), or the
+  /// normals of the mapping at the nodes, averaged over the cells that
+  /// share a node (interpolation), which on a curved exact geometry are
+  /// the normals of the surface.
+  std::string nodal_normals = "projection";
+  /// The mixed Galerkin problem with the boundary data and the errors taken
+  /// at the points of the exact surface that correspond to the points of the
+  /// mesh, as for data given on a CAD model, while kernel, normals and
+  /// surface elements are those of the mesh.
+  bool boundary_data_on_exact_surface = false;
+  bool interpolate_exact_geometry     = false;
+  std::shared_ptr<ExactGeometry::ProjectedMapping<dim - 1, dim>> exact_mapping;
+  std::shared_ptr<MappingQCache<dim - 1, dim>> exact_mapping_cache;
+  /// The interpolation of the previous reinit(), kept alive until the next
+  /// one: objects built in reinit(), such as the FMA, observe the mapping
+  /// and are rebound to the new one only after it is made.
+  std::shared_ptr<MappingQCache<dim - 1, dim>> retired_mapping_cache;
+  std::vector<std::unique_ptr<ExactGeometry::Projector<dim - 1, dim>>>
+    exact_projectors;
+  std::unique_ptr<ExactGeometry::ProjectorCollection<dim - 1, dim>>
+    exact_projector_collection;
+
+  /// The mapping onto the exact geometry, with the projectors.
+  std::shared_ptr<Mapping<dim - 1, dim>>
+                 make_exact_geometry_mapping();
+  Vector<double> map_points;
 
   /// these are the std::vectors of std::sets
   /// containing informations on multiple
@@ -352,11 +942,8 @@ public:
   /// function, and one is created for the
   /// points associated with the degrees of
   /// freedom of its gradient (a vector field)
-
   std::vector<std::set<types::global_dof_index>> double_nodes_set;
   std::vector<std::set<types::global_dof_index>> gradient_double_nodes_set;
-
-
 
   std::shared_ptr<Quadrature<dim - 1>> quadrature;
   unsigned int                         quadrature_order;
@@ -365,21 +952,76 @@ public:
   /// and singular kernel quadrature to be
   /// used
   unsigned int singular_quadrature_order;
-  unsigned int quasi_singular_quadrature_order;
+  unsigned int galerkin_quadrature_order;
+  unsigned int galerkin_singular_quadrature_order;
+  unsigned int galerkin_folded_singular_quadrature_order   = 0;
+  unsigned int galerkin_material_singular_quadrature_order = 0;
+  unsigned int galerkin_skewed_singular_quadrature_order   = 0;
+  double       galerkin_skewed_minimum_angle               = 30.;
+  bool         galerkin_singular_adaptation                = false;
+  double       galerkin_singular_adaptation_ratio          = 0.3;
+  unsigned int galerkin_kinked_singular_quadrature_order   = 0;
+  double       galerkin_kinked_minimum_angle               = 60.;
+  double       galerkin_kinked_distance_ratio              = 0.;
+  /// Mixed Galerkin relaxed products below.
+  double                       mixed_galerkin_relaxation = 0.;
+  std::set<types::material_id> galerkin_singular_quadrature_material_ids;
+  unsigned int                 galerkin_duffy_outer_subdivisions;
+  double                       galerkin_near_singular_distance_ratio;
+  unsigned int                 galerkin_near_singular_maximum_depth;
+  unsigned int                 galerkin_near_singular_quadrature_order;
+  std::string                  galerkin_singular_quadrature;
+  unsigned int                 quasi_singular_neumann_quadrature_order;
+  unsigned int                 quasi_singular_dirichlet_quadrature_order;
+  bool                         adaptive_quadrature;
+  double                       adaptive_quadrature_relative_tolerance;
+  double                       adaptive_quadrature_absolute_tolerance;
+  unsigned int                 adaptive_quadrature_max_order;
+  double                       adaptive_quadrature_order_growth;
+  double                       quasi_singular_distance_ratio;
+  bool                         near_singular_subdivision;
+  double                       near_singular_subdivision_ratio;
+  unsigned int                 near_singular_subdivision_max_levels;
 
 
   TrilinosWrappers::SparsityPattern full_sparsity_pattern;
+  TrilinosWrappers::SparsityPattern calderon_sparsity_pattern;
   TrilinosWrappers::SparseMatrix    neumann_matrix;
   TrilinosWrappers::SparseMatrix    dirichlet_matrix;
+  /// The imaginary parts of the collocation matrices of Kernel type =
+  /// helmholtz, whose real parts are neumann_matrix and dirichlet_matrix.
+  TrilinosWrappers::SparseMatrix neumann_matrix_imag, dirichlet_matrix_imag;
+  // handles robin conditions such as
+  // coeffs[i, 0] * phi + coeffs[i, 1] * dphi_dn = coeffs[i, 2]
+  TrilinosWrappers::MPI::Vector robin_matrix_diagonal,
+    robin_matrix_diagonal_imag;
+  TrilinosWrappers::MPI::Vector robin_rhs, robin_rhs_imag;
+
+  TrilinosWrappers::SparseMatrix jump_matrix;
+  TrilinosWrappers::SparseMatrix calderon_hypersingular_matrix;
+  TrilinosWrappers::SparseMatrix calderon_mass_matrix;
+
+  std::vector<TrilinosWrappers::MPI::Vector> laplace_patch_normal_components;
+  std::vector<TrilinosWrappers::MPI::Vector>
+       laplace_patch_correction_coefficients;
+  bool laplace_patch_correction_initialized;
 
   TrilinosWrappers::MPI::Vector system_rhs;
+  TrilinosWrappers::MPI::Vector exact_regularized_dirichlet_rhs;
 
-  /// solution and alpha vectors
-  TrilinosWrappers::MPI::Vector sol;
+
+  TrilinosWrappers::MPI::Vector sol, sol_imag;
   TrilinosWrappers::MPI::Vector alpha;
   /// an alternatively computed alpha vector (obtained with geometric
   /// computations)
   TrilinosWrappers::MPI::Vector hyp_alpha;
+  /// The jump coefficient of the collocation for the kernels other than
+  /// Laplace's: minus the row sums of the double layer of the Laplace
+  /// kernel, integrated with the rules of the assembly or of the multipole
+  /// method (integrate_collocation_rows()). The geometric one leaves the
+  /// error of the rules on a constant, which the equation of the first kind
+  /// on the Dirichlet part amplifies as the mesh is refined.
+  TrilinosWrappers::MPI::Vector laplace_alpha;
   /// a set of distributed vectors which contain all the entries of the
   /// C_ij tensor appearing in the hypersingular BIE
   std::vector<TrilinosWrappers::MPI::Vector> C_ij;
@@ -387,41 +1029,91 @@ public:
   /// b_i vector appearing in the hypersingular BIE
   std::vector<TrilinosWrappers::MPI::Vector> b_i;
 
-  mutable TrilinosWrappers::MPI::Vector serv_phi;
-  mutable TrilinosWrappers::MPI::Vector serv_dphi_dn;
-  TrilinosWrappers::MPI::Vector         serv_tmp_rhs;
+  TrilinosWrappers::MPI::BlockVector sol_blocked, system_rhs_blocked;
 
-  AffineConstraints<double> constraints;
+  mutable TrilinosWrappers::MPI::Vector serv_phi, serv_phi_imag;
+  mutable TrilinosWrappers::MPI::Vector serv_dphi_dn, serv_dphi_dn_imag;
+  mutable TrilinosWrappers::MPI::Vector serv_phi_robin, serv_phi_robin_imag;
 
-  std::string preconditioner_type;
+  AffineConstraints<double> constraints, constraints_imag;
 
-  std::string mapping_type;
+  std::string   preconditioner_type;
+  std::string   mapping_type;
+  std::string   solution_method;
+  SolverControl solver_control;
 
-  std::string solution_method;
+  /// The steps of the last linear solve, whichever solver ran it (CG or
+  /// GMRES, collocation, Galerkin or mixed).
+  unsigned int last_solver_steps = 0;
+
+  TrilinosWrappers::PreconditionILU preconditioner, preconditioner_complex;
+  TrilinosWrappers::PreconditionAMG preconditioner_amg,
+    preconditioner_complex_amg;
+  TrilinosWrappers::SparsityPattern preconditioner_sparsity_pattern,
+    preconditioner_complex_sparsity_pattern;
+
+  double calderon_stabilization;
+  double calderon_dual_bubble_scaling;
+
+  /// compute the energy norm of the flux error after the solve; costs one
+  /// extra pass over all panel pairs, so it is off by default
+  bool        compute_energy_norm;
+  std::string gradient_recovery;
+  double      galerkin_far_field_tolerance;
+  /// Assemble the single layer and the double-layer right-hand side in one
+  /// pass over the panel pairs, sharing their quadrature.
+  bool galerkin_fused_rhs;
+  /// Evaluate the near-field rules from the reconstructed cell geometry
+  /// instead of FEValues.
+  bool galerkin_light_geometry;
+  /// Set by solve() while assemble_system() runs, so that the Galerkin
+  /// assembly can build the right-hand side together with the matrix; and
+  /// whether it did.
+  const Function<dim> *galerkin_fused_dirichlet_function = nullptr;
+  bool                 galerkin_rhs_from_fused_assembly  = false;
+
+  IndexSet                                          calderon_cpu_set;
+  AffineConstraints<double>                         calderon_constraints;
+  std::vector<std::vector<types::global_dof_index>> calderon_dual_cell_vertices;
+  std::vector<unsigned int> calderon_dual_vertex_valence;
+  std::vector<double>       calderon_dual_cell_areas;
+
+  std::string linear_solver;
+
+  std::string mumps_ordering;
+
+  std::string boundary_integral_formulation;
+
 
   std::string kernel_type;
 
+  std::string dirichlet_rhs_treatment;
+
   double screened_kappa;
 
-  SolverControl solver_control;
+  /// The wavenumber k of Kernel type = helmholtz.
+  double helmholtz_wavenumber = 1.;
 
-  // TODO AMG preconditioner
-  TrilinosWrappers::PreconditionILU preconditioner;
+  /// Screening parameter passed to the Galerkin panel-pair integrators:
+  /// kappa for the screened kernel, zero for the Laplace kernel.
+  double
+  galerkin_screening() const
+  {
+    return kernel_type == "screened" ? screened_kappa : 0.0;
+  }
 
-  TrilinosWrappers::SparsityPattern preconditioner_sparsity_pattern;
 
-  TrilinosWrappers::SparseMatrix band_system;
+  bool enforce_laplace_linear_patch;
 
-  types::global_dof_index preconditioner_band;
 
-  bool is_preconditioner_initialized;
+  types::global_dof_index        preconditioner_band;
+  TrilinosWrappers::SparseMatrix band_system, band_system_complex;
+  bool is_preconditioner_initialized, is_preconditioner_complex_initialized;
 
   bool continuos_gradient;
 
-  MPI_Comm mpi_communicator;
-
+  MPI_Comm     mpi_communicator;
   unsigned int n_mpi_processes;
-
   unsigned int this_mpi_process;
 
   /// the following vector is needed to
@@ -435,12 +1127,14 @@ public:
   /// entries for Dirichlet nodes, and ones
   /// for Neumann nodes
   TrilinosWrappers::MPI::Vector neumann_nodes;
-
-
+  TrilinosWrappers::MPI::Vector robin_nodes;
+  TrilinosWrappers::MPI::Vector dirichlet_flags;
+  TrilinosWrappers::MPI::Vector neumann_flags;
+  TrilinosWrappers::MPI::Vector robin_flags;
 
   /// The IndexSet for the problem without considering any ghost element for the
   /// scalar FE
-  IndexSet this_cpu_set;
+  IndexSet this_cpu_set; //, this_cpu_set_complex;
   /// The IndexSet for the problem considering every ghost element for the
   /// scalar FE
   IndexSet ghosted_set;
@@ -452,31 +1146,50 @@ public:
 
   IndexSet edge_set;
 
-  TrilinosWrappers::MPI::Vector vector_gradients_solution;
+  // vectorize to support multiple phi components
+  std::vector<TrilinosWrappers::MPI::Vector> vector_gradients_solutions;
+  std::vector<TrilinosWrappers::MPI::Vector> vector_surface_gradients_solutions;
+  TrilinosWrappers::MPI::Vector              vector_normals_solution;
+  /// Whether the normal component of the recovered gradient is meant to be
+  /// the flux (Gradient recovery = weak). The gradient at a point is then
+  /// also evaluated as the projected field with its normal component
+  /// replaced by lambda_h, the normal being that of the mapped surface
+  /// there: the representation of the curved normal field by the vector
+  /// space no longer enters it.
+  bool gradient_normal_from_flux = false;
 
-  TrilinosWrappers::MPI::Vector vector_surface_gradients_solution;
-
-  TrilinosWrappers::MPI::Vector vector_normals_solution;
 
   std::vector<types::global_dof_index> start_per_process;
-
   std::vector<types::global_dof_index> vector_start_per_process;
-
-  TrilinosWrappers::SparsityPattern vector_sparsity_pattern;
-
-  AffineConstraints<double> vector_constraints;
+  TrilinosWrappers::SparsityPattern    vector_sparsity_pattern;
+  AffineConstraints<double>            vector_constraints;
 
   std::vector<types::global_dof_index> original_to_sub_wise;
-
   std::vector<types::global_dof_index> sub_wise_to_original;
-
   std::vector<types::global_dof_index> vec_original_to_sub_wise;
-
   std::vector<types::global_dof_index> vec_sub_wise_to_original;
 
-  bool have_dirichlet_bc;
+  bool can_determine_phi;
 
   BEMFMA<dim> fma;
-};
 
+  /// The collocation matrices through the FMM; set up only for the
+  /// collocation with Solution method = FMA, in 3D.
+  CollocationFMMOperator collocation_fmm;
+  /// The band of the collocation system on the near field of the FMM, for
+  /// its preconditioner.
+  TrilinosWrappers::SparseMatrix fmm_band_system;
+
+  /// The Galerkin single-layer operator through the FMM; set up only for
+  /// the Galerkin formulation with Solution method = FMA.
+  std::unique_ptr<GalerkinFMMOperator> galerkin_fmm;
+
+  /// The matrix from which the Galerkin preconditioners take their entries:
+  /// the dense single layer, or its near field with the FMM.
+  const TrilinosWrappers::SparseMatrix &
+  galerkin_preconditioner_matrix() const
+  {
+    return galerkin_fmm ? galerkin_fmm->near_field_matrix() : dirichlet_matrix;
+  }
+};
 #endif

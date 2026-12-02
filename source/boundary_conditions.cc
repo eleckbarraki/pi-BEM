@@ -1,15 +1,64 @@
-
 // The program starts with including a bunch
 // of include files that we will use in the
 // various parts of the program. Most of them
 // have been discussed in previous tutorials
 // already:
 
+
+
 #include "../include/boundary_conditions.h"
 
 #include <deal.II/dofs/dof_handler.h>
 
 #include <deal.II/grid/filtered_iterator.h>
+
+#include "../include/vector_tools_integrate_difference.h"
+#include "mapping_hanging_constraints.h"
+
+template <int dim, int spacedim>
+class FilteredDataOut : public DataOut<dim, spacedim>
+{
+public:
+  FilteredDataOut(const unsigned int subdomain_id)
+    : subdomain_id(subdomain_id)
+  {}
+
+  virtual typename DataOut<dim, spacedim>::cell_iterator
+  first_cell()
+  {
+    typename DataOut<dim, spacedim>::active_cell_iterator cell =
+      this->dofs->begin_active();
+    while ((cell != this->dofs->end()) &&
+           (cell->subdomain_id() != subdomain_id))
+      {
+        ++cell;
+      }
+    return cell;
+  }
+
+  virtual typename DataOut<dim, spacedim>::cell_iterator
+  next_cell(const typename DataOut<dim, spacedim>::cell_iterator &old_cell)
+  {
+    if (old_cell != this->dofs->end())
+      {
+        const IteratorFilters::SubdomainEqualTo predicate(subdomain_id);
+        return ++(
+          FilteredIterator<
+            typename DataOut<dim, spacedim>::active_cell_iterator>(predicate,
+                                                                   old_cell));
+      }
+    else
+      {
+        return old_cell;
+      }
+  }
+
+private:
+  const unsigned int subdomain_id;
+};
+
+#include <algorithm>
+#include <map>
 
 #include "Teuchos_TimeMonitor.hpp"
 
@@ -35,35 +84,95 @@ void
 BoundaryConditions<dim>::declare_parameters(ParameterHandler &prm)
 {
   prm.declare_entry("Output file name", "result", Patterns::Anything());
+  // The errors after the solve: against the exact solution, the potential
+  // and the wind function of the slot of each cell taken as the solution on
+  // the whole surface, or the residual of the boundary conditions on each
+  // material (upstream pi-BEM), which needs only the boundary data. auto:
+  // the exact solution for a real component without a Robin part, the
+  // boundary conditions otherwise.
+  prm.declare_entry("Errors",
+                    "auto",
+                    Patterns::Selection(
+                      "auto|exact solution|boundary conditions"));
 
-  prm.enter_subsection("Wind function 2d");
-  {
-    Functions::ParsedFunction<2>::declare_parameters(prm, 2);
-    prm.set("Function expression", "1; 1");
-  }
-  prm.leave_subsection();
+  std::vector<std::string> bcond_names = {"Potential",
+                                          "Wind function",
+                                          "Robin coefficients"};
+  std::vector<std::string> defaults_2d = {"x+y", "1; 1", "1; -1; 0"};
+  std::vector<std::string> defaults_3d = {"x+y+z", "1; 1; 1", "0; 0; 0"};
 
-  prm.enter_subsection("Wind function 3d");
-  {
-    Functions::ParsedFunction<3>::declare_parameters(prm, 3);
-    prm.set("Function expression", "1; 1; 1");
-  }
-  prm.leave_subsection();
+  for (unsigned int d = 0; d < 2; ++d)
+    {
+      for (unsigned int comp = 0; comp < MAX_COMPONENTS; ++comp)
+        {
+          for (unsigned int cond = 0; cond < bcond_names.size(); ++cond)
+            {
+              for (unsigned int slot = 0; slot < MAX_CONDITION_SLOTS; ++slot)
+                {
+                  std::string label = bcond_names[cond] + " " +
+                                      Utilities::int_to_string(comp) + " " +
+                                      Utilities::int_to_string(slot) + " " +
+                                      Utilities::int_to_string(d + 2) + "d";
 
+                  prm.enter_subsection(label);
 
-  prm.enter_subsection("Potential 2d");
-  {
-    Functions::ParsedFunction<2>::declare_parameters(prm);
-    prm.set("Function expression", "x+y");
-  }
-  prm.leave_subsection();
+                  if (!cond)
+                    {
+                      // potentials are scalars
+                      if (!d)
+                        {
+                          Functions::ParsedFunction<2>::declare_parameters(prm);
+                          prm.set("Function expression", defaults_2d[cond]);
+                        }
+                      else
+                        {
+                          Functions::ParsedFunction<3>::declare_parameters(prm);
+                          prm.set("Function expression", defaults_3d[cond]);
+                        }
+                    }
+                  else
+                    {
+                      // other are vectors: the wind has one entry per
+                      // direction, the Robin coefficients a; b; g three in
+                      // every dimension
+                      const unsigned int n_entries =
+                        cond == BoundaryConditionType::robin ? 3 : d + 2;
+                      if (!d)
+                        {
+                          Functions::ParsedFunction<2>::declare_parameters(
+                            prm, n_entries);
+                          prm.set("Function expression", defaults_2d[cond]);
+                        }
+                      else
+                        {
+                          Functions::ParsedFunction<3>::declare_parameters(
+                            prm, n_entries);
+                          prm.set("Function expression", defaults_3d[cond]);
+                        }
+                    }
+                  prm.leave_subsection();
+                }
+            }
+        }
+    }
 
-  prm.enter_subsection("Potential 3d");
-  {
-    Functions::ParsedFunction<3>::declare_parameters(prm);
-    prm.set("Function expression", "x+y+z");
-  }
-  prm.leave_subsection();
+  // The subsections of the earlier versions, without component and slot,
+  // for the first slot of the first component. Empty unless a file sets
+  // them; a file that does takes them instead of Potential 0 0 and
+  // Wind function 0 0.
+  for (unsigned int d = 2; d <= 3; ++d)
+    for (const std::string name : {"Potential", "Wind function"})
+      {
+        prm.enter_subsection(name + " " + Utilities::int_to_string(d) + "d");
+        if (d == 2)
+          Functions::ParsedFunction<2>::declare_parameters(
+            prm, name == "Potential" ? 1 : 2);
+        else
+          Functions::ParsedFunction<3>::declare_parameters(
+            prm, name == "Potential" ? 1 : 3);
+        prm.set("Function expression", "");
+        prm.leave_subsection();
+      }
 }
 
 template <int dim>
@@ -71,96 +180,76 @@ void
 BoundaryConditions<dim>::parse_parameters(ParameterHandler &prm)
 {
   output_file_name = prm.get("Output file name");
+  errors           = prm.get("Errors");
 
+  std::vector<std::string> bcond_names = {"Potential",
+                                          "Wind function",
+                                          "Robin coefficients"};
 
-  prm.enter_subsection(std::string("Wind function ") +
-                       Utilities::int_to_string(dim) + std::string("d"));
-  {
-    wind.parse_parameters(prm);
-  }
-  prm.leave_subsection();
+  for (unsigned int comp = 0; comp < n_components; ++comp)
+    {
+      for (unsigned int cond = 0; cond < bcond_names.size(); ++cond)
+        {
+          for (unsigned int slot = 0; slot < MAX_CONDITION_SLOTS; ++slot)
+            {
+              std::string label = bcond_names[cond] + " " +
+                                  Utilities::int_to_string(comp) + " " +
+                                  Utilities::int_to_string(slot) + " " +
+                                  Utilities::int_to_string(dim) + "d";
 
-  prm.enter_subsection(std::string("Potential ") +
-                       Utilities::int_to_string(dim) + std::string("d"));
-  {
-    potential.parse_parameters(prm);
-  }
-  prm.leave_subsection();
+              auto pos = comp * MAX_CONDITION_SLOTS + slot;
+
+              prm.enter_subsection(label);
+              switch (cond)
+                {
+                  case BoundaryConditionType::dirichlet:
+                    potentials[pos].reset(
+                      new Functions::ParsedFunction<dim>(1));
+                    potentials[pos]->parse_parameters(prm);
+                    break;
+                  case BoundaryConditionType::neumann:
+                    winds[pos].reset(new Functions::ParsedFunction<dim>(dim));
+                    winds[pos]->parse_parameters(prm);
+                    break;
+                  case BoundaryConditionType::robin:
+                    // a; b; g of a phi + b dphi_dn = g, in 2D as in 3D
+                    robin_coeffs[pos].reset(
+                      new Functions::ParsedFunction<dim>(3));
+                    robin_coeffs[pos]->parse_parameters(prm);
+                    break;
+                  case BoundaryConditionType::invalid:
+                  default:
+                    break;
+                }
+              prm.leave_subsection();
+            }
+        }
+    }
+
+  for (const std::string name : {"Potential", "Wind function"})
+    {
+      prm.enter_subsection(name + " " + Utilities::int_to_string(dim) + "d");
+      if (!prm.get("Function expression").empty())
+        {
+          auto &function = name == "Potential" ? potentials[0] : winds[0];
+          function.reset(
+            new Functions::ParsedFunction<dim>(name == "Potential" ? 1 : dim));
+          function->parse_parameters(prm);
+        }
+      prm.leave_subsection();
+    }
 }
-
-
-
-/*template <int dim>
-double* BoundaryConditions<dim>::initial_conditions() {
-
-  initial_wave_shape.set_time(initial_time);
-  initial_wave_potential.set_time(initial_time);
-  wind.set_time(initial_time);
-
-  Vector<double> instantWindValue(dim);
-  Point<dim> zero(0,0,0);
-  wind.vector_value(zero,instantWindValue);
-  bem.pcout<<std::endl<<"Simulation time= "<<initial_time<<"   Vinf= ";
-  instantWindValue.print(cout,4,false,true);
-  bem.pcout<<std::endl;
-
-  dofs_number = bem.dh.n_dofs()+bem.gradient_dh.n_dofs();
-
-  phi.reinit(bem.dh.n_dofs());
-  dphi_dn.reinit(bem.dh.n_dofs());
-  tmp_rhs.reinit(bem.dh.n_dofs());
-
-  DXDt_and_DphiDt_vector.resize(n_dofs());
-
-  std::vector<Point<dim> > support_points(bem.dh.n_dofs());
-  DoFTools::map_dofs_to_support_points<dim-1, dim>( bem.mapping, bem.dh,
-support_points); std::vector<Point<dim> >
-gradient_support_points(bem.gradient_dh.n_dofs());
-  DoFTools::map_dofs_to_support_points<dim-1, dim>( bem.mapping,
-bem.gradient_dh, gradient_support_points);
-
-
-  unsigned int j = dim-1;
-  for(unsigned int i=j; i<bem.gradient_dh.n_dofs(); i=i+dim)
-      {
-      DXDt_and_DphiDt_vector[i] =
-initial_wave_shape.value(gradient_support_points[i]);
-      //bem.pcout<<DXDt_and_DphiDt_vector[i]<<std::endl;
-      }
-
-   for (unsigned int i=0; i<bem.dh.n_dofs(); i++)
-      {
-      DXDt_and_DphiDt_vector[i+bem.gradient_dh.n_dofs()] =
-initial_wave_potential.value(gradient_support_points[i]);
-      //bem.pcout<<DXDt_and_DphiDt_vector[i+bem.gradient_dh.n_dofs()]<<std::endl;
-      }
-
-   max_y_coor_value = 0;
-   for (unsigned int i=0; i < bem.dh.n_dofs(); i++)
-       {
-       //for printout
-       //bem.pcout<<"Node "<<i<< "["<<support_points[i]<<"] "<<std::endl;
-       max_y_coor_value =
-std::max(max_y_coor_value,std::abs(support_points[i](1)));
-       }
-
-  std::string filename = ( output_file_name + "_" +
-         Utilities::int_to_string(0) +
-         ".vtk" );
-
-  output_results(filename);
-
-  return &DXDt_and_DphiDt_vector[0];
-} //*/
-
-
 
 template <int dim>
 void
-BoundaryConditions<dim>::solve_problem()
+BoundaryConditions<dim>::solve_problem(bool reset_matrix)
 {
-  potential.set_time(0);
-  wind.set_time(0);
+  for (unsigned int i = 0; i < MAX_CONDITION_SLOTS; ++i)
+    {
+      get_potential(current_component, i).set_time(0);
+      get_wind(current_component, i).set_time(0);
+      get_robin_coeffs(current_component, i).set_time(0);
+    }
 
   const types::global_dof_index    n_dofs = bem.dh.n_dofs();
   std::vector<types::subdomain_id> dofs_domain_association(n_dofs);
@@ -169,65 +258,226 @@ BoundaryConditions<dim>::solve_problem()
   this_cpu_set = bem.this_cpu_set;
   this_cpu_set.compress();
 
-
-
-  phi.reinit(this_cpu_set, mpi_communicator);
-  dphi_dn.reinit(this_cpu_set, mpi_communicator);
+  get_phi().reinit(this_cpu_set, mpi_communicator);
+  get_dphi_dn().reinit(this_cpu_set, mpi_communicator);
   tmp_rhs.reinit(this_cpu_set, mpi_communicator);
+  bem.robin_matrix_diagonal.reinit(this_cpu_set, mpi_communicator);
+  bem.robin_rhs.reinit(this_cpu_set, mpi_communicator);
+
   pcout << "Computing normal vector" << std::endl;
-  bem.compute_normals();
-  prepare_bem_vectors();
-
-
-  bem.solve(phi, dphi_dn, tmp_rhs);
-  have_dirichlet_bc = bem.have_dirichlet_bc;
-  if (!have_dirichlet_bc)
+  if (reset_matrix)
     {
+      bem.compute_normals();
+    }
+  prepare_bem_vectors(tmp_rhs);
+  prepare_robin_datastructs(bem.robin_matrix_diagonal, bem.robin_rhs);
+
+  set_cellwise_data(current_component, 0);
+  bem.solve(get_phi(),
+            get_dphi_dn(),
+            tmp_rhs,
+            cellwise_potential[0].get(),
+            cellwise_wind[0].get(),
+            reset_matrix);
+
+  if (!bem.can_determine_phi)
+    {
+      pcout << "Computing phi shift" << std::endl;
       std::vector<Point<dim>> support_points(n_dofs);
       DoFTools::map_dofs_to_support_points<dim - 1, dim>(*bem.mapping,
                                                          bem.dh,
                                                          support_points);
       double shift = 0.0;
       if (this_mpi_process == 0)
-        shift = potential.value(support_points[*bem.this_cpu_set.begin()]) -
-                phi(*bem.this_cpu_set.begin());
+        {
+          shift = get_potential(current_component, 0)
+                    .value(support_points[*bem.this_cpu_set.begin()]) -
+                  get_phi()(*bem.this_cpu_set.begin());
+        }
       MPI_Bcast(&shift, 1, MPI_DOUBLE, 0, mpi_communicator);
-      vector_shift(phi, shift);
+      vector_shift(get_phi(), shift);
+
+      pcout << "Phi shift of " << shift << std::endl;
     }
-
-  // bem.compute_gradients(phi, dphi_dn);
 }
-
-template <int dim>
-const TrilinosWrappers::MPI::Vector &
-BoundaryConditions<dim>::get_phi()
-{
-  return phi;
-}
-
-template <int dim>
-const TrilinosWrappers::MPI::Vector &
-BoundaryConditions<dim>::get_dphi_dn()
-{
-  return dphi_dn;
-}
-
-
 
 template <int dim>
 void
-BoundaryConditions<dim>::prepare_bem_vectors()
+BoundaryConditions<dim>::set_cellwise_data(unsigned int component,
+                                           unsigned int part)
+{
+  // The analytical data: the Galerkin formulation integrates them on the
+  // cells, with the function of the slot of each.
+  std::vector<const Function<dim> *> potential_pieces, wind_pieces;
+  for (unsigned int slot = 0; slot < MAX_CONDITION_SLOTS; ++slot)
+    {
+      potential_pieces.push_back(&get_potential(component, slot));
+      wind_pieces.push_back(&get_wind(component, slot));
+    }
+  cellwise_potential[part] = std::make_unique<CellwiseFunction<dim>>(
+    potential_pieces, comp_dom.manifold2bcondition_slot_map);
+  cellwise_wind[part] = std::make_unique<CellwiseFunction<dim>>(
+    wind_pieces, comp_dom.manifold2bcondition_slot_map);
+}
+
+template <int dim>
+void
+BoundaryConditions<dim>::solve_complex_problem(bool reset_matrix)
+{
+  for (unsigned int i = 0; i < MAX_CONDITION_SLOTS; ++i)
+    {
+      // real parts - current component
+      get_potential(current_component, i).set_time(0);
+      get_wind(current_component, i).set_time(0);
+      get_robin_coeffs(current_component, i).set_time(0);
+      // imaginary parts - next component
+      get_potential(current_component + 1, i).set_time(0);
+      get_wind(current_component + 1, i).set_time(0);
+      get_robin_coeffs(current_component + 1, i).set_time(0);
+    }
+
+  const types::global_dof_index    n_dofs = bem.dh.n_dofs();
+  std::vector<types::subdomain_id> dofs_domain_association(n_dofs);
+  DoFTools::get_subdomain_association(bem.dh, dofs_domain_association);
+  this_cpu_set.clear();
+  this_cpu_set = bem.this_cpu_set;
+  this_cpu_set.compress();
+
+  // real parts - current component
+  get_phi().reinit(this_cpu_set, mpi_communicator);
+  get_dphi_dn().reinit(this_cpu_set, mpi_communicator);
+  tmp_rhs.reinit(this_cpu_set, mpi_communicator);
+  bem.robin_matrix_diagonal.reinit(this_cpu_set, mpi_communicator);
+  bem.robin_rhs.reinit(this_cpu_set, mpi_communicator);
+  // imaginary parts - next component
+  get_phi(current_component + 1).reinit(this_cpu_set, mpi_communicator);
+  get_dphi_dn(current_component + 1).reinit(this_cpu_set, mpi_communicator);
+  TrilinosWrappers::MPI::Vector tmp_rhs_imag;
+  tmp_rhs_imag.reinit(this_cpu_set, mpi_communicator);
+  bem.robin_matrix_diagonal_imag.reinit(this_cpu_set, mpi_communicator);
+  bem.robin_rhs_imag.reinit(this_cpu_set, mpi_communicator);
+
+  if (reset_matrix)
+    {
+      pcout << "Computing normal vector" << std::endl;
+      bem.compute_normals();
+    }
+
+  // TODO: these calls waste the retrieval of the support points
+  // real parts - current component
+  prepare_bem_vectors(tmp_rhs);
+  // imaginary parts - next component
+  set_current_phi_component(current_component + 1);
+  prepare_bem_vectors(tmp_rhs_imag);
+  set_current_phi_component(current_component - 1);
+
+  prepare_robin_datastructs(bem.robin_matrix_diagonal,
+                            bem.robin_matrix_diagonal_imag,
+                            bem.robin_rhs,
+                            bem.robin_rhs_imag);
+
+  set_cellwise_data(current_component, 0);
+  set_cellwise_data(current_component + 1, 1);
+  bem.solve(get_phi(),
+            get_phi(current_component + 1),
+            get_dphi_dn(),
+            get_dphi_dn(current_component + 1),
+            tmp_rhs,
+            tmp_rhs_imag,
+            {{cellwise_potential[0].get(), cellwise_potential[1].get()}},
+            {{cellwise_wind[0].get(), cellwise_wind[1].get()}},
+            reset_matrix);
+
+  if (!bem.can_determine_phi)
+    {
+      pcout << "Computing phi shift of real part" << std::endl;
+      // TODO: it seems a bit wasteful to retrieve all n_dofs support pts
+      std::vector<Point<dim>> support_points(n_dofs);
+      DoFTools::map_dofs_to_support_points<dim - 1, dim>(*bem.mapping,
+                                                         bem.dh,
+                                                         support_points);
+      double shift = 0.0;
+      if (this_mpi_process == 0)
+        {
+          shift = get_potential(current_component, 0)
+                    .value(support_points[*bem.this_cpu_set.begin()]) -
+                  get_phi()(*bem.this_cpu_set.begin());
+        }
+      MPI_Bcast(&shift, 1, MPI_DOUBLE, 0, mpi_communicator);
+      vector_shift(get_phi(), shift);
+
+      pcout << "Phi shift of real part : " << shift << std::endl;
+      pcout << "Computing phi shift of imaginary part" << std::endl;
+      shift = 0.0;
+      if (this_mpi_process == 0)
+        {
+          shift = get_potential(current_component + 1, 0)
+                    .value(support_points[*bem.this_cpu_set.begin()]) -
+                  get_phi(current_component + 1)(*bem.this_cpu_set.begin());
+        }
+      MPI_Bcast(&shift, 1, MPI_DOUBLE, 0, mpi_communicator);
+      vector_shift(get_phi(current_component + 1), shift);
+
+      pcout << "Phi shift of imaginary part : " << shift << std::endl;
+    }
+}
+
+template <int dim>
+std::vector<unsigned int>
+BoundaryConditions<dim>::dof_slots() const
+{
+  const Vector<double> dirichlet(bem.dirichlet_nodes),
+    neumann(bem.neumann_nodes), robin(bem.robin_nodes);
+  const auto has_material = [](const std::vector<unsigned int> &ids,
+                               const auto                      &cell) {
+    return std::find(ids.begin(), ids.end(), cell->material_id()) != ids.end();
+  };
+  const types::global_dof_index        n_dofs = bem.dh.n_dofs();
+  std::vector<unsigned int>            slot(n_dofs, 0);
+  std::vector<char>                    matched(n_dofs, 0);
+  std::vector<types::global_dof_index> dofs(bem.fe->dofs_per_cell);
+  for (const auto &cell : bem.dh.active_cell_iterators())
+    {
+      const auto found =
+        comp_dom.manifold2bcondition_slot_map.find(cell->manifold_id());
+      const unsigned int cell_slot =
+        found == comp_dom.manifold2bcondition_slot_map.end() ? 0 :
+                                                               found->second;
+      // The kind of the cell, with the precedence of the kinds of nodes.
+      const int kind = has_material(comp_dom.dirichlet_boundary_ids, cell) ? 0 :
+                       has_material(comp_dom.neumann_boundary_ids, cell)   ? 1 :
+                       has_material(comp_dom.robin_boundary_ids, cell)     ? 2 :
+                                                                             -1;
+      cell->get_dof_indices(dofs);
+      for (const auto i : dofs)
+        {
+          const int  node_kind = dirichlet[i] == 1 ? 0 :
+                                 neumann[i] == 1   ? 1 :
+                                 robin[i] == 1     ? 2 :
+                                                     -1;
+          const bool match     = node_kind == kind;
+          if (match || !matched[i])
+            {
+              slot[i]    = cell_slot;
+              matched[i] = matched[i] || match;
+            }
+        }
+    }
+  return slot;
+}
+
+template <int dim>
+void
+BoundaryConditions<dim>::prepare_bem_vectors(TrilinosWrappers::MPI::Vector &rhs)
 {
   Teuchos::TimeMonitor LocalTimer(*PrepareTime);
-  // bem.compute_normals();
+
+  rhs           = 0;
+  get_phi()     = 0;
+  get_dphi_dn() = 0;
+
   const types::global_dof_index n_dofs = bem.dh.n_dofs();
-
-  phi.reinit(this_cpu_set, mpi_communicator);
-  dphi_dn.reinit(this_cpu_set, mpi_communicator);
-  // tmp_rhs.reinit(this_cpu_set,mpi_communicator);
-
-
-  std::vector<Point<dim>> support_points(n_dofs);
+  std::vector<Point<dim>>       support_points(n_dofs);
   DoFTools::map_dofs_to_support_points<dim - 1, dim>(*bem.mapping,
                                                      bem.dh,
                                                      support_points);
@@ -237,7 +487,6 @@ BoundaryConditions<dim>::prepare_bem_vectors()
                                                      bem.gradient_dh,
                                                      vec_support_points);
 
-  cell_it cell = bem.dh.begin_active(), endc = bem.dh.end();
 
   const unsigned int                   dofs_per_cell = bem.fe->dofs_per_cell;
   std::vector<types::global_dof_index> local_dof_indices(dofs_per_cell);
@@ -247,130 +496,545 @@ BoundaryConditions<dim>::prepare_bem_vectors()
                               update_values | update_normal_vectors |
                                 update_quadrature_points | update_JxW_values);
 
+  // pcout << "local_dof_indices elements: " << local_dof_indices.size()
+  //       << std::endl;
+  // pcout << "phi elements: " << get_phi().size() << std::endl;
+  // pcout << "dphi_dn elements: " << get_phi().size() << std::endl;
+  // pcout << "support_points elements: " << support_points.size() << std::endl;
+  // pcout << "vec_support_points elements: " << vec_support_points.size()
 
-  for (cell = bem.dh.begin_active(); cell != endc; ++cell)
+  // The datum of a node from the slot of a cell of its kind.
+  const std::vector<unsigned int> slots = dof_slots();
+  Vector<double>                  coeffs(3);
+  for (const auto &cell : bem.dh.active_cell_iterators())
     {
       fe_v.reinit(cell);
       cell->get_dof_indices(local_dof_indices);
-      // const std::vector<Point<dim> > &node_normals =
-      // fe_v.get_cell_normal_vectors();////provv
       for (unsigned int j = 0; j < bem.fe->dofs_per_cell; ++j)
-        if (this_cpu_set.is_element(local_dof_indices[j]))
-          {
-            // bem.pcout<<cell<<" "<<cell->material_id()<<"
-            // ("<<node_normals[0]<<")
-            // "<<-normals_sys_solution(local_dof_indices[j])<<std::endl;
-            bool dirichlet = false;
-            bool neumann   = false;
-            for (auto dbound : comp_dom.dirichlet_boundary_ids)
-              if (cell->material_id() == dbound)
-                {
-                  dirichlet = true;
-                  break;
-                }
-            if (dirichlet)
-              {
-                // tmp_rhs(local_dof_indices[j]) = node_coors[j](0);
-                phi(local_dof_indices[j]) =
-                  potential.value(support_points[local_dof_indices[j]]);
-                tmp_rhs(local_dof_indices[j]) =
-                  potential.value(support_points[local_dof_indices[j]]);
-                // bem.pcout<<"internalElse "<<local_dof_indices[j]<<" norm
-                // ("<<node_normals[j]<<")  "<<" pos ("<<node_coors[j]<<")
-                // "<<node_coors[j](0)<<std::endl;
-              }
-            else
-              {
-                for (auto nbound : comp_dom.neumann_boundary_ids)
-                  if (cell->material_id() == nbound)
-                    {
-                      neumann = true;
-                      break;
-                    }
+        {
+          if (this_cpu_set.is_element(local_dof_indices[j]))
+            {
+              const unsigned int slot = slots[local_dof_indices[j]];
 
-                if (neumann)
-                  {
-                    // tmp_rhs(local_dof_indices[j]) =
-                    // normals_sys_solution(local_dof_indices[j]);
-                    // dphi_dn(local_dof_indices[j]) =
-                    // normals_sys_solution(local_dof_indices[j]);
-                    Vector<double> imposed_pot_grad(dim);
-                    wind.vector_value(support_points[local_dof_indices[j]],
+              bool dirichlet = bem.dirichlet_nodes(local_dof_indices[j]) == 1;
+              if (dirichlet)
+                {
+                  rhs(local_dof_indices[j]) =
+                    get_potential(current_component, slot)
+                      .value(support_points[local_dof_indices[j]]);
+                  get_phi()(local_dof_indices[j]) = rhs(local_dof_indices[j]);
+                }
+              else
+                {
+                  bool neumann = bem.neumann_nodes(local_dof_indices[j]) == 1;
+                  if (neumann)
+                    {
+                      Vector<double> imposed_pot_grad(dim);
+                      get_wind(current_component, slot)
+                        .vector_value(support_points[local_dof_indices[j]],
                                       imposed_pot_grad);
-                    // Point<dim> imposed_potential_gradient;
-                    double tmp_dphi_dn = 0;
-                    double normy       = 0;
-                    // double tol = 1e-1;
-                    for (unsigned int d = 0; d < dim; ++d)
-                      {
-                        types::global_dof_index dummy =
-                          bem.sub_wise_to_original[local_dof_indices[j]];
-                        types::global_dof_index vec_index =
-                          bem.vec_original_to_sub_wise
-                            [bem.gradient_dh.n_dofs() / dim * d +
-                             dummy]; // bem.vector_start_per_process[this_mpi_process]
-                                     // + d*bem.this_cpu_set.n_elements() +
-                                     // local_dof_indices[j]-bem.start_per_process[this_mpi_process];//bem.gradient_dh.n_dofs()/dim*d+local_dof_indices[j];//bem.vector_start_per_process[this_mpi_process]+((local_dof_indices[j]-bem.start_per_process[this_mpi_process])*dim+d);
-                                     // //local_dof_indices[j]*dim+d;
-                        // std::cout<<this_mpi_process<<"
-                        // "<<support_points[local_dof_indices[j]]<<"
-                        // "<<vec_support_points[vec_index]<<std::endl;
-                        Assert(
-                          bem.vector_this_cpu_set.is_element(vec_index),
-                          ExcMessage(
-                            "vector cpu set and cpu set are inconsistent"));
-                        // Assert(support_points[local_dof_indices[j]]==vec_support_points[vec_index],
-                        // ExcMessage("the support points of dh and gradient_dh
-                        // are different"));
-                        tmp_dphi_dn += imposed_pot_grad[d] *
-                                       bem.vector_normals_solution[vec_index];
-                        normy += bem.vector_normals_solution[vec_index] *
-                                 bem.vector_normals_solution[vec_index];
-                      }
-                    // Assert(std::fabs(normy-1.)<tol, ExcMessage("you are using
-                    // wrongly the normal vector"));
-                    tmp_rhs(local_dof_indices[j]) = tmp_dphi_dn;
-                    dphi_dn(local_dof_indices[j]) = tmp_dphi_dn;
-                  }
-                else
-                  {
-                    tmp_rhs(local_dof_indices[j]) = 0;
-                    dphi_dn(local_dof_indices[j]) = 0;
-                  }
-              }
-          }
+
+                      double tmp_dphi_dn = 0;
+                      double normy       = 0;
+
+                      for (unsigned int d = 0; d < dim; ++d)
+                        {
+                          types::global_dof_index dummy =
+                            bem.sub_wise_to_original[local_dof_indices[j]];
+                          types::global_dof_index vec_index =
+                            bem.vec_original_to_sub_wise
+                              [bem.gradient_dh.n_dofs() / dim * d + dummy];
+
+                          Assert(
+                            bem.vector_this_cpu_set.is_element(vec_index),
+                            ExcMessage(
+                              "vector cpu set and cpu set are inconsistent"));
+
+                          tmp_dphi_dn += imposed_pot_grad[d] *
+                                         bem.vector_normals_solution[vec_index];
+                          normy += bem.vector_normals_solution[vec_index] *
+                                   bem.vector_normals_solution[vec_index];
+                        }
+
+                      rhs(local_dof_indices[j])           = tmp_dphi_dn;
+                      get_dphi_dn()(local_dof_indices[j]) = tmp_dphi_dn;
+                    }
+                  else
+                    {
+                      rhs(local_dof_indices[j])           = 0;
+                      get_phi()(local_dof_indices[j])     = 0;
+                      get_dphi_dn()(local_dof_indices[j]) = 0;
+                    }
+                }
+            }
+        }
     }
 }
 
 template <int dim>
 void
-BoundaryConditions<dim>::compute_errors()
+BoundaryConditions<dim>::prepare_robin_datastructs(
+  TrilinosWrappers::MPI::Vector &robin_matrix_diagonal,
+  TrilinosWrappers::MPI::Vector &robin_rhs)
 {
+  Teuchos::TimeMonitor LocalTimer(*PrepareTime);
+
+  const types::global_dof_index n_dofs = bem.dh.n_dofs();
+  std::vector<Point<dim>>       support_points(n_dofs);
+  DoFTools::map_dofs_to_support_points<dim - 1, dim>(*bem.mapping,
+                                                     bem.dh,
+                                                     support_points);
+
+  const unsigned int                   dofs_per_cell = bem.fe->dofs_per_cell;
+  std::vector<types::global_dof_index> local_dof_indices(dofs_per_cell);
+
+  Vector<double>                    coeffs(3);
+  std::set<types::global_dof_index> processed;
+  for (const auto &cell : bem.dh.active_cell_iterators())
+    {
+      if (comp_dom.manifold2bcondition_map[cell->manifold_id()] ==
+          BoundaryConditionType::robin)
+        {
+          auto slot =
+            comp_dom.manifold2bcondition_slot_map[cell->manifold_id()];
+          cell->get_dof_indices(local_dof_indices);
+          for (unsigned int j = 0; j < dofs_per_cell; ++j)
+            {
+              if (this_cpu_set.is_element(local_dof_indices[j]) &&
+                  !processed.count(local_dof_indices[j]))
+                {
+                  // evaluate robin coefficients
+                  // coeffs(0) * phi + coeffs(1) * dphi_dn = coeffs(2)
+                  get_robin_coeffs(current_component, slot)
+                    .vector_value(support_points[local_dof_indices[j]], coeffs);
+                  robin_matrix_diagonal(local_dof_indices[j]) =
+                    coeffs(0) / coeffs(1);
+                  robin_rhs(local_dof_indices[j]) = coeffs(2) / coeffs(1);
+
+                  processed.insert(local_dof_indices[j]);
+                }
+            }
+        }
+    }
+}
+
+template <int dim>
+void
+BoundaryConditions<dim>::prepare_robin_datastructs(
+  TrilinosWrappers::MPI::Vector &robin_matrix_diagonal,
+  TrilinosWrappers::MPI::Vector &robin_matrix_diagonal_imag,
+  TrilinosWrappers::MPI::Vector &robin_rhs,
+  TrilinosWrappers::MPI::Vector &robin_rhs_imag)
+{
+  Teuchos::TimeMonitor LocalTimer(*PrepareTime);
+
+  const types::global_dof_index n_dofs = bem.dh.n_dofs();
+  std::vector<Point<dim>>       support_points(n_dofs);
+  DoFTools::map_dofs_to_support_points<dim - 1, dim>(*bem.mapping,
+                                                     bem.dh,
+                                                     support_points);
+
+  const unsigned int                   dofs_per_cell = bem.fe->dofs_per_cell;
+  std::vector<types::global_dof_index> local_dof_indices(dofs_per_cell);
+
+  Vector<double>                    coeffs(3);
+  Vector<double>                    coeffs_imag(3);
+  std::set<types::global_dof_index> processed;
+  for (const auto &cell : bem.dh.active_cell_iterators())
+    {
+      if (comp_dom.manifold2bcondition_map[cell->manifold_id()] ==
+          BoundaryConditionType::robin)
+        {
+          auto slot =
+            comp_dom.manifold2bcondition_slot_map[cell->manifold_id()];
+          cell->get_dof_indices(local_dof_indices);
+          for (unsigned int j = 0; j < dofs_per_cell; ++j)
+            {
+              if (this_cpu_set.is_element(local_dof_indices[j]) &&
+                  !processed.count(local_dof_indices[j]))
+                {
+                  // evaluate robin coefficients
+                  // coeffs(0) * phi + coeffs(1) * dphi_dn = coeffs(2)
+                  get_robin_coeffs(current_component, slot)
+                    .vector_value(support_points[local_dof_indices[j]], coeffs);
+                  get_robin_coeffs(current_component + 1, slot)
+                    .vector_value(support_points[local_dof_indices[j]],
+                                  coeffs_imag);
+                  std::complex<double> c0(coeffs(0), coeffs_imag(0));
+                  std::complex<double> c1(coeffs(1), coeffs_imag(1));
+                  std::complex<double> c2(coeffs(2), coeffs_imag(2));
+
+                  std::complex<double> diag = c0 / c1;
+                  std::complex<double> rhs  = c2 / c1;
+
+                  robin_matrix_diagonal(local_dof_indices[j]) = std::real(diag);
+                  robin_matrix_diagonal_imag(local_dof_indices[j]) =
+                    std::imag(diag);
+                  robin_rhs(local_dof_indices[j])      = std::real(rhs);
+                  robin_rhs_imag(local_dof_indices[j]) = std::imag(rhs);
+
+                  processed.insert(local_dof_indices[j]);
+                }
+            }
+        }
+    }
+}
+
+template <int dim>
+void
+BoundaryConditions<dim>::compute_errors(bool complex, bool current_is_real)
+{
+  AssertThrow(
+    complex || current_is_real,
+    ExcMessage(
+      "Called compute errors for a real problem, but specified that the current component is imaginary"));
+
+  // The errors against the exact solution below, of the collocation and of
+  // the Galerkin solutions, for each component of a complex problem the
+  // functions of that component; or the errors of the boundary conditions by
+  // material. Without a choice, the exact solution for a real component
+  // without a Robin part.
+  last_errors = ErrorSummary();
+  const bool by_material =
+    errors == "boundary conditions" ||
+    (errors == "auto" && (complex || bem.robin_nodes.linfty_norm() > 0));
+  if (by_material)
+    {
+      compute_errors_by_material(complex, current_is_real);
+      return;
+    }
+
   Teuchos::TimeMonitor LocalTimer(*ErrorsTime);
 
+  TrilinosWrappers::MPI::Vector &phi     = get_phi();
+  TrilinosWrappers::MPI::Vector &dphi_dn = get_dphi_dn();
+  // The exact solution: on every cell the potential and the wind function
+  // of its slot (on_cell()), at every node those of its slot (dof_slots()).
+  std::vector<const Function<dim> *> potential_pieces, wind_pieces;
+  for (unsigned int slot = 0; slot < MAX_CONDITION_SLOTS; ++slot)
+    {
+      potential_pieces.push_back(&get_potential(current_component, slot));
+      wind_pieces.push_back(&get_wind(current_component, slot));
+    }
+  const CellwiseFunction<dim>     potential(potential_pieces,
+                                        comp_dom.manifold2bcondition_slot_map);
+  const CellwiseFunction<dim>     wind(wind_pieces,
+                                   comp_dom.manifold2bcondition_slot_map);
+  const std::vector<unsigned int> slots = dof_slots();
+  // The slots of the cells, for the errors integrated by VectorTools: one
+  // integration for each slot.
+  std::set<unsigned int> cell_slots;
+  for (const auto &cell : bem.dh.active_cell_iterators())
+    {
+      const auto found =
+        comp_dom.manifold2bcondition_slot_map.find(cell->manifold_id());
+      cell_slots.insert(found == comp_dom.manifold2bcondition_slot_map.end() ?
+                          0 :
+                          found->second);
+    }
+
+  // The mixed solver has its own block operator and row residuals. The
+  // Dirichlet-only operator below is not its operator (and may be empty).
+  bool mixed_galerkin_problem = false;
+  if (bem.boundary_integral_formulation == "galerkin")
+    {
+      mixed_galerkin_problem = std::getenv("PIBEM_FORCE_MIXED") != nullptr;
+      unsigned int locally_dirichlet = 0;
+      for (const auto i : bem.this_cpu_set)
+        if (bem.dirichlet_nodes[i] > 0.5)
+          ++locally_dirichlet;
+      mixed_galerkin_problem =
+        mixed_galerkin_problem ||
+        Utilities::MPI::sum(locally_dirichlet, mpi_communicator) !=
+          bem.dh.n_dofs();
+    }
+  // A complex problem solves its block system: the residuals of the
+  // operator below do not apply to it either.
+  const bool own_system = mixed_galerkin_problem || complex;
+
   // We still need to communicate our results to compute the errors.
-  bem.compute_gradients(phi, dphi_dn);
-  // bem.compute_gradients_hypersingular(phi, dphi_dn);
+  bem.gradient_normal_from_flux = false;
+  if (bem.gradient_recovery == "hypersingular")
+    bem.compute_gradients_hypersingular(phi, dphi_dn);
+  else if (bem.gradient_recovery == "weak")
+    // The trace is prescribed data here, so the weak form can use it
+    // directly instead of its interpolant. The tangential gradient is
+    // projected alone, with the geometric curvature term, and the full field
+    // is then the L2 projection of that part plus lambda_h n.
+    bem.compute_gradients_weak(dphi_dn, potential);
+  else if (bem.gradient_recovery == "hypersingular_weak")
+    // Galerkin form of the gradient representation, analytical trace.
+    bem.compute_gradients_hypersingular_weak(dphi_dn, potential, wind);
+  else
+    bem.compute_gradients(phi, dphi_dn);
   Vector<double> localized_gradient_solution(
-    bem.vector_gradients_solution); // vector_gradients_solution
-  Vector<double> localized_phi(phi);
-  Vector<double> localized_dphi_dn(dphi_dn);
-  Vector<double> localised_normals(bem.vector_normals_solution);
+    bem.get_vector_gradients_solution()); // vector_gradients_solution
+  Vector<double>          localized_phi(phi);
+  Vector<double>          localized_dphi_dn(dphi_dn);
+  Vector<double>          localised_normals(bem.vector_normals_solution);
+  std::vector<Point<dim>> support_points(bem.dh.n_dofs());
+  DoFTools::map_dofs_to_support_points<dim - 1, dim>(*bem.mapping,
+                                                     bem.dh,
+                                                     support_points);
+
+  std::vector<Vector<double>> exact_gradient_values(bem.dh.n_dofs(),
+                                                    Vector<double>(dim));
+  for (types::global_dof_index i = 0; i < bem.dh.n_dofs(); ++i)
+    get_wind(current_component, slots[i])
+      .vector_value(support_points[i], exact_gradient_values[i]);
+  Vector<double> exact_dphi_dn(bem.dh.n_dofs());
+  for (types::global_dof_index scalar_i = 0; scalar_i < bem.dh.n_dofs();
+       ++scalar_i)
+    {
+      const types::global_dof_index original_i =
+        bem.sub_wise_to_original[scalar_i];
+      for (unsigned int d = 0; d < dim; ++d)
+        exact_dphi_dn[scalar_i] +=
+          localised_normals[bem.vec_original_to_sub_wise[d * bem.dh.n_dofs() +
+                                                         original_i]] *
+          exact_gradient_values[scalar_i][d];
+    }
+
+  const bool has_cellwise_l2_projection =
+    bem.fe->get_name().find("FE_DGQ") == 0;
+  // For continuous elements the L2 projection couples neighbouring cells and
+  // is computed globally, with the hanging-node constraints.
+  const bool has_global_l2_projection = bem.fe->get_name().find("FE_Q<") == 0;
+  Vector<double> l2_projected_exact_dphi_dn(bem.dh.n_dofs());
+  if (has_global_l2_projection)
+    {
+      AffineConstraints<double> hanging_node_constraints;
+      if (bem.exact_geometry)
+        ExactGeometry::make_mapping_hanging_node_constraints(
+          *bem.mapping, bem.dh, hanging_node_constraints);
+      else
+        DoFTools::make_hanging_node_constraints(bem.dh,
+                                                hanging_node_constraints);
+      hanging_node_constraints.close();
+      DynamicSparsityPattern dsp(bem.dh.n_dofs());
+      DoFTools::make_sparsity_pattern(bem.dh,
+                                      dsp,
+                                      hanging_node_constraints,
+                                      false);
+      SparsityPattern sparsity;
+      sparsity.copy_from(dsp);
+      SparseMatrix<double> mass(sparsity);
+      Vector<double>       projection_rhs(bem.dh.n_dofs());
+
+      const QGauss<dim - 1> projection_quadrature(
+        std::max(8U, 2U * (2U * bem.fe->degree + 3U)));
+      FEValues<dim - 1, dim>      projection_values(*bem.mapping,
+                                               *bem.fe,
+                                               projection_quadrature,
+                                               update_values |
+                                                 update_quadrature_points |
+                                                 update_normal_vectors |
+                                                 update_JxW_values);
+      std::vector<Vector<double>> exact_gradient_at_quadrature(
+        projection_quadrature.size(), Vector<double>(dim));
+      std::vector<types::global_dof_index> cell_indices(bem.fe->dofs_per_cell);
+      FullMatrix<double>                   local_mass(bem.fe->dofs_per_cell,
+                                    bem.fe->dofs_per_cell);
+      Vector<double>                       local_rhs(bem.fe->dofs_per_cell);
+      for (const auto &cell : bem.dh.active_cell_iterators())
+        {
+          projection_values.reinit(cell);
+          on_cell(wind, cell)
+            .vector_value_list(projection_values.get_quadrature_points(),
+                               exact_gradient_at_quadrature);
+          local_mass = 0.0;
+          local_rhs  = 0.0;
+          for (unsigned int q = 0; q < projection_quadrature.size(); ++q)
+            {
+              double normal_trace = 0.0;
+              for (unsigned int d = 0; d < dim; ++d)
+                normal_trace += exact_gradient_at_quadrature[q][d] *
+                                projection_values.normal_vector(q)[d];
+              for (unsigned int i = 0; i < bem.fe->dofs_per_cell; ++i)
+                {
+                  local_rhs[i] += projection_values.shape_value(i, q) *
+                                  normal_trace * projection_values.JxW(q);
+                  for (unsigned int j = 0; j < bem.fe->dofs_per_cell; ++j)
+                    local_mass(i, j) += projection_values.shape_value(i, q) *
+                                        projection_values.shape_value(j, q) *
+                                        projection_values.JxW(q);
+                }
+            }
+          cell->get_dof_indices(cell_indices);
+          hanging_node_constraints.distribute_local_to_global(
+            local_mass, local_rhs, cell_indices, mass, projection_rhs);
+        }
+      SolverControl            projection_control(10 * bem.dh.n_dofs(),
+                                       1e-14 * projection_rhs.l2_norm());
+      SolverCG<Vector<double>> projection_solver(projection_control);
+      PreconditionSSOR<SparseMatrix<double>> projection_preconditioner;
+      projection_preconditioner.initialize(mass, 1.2);
+      projection_solver.solve(mass,
+                              l2_projected_exact_dphi_dn,
+                              projection_rhs,
+                              projection_preconditioner);
+      hanging_node_constraints.distribute(l2_projected_exact_dphi_dn);
+    }
+  const bool has_l2_projection =
+    has_cellwise_l2_projection || has_global_l2_projection;
+  if (has_cellwise_l2_projection)
+    {
+      const QGauss<dim - 1> projection_quadrature(
+        std::max(8U, 2U * (2U * bem.fe->degree + 3U)));
+      FEValues<dim - 1, dim>      projection_values(*bem.mapping,
+                                               *bem.fe,
+                                               projection_quadrature,
+                                               update_values |
+                                                 update_quadrature_points |
+                                                 update_normal_vectors |
+                                                 update_JxW_values);
+      std::vector<Vector<double>> exact_gradient_at_quadrature(
+        projection_quadrature.size(), Vector<double>(dim));
+      std::vector<types::global_dof_index> cell_indices(bem.fe->dofs_per_cell);
+      for (const auto &cell : bem.dh.active_cell_iterators())
+        {
+          projection_values.reinit(cell);
+          on_cell(wind, cell)
+            .vector_value_list(projection_values.get_quadrature_points(),
+                               exact_gradient_at_quadrature);
+          FullMatrix<double> local_mass(bem.fe->dofs_per_cell,
+                                        bem.fe->dofs_per_cell);
+          Vector<double>     local_rhs(bem.fe->dofs_per_cell);
+          for (unsigned int q = 0; q < projection_quadrature.size(); ++q)
+            {
+              double normal_trace = 0.0;
+              for (unsigned int d = 0; d < dim; ++d)
+                normal_trace += exact_gradient_at_quadrature[q][d] *
+                                projection_values.normal_vector(q)[d];
+              for (unsigned int i = 0; i < bem.fe->dofs_per_cell; ++i)
+                {
+                  local_rhs[i] += projection_values.shape_value(i, q) *
+                                  normal_trace * projection_values.JxW(q);
+                  for (unsigned int j = 0; j < bem.fe->dofs_per_cell; ++j)
+                    local_mass(i, j) += projection_values.shape_value(i, q) *
+                                        projection_values.shape_value(j, q) *
+                                        projection_values.JxW(q);
+                }
+            }
+          FullMatrix<double> inverse_mass(local_mass);
+          inverse_mass.gauss_jordan();
+          Vector<double> local_projection(bem.fe->dofs_per_cell);
+          inverse_mass.vmult(local_projection, local_rhs);
+          cell->get_dof_indices(cell_indices);
+          for (unsigned int i = 0; i < bem.fe->dofs_per_cell; ++i)
+            l2_projected_exact_dphi_dn[cell_indices[i]] = local_projection[i];
+        }
+    }
+
+  TrilinosWrappers::MPI::Vector parallel_exact_dphi_dn(bem.this_cpu_set,
+                                                       mpi_communicator);
+  const bool                    exact_residual_uses_l2_projection =
+    bem.boundary_integral_formulation == "galerkin" && has_l2_projection;
+  if (exact_residual_uses_l2_projection)
+    for (const auto i : bem.this_cpu_set)
+      parallel_exact_dphi_dn[i] = l2_projected_exact_dphi_dn[i];
+  else
+    for (const auto i : bem.this_cpu_set)
+      parallel_exact_dphi_dn[i] = exact_dphi_dn[i];
+  parallel_exact_dphi_dn.compress(VectorOperation::insert);
+
+  TrilinosWrappers::MPI::Vector exact_residual(bem.this_cpu_set,
+                                               mpi_communicator);
+  ConstrainedOperator<TrilinosWrappers::MPI::Vector, BEMProblem<dim>>
+    constrained_operator(bem,
+                         bem.constraints,
+                         bem.constr_cpu_set,
+                         mpi_communicator);
+  if (!own_system)
+    {
+      constrained_operator.vmult(exact_residual, parallel_exact_dphi_dn);
+      exact_residual.add(-1.0, bem.system_rhs);
+    }
+  const double exact_residual_l2   = exact_residual.l2_norm();
+  const double exact_residual_linf = exact_residual.linfty_norm();
+  const double rhs_l2              = bem.system_rhs.l2_norm();
+  const double relative_exact_residual =
+    rhs_l2 > 0.0 ? exact_residual_l2 / rhs_l2 : exact_residual_l2;
+  std::array<double, dim> coordinate_patch_relative_residuals{};
+  if (bem.kernel_type == "laplace" && bem.solution_method == "Direct" &&
+      bem.boundary_integral_formulation == "collocation")
+    for (unsigned int d = 0; d < dim; ++d)
+      {
+        TrilinosWrappers::MPI::Vector coordinate(bem.this_cpu_set,
+                                                 mpi_communicator);
+        TrilinosWrappers::MPI::Vector normal_component(bem.this_cpu_set,
+                                                       mpi_communicator);
+        for (const auto i : bem.this_cpu_set)
+          {
+            coordinate[i] = support_points[i][d];
+            const types::global_dof_index original_i =
+              bem.sub_wise_to_original[i];
+            normal_component[i] = localised_normals
+              [bem.vec_original_to_sub_wise[d * bem.dh.n_dofs() + original_i]];
+          }
+        coordinate.compress(VectorOperation::insert);
+        normal_component.compress(VectorOperation::insert);
+
+        TrilinosWrappers::MPI::Vector patch_residual(bem.this_cpu_set,
+                                                     mpi_communicator);
+        TrilinosWrappers::MPI::Vector patch_rhs(bem.this_cpu_set,
+                                                mpi_communicator);
+        TrilinosWrappers::MPI::Vector jump_coordinate(coordinate);
+        bem.apply_single_layer(patch_residual, normal_component);
+        bem.neumann_matrix.vmult(patch_rhs, coordinate);
+        bem.apply_jump_term(jump_coordinate, coordinate);
+        patch_rhs += jump_coordinate;
+        patch_residual.add(-1.0, patch_rhs);
+        const double patch_rhs_norm = patch_rhs.l2_norm();
+        coordinate_patch_relative_residuals[d] =
+          patch_rhs_norm > 0.0 ? patch_residual.l2_norm() / patch_rhs_norm :
+                                 patch_residual.l2_norm();
+      }
+
+  // The two energy figures are computed by every rank, because both reduce
+  // across the communicator: the matrix-vector product and the dot product
+  // below, and the MPI sum inside compute_energy_norm_error. Running them
+  // inside the rank-0 block that follows would leave rank 0 waiting in a
+  // collective the other ranks never enter, and MPI would pair that call
+  // with whatever collective the others reach next - returning a number
+  // built from mismatched reductions rather than hanging outright.
+  double algebraic_energy_square = 0.0;
+  // The mixed Galerkin problem frees the single-layer matrix of the
+  // Dirichlet path.
+  const bool has_algebraic_energy_distance =
+    !own_system && exact_residual_uses_l2_projection &&
+    bem.dirichlet_matrix.m() > 0;
+  if (has_algebraic_energy_distance)
+    {
+      // The energy distance between the Galerkin solution and the best L2
+      // approximation in the same space. Unlike the energy norm of the error
+      // it needs no new quadrature: V is already assembled, so this is one
+      // matrix-vector product, exact to the accuracy of the operator itself,
+      // and non-negative because V is positive definite. It does not measure
+      // the distance to the exact flux; it measures how close the method
+      // gets to the best its own space allows.
+      TrilinosWrappers::MPI::Vector difference(bem.this_cpu_set,
+                                               mpi_communicator);
+      difference = parallel_exact_dphi_dn;
+      difference.add(-1.0, dphi_dn);
+      TrilinosWrappers::MPI::Vector image(bem.this_cpu_set, mpi_communicator);
+      bem.dirichlet_matrix.vmult(image, difference);
+      algebraic_energy_square = image * difference;
+    }
+  const double energy_norm_error =
+    bem.compute_energy_norm ? bem.compute_energy_norm_error(dphi_dn, wind) :
+                              0.0;
+
   // Vector<double> localised_alpha(bem.alpha);
   // We let only the first processor do the error computations
   if (this_mpi_process == 0)
     {
-      pcout << "computing errors on P0" << std::endl;
+      pcout << "computing boundary errors" << std::endl;
       // for(auto i : localised_alpha.locally_owned_elements())
       //   localised_alpha[i] -= 0.5;
 
       Vector<double> grad_difference_per_cell(comp_dom.tria.n_active_cells());
-      std::vector<Point<dim>> support_points(bem.dh.n_dofs());
-      double                  phi_max_error; // = localized_phi.linfty_norm();
       Vector<double> difference_per_cell(comp_dom.tria.n_active_cells());
-      DoFTools::map_dofs_to_support_points<dim - 1, dim>(*bem.mapping,
-                                                         bem.dh,
-                                                         support_points);
 
       // removing this because now solution is translated after BEM solution
       // is given back by bem_problem in solve_problem
@@ -402,70 +1066,195 @@ BoundaryConditions<dim>::compute_errors()
             else
               {
       */
-      VectorTools::integrate_difference(*bem.mapping,
-                                        bem.dh,
-                                        localized_phi,
-                                        potential,
-                                        difference_per_cell,
-                                        QGauss<(dim - 1)>(
-                                          2 * (2 * bem.fe->degree + 1)),
-                                        VectorTools::L2_norm);
-
-      phi_max_error = difference_per_cell.linfty_norm();
-
-      //        }
-      VectorTools::integrate_difference(*bem.mapping,
-                                        bem.gradient_dh,
-                                        localized_gradient_solution,
-                                        wind,
-                                        grad_difference_per_cell,
-                                        QGauss<(dim - 1)>(
-                                          2 * (2 * bem.fe->degree + 1)),
-                                        VectorTools::L2_norm);
+      // For each slot, its functions on the cells of that slot.
+      for (const unsigned int slot : cell_slots)
+        {
+          Vector<double> slot_difference(comp_dom.tria.n_active_cells()),
+            slot_grad_difference(comp_dom.tria.n_active_cells());
+          VectorTools::integrate_difference(
+            *bem.mapping,
+            bem.dh,
+            localized_phi,
+            get_potential(current_component, slot),
+            slot_difference,
+            QGauss<(dim - 1)>(2 * (2 * bem.fe->degree + 1)),
+            VectorTools::L2_norm);
+          VectorTools::integrate_difference(*bem.mapping,
+                                            bem.gradient_dh,
+                                            localized_gradient_solution,
+                                            get_wind(current_component, slot),
+                                            slot_grad_difference,
+                                            QGauss<(dim - 1)>(
+                                              2 * (2 * bem.fe->degree + 1)),
+                                            VectorTools::L2_norm);
+          for (const auto &cell : bem.dh.active_cell_iterators())
+            if (&on_cell(potential, cell) ==
+                &get_potential(current_component, slot))
+              {
+                difference_per_cell[cell->active_cell_index()] =
+                  slot_difference[cell->active_cell_index()];
+                grad_difference_per_cell[cell->active_cell_index()] =
+                  slot_grad_difference[cell->active_cell_index()];
+              }
+        }
       const double grad_L2_error = grad_difference_per_cell.l2_norm();
 
       const double L2_error = difference_per_cell.l2_norm();
 
 
       Vector<double> vector_gradients_node_error(bem.gradient_dh.n_dofs());
-      std::vector<Vector<double>> grads_nodes_errs(bem.dh.n_dofs(),
-                                                   Vector<double>(dim));
-      wind.vector_value_list(support_points, grads_nodes_errs);
-      for (types::global_dof_index d = 0; d < dim; ++d)
-        for (types::global_dof_index i = 0; i < bem.dh.n_dofs(); ++i)
-          vector_gradients_node_error(
-            bem.vec_original_to_sub_wise[d * bem.dh.n_dofs() + i]) =
-            grads_nodes_errs[bem.original_to_sub_wise[i]](d);
+      for (types::global_dof_index scalar_i = 0; scalar_i < bem.dh.n_dofs();
+           ++scalar_i)
+        {
+          const types::global_dof_index original_i =
+            bem.sub_wise_to_original[scalar_i];
+          for (types::global_dof_index d = 0; d < dim; ++d)
+            vector_gradients_node_error(
+              bem.vec_original_to_sub_wise[d * bem.dh.n_dofs() + original_i]) =
+              exact_gradient_values[scalar_i](d);
+        }
       vector_gradients_node_error *= -1.0;
       vector_gradients_node_error.add(1., localized_gradient_solution);
 
       Vector<double>      phi_node_error(bem.dh.n_dofs());
       std::vector<double> phi_nodes_errs(bem.dh.n_dofs());
-      potential.value_list(support_points, phi_nodes_errs);
       for (types::global_dof_index i = 0; i < bem.dh.n_dofs(); ++i)
-        phi_node_error(i) = phi_nodes_errs[i];
+        phi_nodes_errs[i] =
+          get_potential(current_component, slots[i]).value(support_points[i]);
+      for (types::global_dof_index scalar_i = 0; scalar_i < bem.dh.n_dofs();
+           ++scalar_i)
+        phi_node_error[scalar_i] = phi_nodes_errs[scalar_i];
 
       phi_node_error *= -1.0;
       phi_node_error.add(1., localized_phi);
+      const double phi_node_Linf_error = phi_node_error.linfty_norm();
 
-      Vector<double>              dphi_dn_node_error(bem.dh.n_dofs());
-      std::vector<Vector<double>> dphi_dn_nodes_errs(bem.dh.n_dofs(),
-                                                     Vector<double>(dim));
-      wind.vector_value_list(support_points, dphi_dn_nodes_errs);
-      dphi_dn_node_error = 0.;
-      for (types::global_dof_index i = 0; i < bem.dh.n_dofs(); ++i)
-        {
-          // dphi_dn_node_error[i] = 0.;
-          for (unsigned int d = 0; d < dim; ++d)
-            {
-              dphi_dn_node_error[bem.original_to_sub_wise[i]] +=
-                localised_normals
-                  [bem.vec_original_to_sub_wise[i + d * bem.dh.n_dofs()]] *
-                dphi_dn_nodes_errs[bem.original_to_sub_wise[i]][d];
-            }
-        }
+      Vector<double> dphi_dn_node_error(bem.dh.n_dofs());
+      dphi_dn_node_error = exact_dphi_dn;
       dphi_dn_node_error *= -1.0;
       dphi_dn_node_error.add(1., localized_dphi_dn);
+
+      Vector<double> recovered_dphi_dn(bem.dh.n_dofs());
+      for (types::global_dof_index original_i = 0; original_i < bem.dh.n_dofs();
+           ++original_i)
+        {
+          const types::global_dof_index scalar_i =
+            bem.original_to_sub_wise[original_i];
+          for (unsigned int d = 0; d < dim; ++d)
+            {
+              const types::global_dof_index vector_i =
+                bem.vec_original_to_sub_wise[d * bem.dh.n_dofs() + original_i];
+              recovered_dphi_dn[scalar_i] +=
+                localised_normals[vector_i] *
+                localized_gradient_solution[vector_i];
+            }
+        }
+      Vector<double> recovered_dphi_dn_error(recovered_dphi_dn);
+      recovered_dphi_dn_error.add(-1.0, exact_dphi_dn);
+
+      // Separate the BEM error from the error introduced by interpolating the
+      // analytical normal trace in the scalar finite element space.
+      const QGauss<dim - 1>  dphi_dn_error_quadrature(2 *
+                                                     (2 * bem.fe->degree + 1));
+      FEValues<dim - 1, dim> dphi_dn_error_fe_values(
+        *bem.mapping,
+        *bem.fe,
+        dphi_dn_error_quadrature,
+        update_values | update_quadrature_points | update_normal_vectors |
+          update_JxW_values);
+      std::vector<double> numerical_dphi_dn(dphi_dn_error_quadrature.size());
+      std::vector<double> interpolated_exact_dphi_dn(
+        dphi_dn_error_quadrature.size());
+      std::vector<double> projected_exact_dphi_dn(
+        dphi_dn_error_quadrature.size());
+      std::vector<Vector<double>> exact_gradient_at_quadrature(
+        dphi_dn_error_quadrature.size(), Vector<double>(dim));
+      Vector<double> true_dphi_dn_difference_per_cell(
+        comp_dom.tria.n_active_cells());
+      Vector<double> interpolation_difference_per_cell(
+        comp_dom.tria.n_active_cells());
+      Vector<double> projection_difference_per_cell(
+        comp_dom.tria.n_active_cells());
+      double true_dphi_dn_error_squared          = 0.0;
+      double dphi_dn_interpolation_error_squared = 0.0;
+      double projection_error_squared            = 0.0;
+      double exact_dphi_dn_norm_squared          = 0.0;
+      for (const auto &cell : bem.dh.active_cell_iterators())
+        {
+          dphi_dn_error_fe_values.reinit(cell);
+          dphi_dn_error_fe_values.get_function_values(localized_dphi_dn,
+                                                      numerical_dphi_dn);
+          dphi_dn_error_fe_values.get_function_values(
+            exact_dphi_dn, interpolated_exact_dphi_dn);
+          if (has_l2_projection)
+            dphi_dn_error_fe_values.get_function_values(
+              l2_projected_exact_dphi_dn, projected_exact_dphi_dn);
+          on_cell(wind, cell)
+            .vector_value_list(dphi_dn_error_fe_values.get_quadrature_points(),
+                               exact_gradient_at_quadrature);
+
+          double cell_true_error_squared          = 0.0;
+          double cell_interpolation_error_squared = 0.0;
+          double cell_projection_error_squared    = 0.0;
+          for (unsigned int q = 0; q < dphi_dn_error_quadrature.size(); ++q)
+            {
+              double exact_normal_trace = 0.0;
+              for (unsigned int d = 0; d < dim; ++d)
+                exact_normal_trace +=
+                  exact_gradient_at_quadrature[q][d] *
+                  dphi_dn_error_fe_values.normal_vector(q)[d];
+              const double true_error =
+                numerical_dphi_dn[q] - exact_normal_trace;
+              const double interpolation_error =
+                interpolated_exact_dphi_dn[q] - exact_normal_trace;
+              const double weight = dphi_dn_error_fe_values.JxW(q);
+
+              cell_true_error_squared += true_error * true_error * weight;
+              cell_interpolation_error_squared +=
+                interpolation_error * interpolation_error * weight;
+              exact_dphi_dn_norm_squared +=
+                exact_normal_trace * exact_normal_trace * weight;
+              if (has_l2_projection)
+                {
+                  const double projection_error =
+                    projected_exact_dphi_dn[q] - exact_normal_trace;
+                  cell_projection_error_squared +=
+                    projection_error * projection_error * weight;
+                }
+            }
+
+          const unsigned int cell_index = cell->active_cell_index();
+          true_dphi_dn_difference_per_cell[cell_index] =
+            std::sqrt(cell_true_error_squared);
+          interpolation_difference_per_cell[cell_index] =
+            std::sqrt(cell_interpolation_error_squared);
+          projection_difference_per_cell[cell_index] =
+            std::sqrt(cell_projection_error_squared);
+          true_dphi_dn_error_squared += cell_true_error_squared;
+          dphi_dn_interpolation_error_squared +=
+            cell_interpolation_error_squared;
+          projection_error_squared += cell_projection_error_squared;
+        }
+
+      const double true_dphi_dn_L2_error =
+        std::sqrt(true_dphi_dn_error_squared);
+      const double dphi_dn_interpolation_L2_error =
+        std::sqrt(dphi_dn_interpolation_error_squared);
+      const double projection_L2_error = std::sqrt(projection_error_squared);
+      const double exact_dphi_dn_L2_norm =
+        std::sqrt(exact_dphi_dn_norm_squared);
+      const double relative_true_dphi_dn_L2_error =
+        exact_dphi_dn_L2_norm > 0.0 ?
+          true_dphi_dn_L2_error / exact_dphi_dn_L2_norm :
+          true_dphi_dn_L2_error;
+
+      types::global_dof_index max_dphi_error_index = 0;
+      for (types::global_dof_index i = 1; i < bem.dh.n_dofs(); ++i)
+        if (std::abs(dphi_dn_node_error[i]) >
+            std::abs(dphi_dn_node_error[max_dphi_error_index]))
+          max_dphi_error_index = i;
+      const double max_dphi_exact = localized_dphi_dn[max_dphi_error_index] -
+                                    dphi_dn_node_error[max_dphi_error_index];
 
       // dphi_dn_node_error.print(std::cout);
       Vector<double> difference_per_cell_2(comp_dom.tria.n_active_cells());
@@ -477,25 +1266,330 @@ BoundaryConditions<dim>::compute_errors()
         difference_per_cell_2,
         QGauss<(dim - 1)>(2 * (2 * bem.fe->degree + 1)),
         VectorTools::L2_norm);
-      const double dphi_dn_L2_error = difference_per_cell_2.l2_norm();
+      const double   dphi_dn_L2_error = difference_per_cell_2.l2_norm();
+      Vector<double> recovered_difference_per_cell(
+        comp_dom.tria.n_active_cells());
+      VectorTools::integrate_difference(
+        *bem.mapping,
+        bem.dh,
+        recovered_dphi_dn_error,
+        dealii::Functions::ZeroFunction<dim, double>(1),
+        recovered_difference_per_cell,
+        QGauss<(dim - 1)>(2 * (2 * bem.fe->degree + 1)),
+        VectorTools::L2_norm);
+      const double recovered_dphi_dn_L2_error =
+        recovered_difference_per_cell.l2_norm();
 
       const double grad_phi_max_error =
         vector_gradients_node_error.linfty_norm();
+      types::global_dof_index gradient_max_node      = 0;
+      unsigned int            gradient_max_component = 0;
+      double                  gradient_max_value     = -1.;
+      for (types::global_dof_index scalar_i = 0; scalar_i < bem.dh.n_dofs();
+           ++scalar_i)
+        for (unsigned int d = 0; d < dim; ++d)
+          {
+            const auto original_i = bem.sub_wise_to_original[scalar_i];
+            const auto vector_i =
+              bem.vec_original_to_sub_wise[d * bem.dh.n_dofs() + original_i];
+            if (std::abs(vector_gradients_node_error[vector_i]) >
+                gradient_max_value)
+              {
+                gradient_max_value =
+                  std::abs(vector_gradients_node_error[vector_i]);
+                gradient_max_node      = scalar_i;
+                gradient_max_component = d;
+              }
+          }
       const types::global_dof_index n_active_cells =
         comp_dom.tria.n_active_cells();
       const types::global_dof_index n_dofs = bem.dh.n_dofs();
+
+      unsigned int max_phi_cell_index       = 0;
+      unsigned int max_dphi_cell_index      = 0;
+      unsigned int max_true_dphi_cell_index = 0;
+      for (unsigned int cell_index = 1;
+           cell_index < comp_dom.tria.n_active_cells();
+           ++cell_index)
+        {
+          if (difference_per_cell[cell_index] >
+              difference_per_cell[max_phi_cell_index])
+            max_phi_cell_index = cell_index;
+          if (difference_per_cell_2[cell_index] >
+              difference_per_cell_2[max_dphi_cell_index])
+            max_dphi_cell_index = cell_index;
+          if (true_dphi_dn_difference_per_cell[cell_index] >
+              true_dphi_dn_difference_per_cell[max_true_dphi_cell_index])
+            max_true_dphi_cell_index = cell_index;
+        }
+
+      Point<dim>   max_phi_cell_center;
+      Point<dim>   max_dphi_cell_center;
+      Point<dim>   max_true_dphi_cell_center;
+      unsigned int max_phi_material_id       = numbers::invalid_unsigned_int;
+      unsigned int max_dphi_material_id      = numbers::invalid_unsigned_int;
+      unsigned int max_true_dphi_material_id = numbers::invalid_unsigned_int;
+      for (const auto &cell : comp_dom.tria.active_cell_iterators())
+        {
+          if (cell->active_cell_index() == max_phi_cell_index)
+            {
+              max_phi_cell_center = cell->center();
+              max_phi_material_id =
+                static_cast<unsigned int>(cell->material_id());
+            }
+          if (cell->active_cell_index() == max_dphi_cell_index)
+            {
+              max_dphi_cell_center = cell->center();
+              max_dphi_material_id =
+                static_cast<unsigned int>(cell->material_id());
+            }
+          if (cell->active_cell_index() == max_true_dphi_cell_index)
+            {
+              max_true_dphi_cell_center = cell->center();
+              max_true_dphi_material_id =
+                static_cast<unsigned int>(cell->material_id());
+            }
+        }
 
       pcout << "   Number of active cells:       " << n_active_cells
             << std::endl
             << "   Number of degrees of freedom: " << n_dofs << std::endl;
 
-      pcout << "Phi Nodes error L_inf norm: " << phi_max_error << std::endl;
+      last_errors.valid               = true;
+      last_errors.phi_nodes_linf      = phi_node_Linf_error;
+      last_errors.phi_l2              = L2_error;
+      last_errors.dphi_dn_nodes_linf  = dphi_dn_node_error.linfty_norm();
+      last_errors.dphi_dn_l2          = dphi_dn_L2_error;
+      last_errors.dphi_dn_relative_l2 = relative_true_dphi_dn_L2_error;
+
+      pcout << "Phi Nodes error L_inf norm: " << phi_node_Linf_error
+            << std::endl;
+      pcout << "Phi Cells maximum L2 contribution: "
+            << difference_per_cell.linfty_norm() << std::endl;
+      pcout << "Phi Cells maximum at cell " << max_phi_cell_index
+            << ", material " << max_phi_material_id << ", center "
+            << max_phi_cell_center << std::endl;
       pcout << "Phi Cells error L_2 norm: " << L2_error << std::endl;
       pcout << "dPhidN Nodes error L_inf norm: "
             << dphi_dn_node_error.linfty_norm() << std::endl;
       pcout << "dPhidN Nodes error L_2 norm: " << dphi_dn_L2_error << std::endl;
+      pcout << "dPhidN true quadrature L_2 norm: " << true_dphi_dn_L2_error
+            << std::endl;
+      pcout << "dPhidN true relative L_2 error: "
+            << relative_true_dphi_dn_L2_error << std::endl;
+      pcout << "Exact nodal-normal dPhidN interpolation L_2 norm: "
+            << dphi_dn_interpolation_L2_error << std::endl;
+      if (has_algebraic_energy_distance)
+        pcout << "dPhidN algebraic energy distance to best projection: "
+              << std::sqrt(std::max(algebraic_energy_square, 0.0)) << " (raw "
+              << algebraic_energy_square << ")" << std::endl;
+      if (bem.compute_energy_norm)
+        pcout << "dPhidN energy norm error: " << energy_norm_error << std::endl;
+      if (has_l2_projection)
+        {
+          const std::string projection_name = has_cellwise_l2_projection ?
+                                                "Best cellwise FE_DGQ" :
+                                                "Best global FE_Q";
+          pcout << projection_name
+                << " dPhidN projection L_2 norm: " << projection_L2_error
+                << std::endl;
+          pcout << projection_name << " dPhidN relative projection error: "
+                << (exact_dphi_dn_L2_norm > 0.0 ?
+                      projection_L2_error / exact_dphi_dn_L2_norm :
+                      projection_L2_error)
+                << std::endl;
+          pcout << (mixed_galerkin_problem ?
+                      "All-surface flux error / best full-space projection: " :
+                      "Galerkin error / best-projection error: ")
+                << (projection_L2_error > 0.0 ?
+                      true_dphi_dn_L2_error / projection_L2_error :
+                      true_dphi_dn_L2_error)
+                << std::endl;
+        }
+      pcout << "dPhidN true maximum cell L2 contribution: "
+            << true_dphi_dn_difference_per_cell.linfty_norm() << ", at cell "
+            << max_true_dphi_cell_index << ", material "
+            << max_true_dphi_material_id << ", center "
+            << max_true_dphi_cell_center << std::endl;
+      pcout << "dPhidN Cells maximum L2 contribution: "
+            << difference_per_cell_2.linfty_norm() << ", at cell "
+            << max_dphi_cell_index << ", material " << max_dphi_material_id
+            << ", center " << max_dphi_cell_center << std::endl;
+      if (!own_system)
+        {
+          pcout << "Exact dPhidN discrete residual L_inf norm: "
+                << exact_residual_linf << std::endl;
+          pcout << "Exact dPhidN discrete residual L_2 norm: "
+                << exact_residual_l2 << std::endl;
+          pcout << "Exact dPhidN relative discrete residual: "
+                << relative_exact_residual << std::endl;
+          if (exact_residual_uses_l2_projection)
+            pcout << "  (using the L2 projection of grad(phi).n)" << std::endl;
+        }
+      else
+        pcout << "Dirichlet-only residual diagnostics: not applicable to the "
+                 "mixed and complex problems (the mixed Galerkin solver "
+                 "prints its flux/potential row residuals above)"
+              << std::endl;
+      if (bem.boundary_integral_formulation == "collocation")
+        {
+          pcout << "Laplace coordinate patch relative residuals:";
+          for (unsigned int d = 0; d < dim; ++d)
+            pcout << ' ' << coordinate_patch_relative_residuals[d];
+          pcout << std::endl;
+        }
+      pcout << "Recovered dPhidN error L_inf norm: "
+            << recovered_dphi_dn_error.linfty_norm() << std::endl;
+      pcout << "Recovered dPhidN error L_2 norm: " << recovered_dphi_dn_L2_error
+            << std::endl;
+      pcout << "dPhidN maximum error at dof " << max_dphi_error_index
+            << ", point " << support_points[max_dphi_error_index]
+            << ", numerical " << localized_dphi_dn[max_dphi_error_index]
+            << ", exact " << max_dphi_exact << ", duplicates "
+            << bem.double_nodes_set[max_dphi_error_index].size() << std::endl;
+      // Split the gradient error along the surface normal and tangent to it,
+      // in the same integral norm as the totals reported below. An earlier
+      // version of this summed squares over nodes, which does not shrink as a
+      // mesh is refined even when the pointwise error does - the node count
+      // grows at the same rate - and so made a converging quantity look flat.
+      {
+        const QGauss<dim - 1>  split_quadrature(2 * (2 * bem.fe->degree + 1));
+        FEValues<dim - 1, dim> split_values(*bem.mapping,
+                                            *bem.gradient_fe,
+                                            split_quadrature,
+                                            update_values |
+                                              update_normal_vectors |
+                                              update_quadrature_points |
+                                              update_JxW_values);
+        const FEValuesExtractors::Vector all(0);
+        std::vector<Tensor<1, dim>>      recovered(split_quadrature.size());
+        Vector<double>                   exact(dim);
+        double normal_square = 0.0, tangential_square = 0.0;
+        double normal_max = 0.0, tangential_max = 0.0;
+        // The same split on each part of the boundary, by material id, and
+        // where the normal error is largest.
+        std::map<types::material_id, std::array<double, 2>> material_square;
+        Point<dim>                                          normal_max_point;
+        // This block runs on rank 0 only, so it must not reduce across the
+        // communicator: the triangulation is shared, so rank 0 simply visits
+        // every cell itself.
+        for (const auto &cell : bem.gradient_dh.active_cell_iterators())
+          {
+            split_values.reinit(cell);
+            split_values[all].get_function_values(localized_gradient_solution,
+                                                  recovered);
+            for (unsigned int q = 0; q < split_quadrature.size(); ++q)
+              {
+                on_cell(wind, cell)
+                  .vector_value(split_values.quadrature_point(q), exact);
+                Tensor<1, dim> error = recovered[q];
+                for (unsigned int d = 0; d < dim; ++d)
+                  error[d] -= exact(d);
+                Tensor<1, dim> normal = split_values.normal_vector(q);
+                const double   length = normal.norm();
+                if (length < 1e-14)
+                  continue;
+                normal /= length;
+                const double         along  = error * normal;
+                const Tensor<1, dim> across = error - along * normal;
+                normal_square += along * along * split_values.JxW(q);
+                tangential_square += across.norm_square() * split_values.JxW(q);
+                material_square[cell->material_id()][0] +=
+                  along * along * split_values.JxW(q);
+                material_square[cell->material_id()][1] +=
+                  across.norm_square() * split_values.JxW(q);
+                if (std::abs(along) > normal_max)
+                  normal_max_point = split_values.quadrature_point(q);
+                normal_max     = std::max(normal_max, std::abs(along));
+                tangential_max = std::max(tangential_max, across.norm());
+              }
+          }
+        pcout << "Phi Gradient error split (integral): normal L_2 "
+              << std::sqrt(normal_square) << ", L_inf " << normal_max
+              << "; tangential L_2 " << std::sqrt(tangential_square)
+              << ", L_inf " << tangential_max << std::endl;
+        pcout << "Phi Gradient error split by material:";
+        for (const auto &entry : material_square)
+          pcout << " " << static_cast<unsigned int>(entry.first)
+                << ": normal L_2 " << std::sqrt(entry.second[0])
+                << ", tangential L_2 " << std::sqrt(entry.second[1]) << ";";
+        pcout << " largest normal error at " << normal_max_point << std::endl;
+      }
+
+      // The gradient with the flux as its normal component: the projected
+      // field with its normal component replaced, point by point, by
+      // lambda_h, the normal being that of the mapped surface. Projecting
+      // lambda n on the vector space represents the curved normal field by
+      // polynomials of the degree of the space, an error that does not
+      // decrease where the mesh is not refined; the tangential part keeps
+      // the projection, in which the variation of the discrete normal within
+      // a cell cancels between the two parts of the gradient.
+      if (bem.gradient_normal_from_flux)
+        {
+          const QGauss<dim - 1>  split_quadrature(2 * (2 * bem.fe->degree + 1));
+          FEValues<dim - 1, dim> vector_values(*bem.mapping,
+                                               *bem.gradient_fe,
+                                               split_quadrature,
+                                               update_values |
+                                                 update_normal_vectors |
+                                                 update_quadrature_points |
+                                                 update_JxW_values);
+          FEValues<dim - 1, dim> flux_fe_values(*bem.mapping,
+                                                *bem.fe,
+                                                split_quadrature,
+                                                update_values);
+          const FEValuesExtractors::Vector all(0);
+          std::vector<Tensor<1, dim>>      projected(split_quadrature.size());
+          std::vector<double>              flux(split_quadrature.size());
+          Vector<double>                   exact(dim);
+          double normal_square = 0.0, tangential_square = 0.0;
+          std::map<types::material_id, std::array<double, 2>> material_square;
+          auto vector_cell = bem.gradient_dh.begin_active();
+          for (const auto &cell : bem.dh.active_cell_iterators())
+            {
+              vector_values.reinit(vector_cell);
+              flux_fe_values.reinit(cell);
+              vector_values[all].get_function_values(
+                localized_gradient_solution, projected);
+              flux_fe_values.get_function_values(localized_dphi_dn, flux);
+              for (unsigned int q = 0; q < split_quadrature.size(); ++q)
+                {
+                  on_cell(wind, cell)
+                    .vector_value(vector_values.quadrature_point(q), exact);
+                  Tensor<1, dim> normal = vector_values.normal_vector(q);
+                  normal /= normal.norm();
+                  Tensor<1, dim> error = projected[q] -
+                                         (projected[q] * normal) * normal +
+                                         flux[q] * normal;
+                  for (unsigned int d = 0; d < dim; ++d)
+                    error[d] -= exact(d);
+                  const double along  = error * normal;
+                  const double across = (error - along * normal).norm_square();
+                  normal_square += along * along * vector_values.JxW(q);
+                  tangential_square += across * vector_values.JxW(q);
+                  material_square[cell->material_id()][0] +=
+                    along * along * vector_values.JxW(q);
+                  material_square[cell->material_id()][1] +=
+                    across * vector_values.JxW(q);
+                }
+              ++vector_cell;
+            }
+          pcout << "Phi Gradient with the flux as normal component: L_2 "
+                << std::sqrt(normal_square + tangential_square)
+                << "; normal L_2 " << std::sqrt(normal_square)
+                << ", tangential L_2 " << std::sqrt(tangential_square)
+                << "; by material:";
+          for (const auto &entry : material_square)
+            pcout << " " << static_cast<unsigned int>(entry.first)
+                  << ": normal L_2 " << std::sqrt(entry.second[0])
+                  << ", tangential L_2 " << std::sqrt(entry.second[1]) << ";";
+          pcout << std::endl;
+        }
       pcout << "Phi Nodes Gradient error L_inf norm: " << grad_phi_max_error
             << std::endl;
+      pcout << "Phi gradient maximum nodal component at point "
+            << support_points[gradient_max_node] << ", component "
+            << gradient_max_component << std::endl;
       pcout << "Phi Cells Gradient  error L_2 norm: " << grad_L2_error
             << std::endl;
       // pcout<<"alpha Nodes error L_inf norm:
@@ -538,6 +1632,470 @@ BoundaryConditions<dim>::compute_errors()
 
       std::ofstream file_scalar(filename_scalar.c_str());
       dataout_scalar.write_vtu(file_scalar);
+
+      // A short account of the run, after the detail. Everything above is
+      // either optional or a breakdown of these few numbers.
+      pcout << "----- summary -----" << std::endl;
+      pcout << "  mesh              " << n_active_cells << " cells, " << n_dofs
+            << " dofs, " << bem.fe->get_name() << std::endl;
+      if (mixed_galerkin_problem)
+        pcout << "  scope             all-surface postprocessing; unknown "
+                 "flux on D and prescribed Neumann data on N. Mixed solve "
+                 "errors and row residuals are printed above"
+              << std::endl;
+      pcout << "  dPhidN L2 error   " << true_dphi_dn_L2_error << "  (relative "
+            << relative_true_dphi_dn_L2_error << ")" << std::endl;
+      if (has_l2_projection)
+        pcout << "  best L2 projection " << projection_L2_error
+              << (mixed_galerkin_problem ? "  (all-surface / best " :
+                                           "  (Galerkin / best ")
+              << (projection_L2_error > 0.0 ?
+                    true_dphi_dn_L2_error / projection_L2_error :
+                    0.0)
+              << ")" << std::endl;
+      if (bem.compute_energy_norm)
+        {
+          pcout << "  energy norm error " << energy_norm_error;
+          if (has_algebraic_energy_distance)
+            pcout << "  (to best projection "
+                  << std::sqrt(std::max(algebraic_energy_square, 0.0)) << ")";
+          pcout << std::endl;
+        }
+      if (!own_system)
+        pcout << "  discrete residual " << relative_exact_residual
+              << " relative" << std::endl;
+      pcout << "-------------------" << std::endl;
+    }
+}
+
+template <int dim>
+void
+BoundaryConditions<dim>::compute_errors_by_material(bool complex,
+                                                    bool current_is_real)
+{
+  Teuchos::TimeMonitor LocalTimer(*ErrorsTime);
+
+  // We still need to communicate our results to compute the errors.
+  bem.compute_gradients(get_phi(), get_dphi_dn());
+  Vector<double> localized_phi(get_phi());
+  Vector<double> localized_dphi_dn(get_dphi_dn());
+  Vector<double> localized_phi_other;
+  Vector<double> localized_dphi_dn_other;
+  if (complex)
+    {
+      if (current_is_real)
+        {
+          localized_phi_other     = get_phi(current_component + 1);
+          localized_dphi_dn_other = get_dphi_dn(current_component + 1);
+        }
+      else
+        {
+          localized_phi_other     = get_phi(current_component - 1);
+          localized_dphi_dn_other = get_dphi_dn(current_component - 1);
+        }
+    }
+  Vector<double> localized_gradient_solution(
+    bem.get_vector_gradients_solution());
+  Vector<double> localized_surface_gradient_solution(
+    bem.get_vector_surface_gradients_solution());
+  Vector<double> localised_normals(bem.vector_normals_solution);
+
+  Vector<double> localized_dirichlet_flags(bem.dirichlet_flags);
+  Vector<double> localized_neumann_flags(bem.neumann_flags);
+
+  // We let only the first processor do the error computations
+  if (this_mpi_process == 0)
+    {
+      pcout << "computing errors on P0" << std::endl;
+
+      Vector<double> phi_diff_cell(comp_dom.tria.n_active_cells());
+      Vector<double> phi_diff_node(bem.dh.n_dofs());
+
+      Vector<double> dphi_dn_diff_cell(comp_dom.tria.n_active_cells());
+      Vector<double> dphi_dn_diff_node(bem.dh.n_dofs());
+
+      Vector<double> gradphi_diff_cell(comp_dom.tria.n_active_cells());
+      Vector<double> gradphi_diff_node(bem.gradient_dh.n_dofs());
+
+      Vector<double> robin_diff_cell(comp_dom.tria.n_active_cells());
+      Vector<double> robin_diff_node(bem.dh.n_dofs());
+      Vector<double> coeffs(3);
+      Vector<double> coeffs_other(3);
+
+      std::vector<double>         phi_refval_node(bem.dh.n_dofs());
+      std::vector<Vector<double>> gradphi_refval_node(bem.dh.n_dofs(),
+                                                      Vector<double>(dim));
+
+      std::vector<Point<dim>> support_points(bem.dh.n_dofs());
+      DoFTools::map_dofs_to_support_points<dim - 1, dim>(*bem.mapping,
+                                                         bem.dh,
+                                                         support_points);
+
+      std::vector<types::global_dof_index> dofs(bem.fe->dofs_per_cell);
+      std::vector<types::global_dof_index> dofs_gradient(
+        bem.gradient_fe->dofs_per_cell);
+
+      // map material (an indirection step to boundary) to the actual expression
+      std::map<types::material_id, const Function<dim, double> *>
+        bcond_functions;
+
+      // first, build the map for the potential itself
+      for (const auto &pair : comp_dom.manifold2bcondition_map)
+        {
+          if (pair.second == BoundaryConditionType::dirichlet)
+            {
+              auto slot = comp_dom.manifold2bcondition_slot_map[pair.first];
+              bcond_functions[pair.first] =
+                &get_potential(current_component, slot);
+            }
+        }
+
+      integrate_difference_based_on_material_id(*bem.mapping,
+                                                bem.dh,
+                                                localized_phi,
+                                                bcond_functions,
+                                                phi_diff_cell,
+                                                QGauss<(dim - 1)>(
+                                                  2 * (2 * bem.fe->degree + 1)),
+                                                VectorTools::L2_norm);
+
+      bcond_functions.clear();
+      // now, build the map for the gradient
+      for (const auto &pair : comp_dom.manifold2bcondition_map)
+        {
+          if (pair.second == BoundaryConditionType::neumann)
+            {
+              auto slot = comp_dom.manifold2bcondition_slot_map[pair.first];
+              bcond_functions[pair.first] = &get_wind(current_component, slot);
+            }
+        }
+
+      integrate_difference_based_on_material_id(*bem.mapping,
+                                                bem.gradient_dh,
+                                                localized_gradient_solution,
+                                                bcond_functions,
+                                                gradphi_diff_cell,
+                                                QGauss<(dim - 1)>(
+                                                  2 * (2 * bem.fe->degree + 1)),
+                                                VectorTools::L2_norm);
+
+      // collect the error on each dof evaluating the difference between the
+      // actual solution and that imposed by the b.condition
+      // consider that the same dof might be confronted with multiple functions;
+      // sum their errors
+
+      // process dirichlet nodes, store |phi - imposed_phi|
+      std::vector<bool> covered(bem.dh.n_dofs());
+      for (unsigned int slot = 0; slot < MAX_CONDITION_SLOTS; ++slot)
+        {
+          get_potential(current_component, slot)
+            .value_list(support_points, phi_refval_node);
+
+          std::fill(covered.begin(), covered.end(), false);
+          for (const auto &cell : bem.dh.active_cell_iterators())
+            {
+              if (cell->is_locally_owned() &&
+                  comp_dom.manifold2bcondition_map[cell->manifold_id()] ==
+                    BoundaryConditionType::dirichlet &&
+                  comp_dom.manifold2bcondition_slot_map[cell->manifold_id()] ==
+                    slot)
+                {
+                  cell->get_dof_indices(dofs);
+                  for (auto dof : dofs)
+                    {
+                      if (!covered[dof])
+                        {
+                          covered[dof] = true;
+
+                          phi_diff_node[dof] +=
+                            std::abs(phi_refval_node[dof] - localized_phi[dof]);
+                        }
+                    }
+                }
+            }
+        }
+
+      // process neumann nodes, store |dphi_dn - imposed_dphi_dn|
+      // also, do |grad_phi - imposed_grad_phi|?
+      for (unsigned int slot = 0; slot < MAX_CONDITION_SLOTS; ++slot)
+        {
+          get_wind(current_component, slot)
+            .vector_value_list(support_points, gradphi_refval_node);
+
+          std::fill(covered.begin(), covered.end(), false);
+          for (const auto &cell : bem.dh.active_cell_iterators())
+            {
+              if (cell->is_locally_owned() &&
+                  comp_dom.manifold2bcondition_map[cell->manifold_id()] ==
+                    BoundaryConditionType::neumann &&
+                  comp_dom.manifold2bcondition_slot_map[cell->manifold_id()] ==
+                    slot)
+                {
+                  cell->get_dof_indices(dofs);
+                  for (auto dof : dofs)
+                    {
+                      if (!covered[dof])
+                        {
+                          covered[dof] = true;
+
+                          // compute dphi_dn from the vector_gradient_solution?
+                          Tensor<1, dim> tmp_surface_gradphi, tmp_norm_gradphi,
+                            tmp_gradphi, tmp_boundary_gradphi, tmp_norm;
+                          double tmp_dphi_dn = 0;
+                          for (unsigned int d = 0; d < dim; ++d)
+                            {
+                              tmp_boundary_gradphi[d] =
+                                gradphi_refval_node[dof][d];
+
+                              auto vec_dof = d * bem.dh.n_dofs() + dof;
+
+                              tmp_norm[d] = localised_normals
+                                [bem.vec_original_to_sub_wise[vec_dof]];
+
+                              tmp_surface_gradphi[d] =
+                                localized_surface_gradient_solution
+                                  [bem.vec_original_to_sub_wise[vec_dof]];
+                              tmp_norm_gradphi[d] =
+                                localized_dphi_dn[dof] *
+                                localised_normals
+                                  [bem.vec_original_to_sub_wise[vec_dof]];
+                              tmp_gradphi[d] =
+                                tmp_surface_gradphi[d] + tmp_norm_gradphi[d];
+
+                              // uses gradient_dh
+                              gradphi_diff_node
+                                [bem.vec_original_to_sub_wise[vec_dof]] +=
+                                std::abs(
+                                  gradphi_refval_node
+                                    [bem.original_to_sub_wise[dof]][d] -
+                                  localized_gradient_solution
+                                    [bem.vec_original_to_sub_wise[vec_dof]]);
+
+                              tmp_dphi_dn +=
+                                localised_normals
+                                  [bem.vec_original_to_sub_wise[vec_dof]] *
+                                gradphi_refval_node
+                                  [bem.original_to_sub_wise[dof]][d];
+                            }
+
+                          // if ((tmp_boundary_gradphi - tmp_gradphi).norm() >
+                          //     1e-3)
+                          //   {
+                          //     pcout << "dof " << dof << std::endl;
+                          //     pcout << "\tcoords " << support_points[dof]
+                          //           << std::endl;
+                          //     pcout << "\tnormal " << tmp_norm << std::endl;
+                          //     pcout << "\tdphi_dn (boundary) " << tmp_dphi_dn
+                          //           << std::endl;
+                          //     pcout << "\tdphi_dn (solution) "
+                          //           << localized_dphi_dn[dof] << std::endl;
+                          //     pcout << "\tgradphi (boundary) "
+                          //           << gradphi_refval_node[dof] << std::endl;
+                          //     pcout << "\tgradphi (solution) " << tmp_gradphi
+                          //           << std::endl;
+                          //     pcout << "\tgradphi_norm " << tmp_norm_gradphi
+                          //           << std::endl;
+                          //     pcout << "\tgradphi_surface "
+                          //           << tmp_surface_gradphi << std::endl;
+                          //   }
+
+                          dphi_dn_diff_node[bem.original_to_sub_wise[dof]] +=
+                            std::abs(
+                              tmp_dphi_dn -
+                              localized_dphi_dn[bem.original_to_sub_wise[dof]]);
+                        }
+                    }
+                }
+            }
+        }
+
+      // process robin nodes, store |coeffs(0) * phi + coeffs(1) * dphi_dn -
+      // coeffs(2)|
+      for (unsigned int slot = 0; slot < MAX_CONDITION_SLOTS; ++slot)
+        {
+          std::fill(covered.begin(), covered.end(), false);
+          for (const auto &cell : bem.dh.active_cell_iterators())
+            {
+              if (cell->is_locally_owned() &&
+                  comp_dom.manifold2bcondition_map[cell->manifold_id()] ==
+                    BoundaryConditionType::robin &&
+                  comp_dom.manifold2bcondition_slot_map[cell->manifold_id()] ==
+                    slot)
+                {
+                  cell->get_dof_indices(dofs);
+                  for (auto dof : dofs)
+                    {
+                      if (!covered[dof])
+                        {
+                          get_robin_coeffs(current_component, slot)
+                            .vector_value(support_points[dof], coeffs);
+                          if (complex)
+                            {
+                              if (current_is_real)
+                                {
+                                  get_robin_coeffs(current_component + 1, slot)
+                                    .vector_value(support_points[dof],
+                                                  coeffs_other);
+                                }
+                              else
+                                {
+                                  get_robin_coeffs(current_component - 1, slot)
+                                    .vector_value(support_points[dof],
+                                                  coeffs_other);
+                                }
+                            }
+                          else
+                            {
+                              coeffs_other = 0;
+                            }
+                          // assemble the complex values considering the current
+                          // component's role
+                          std::complex<double> c0(coeffs(0), coeffs_other(0));
+                          std::complex<double> c1(coeffs(1), coeffs_other(1));
+                          std::complex<double> c2(coeffs(2), coeffs_other(2));
+
+                          double phi_other = 0, dphi_dn_other = 0;
+                          if (complex)
+                            {
+                              phi_other     = localized_phi_other(dof);
+                              dphi_dn_other = localized_dphi_dn_other(dof);
+                            }
+                          std::complex<double> ph(localized_phi(dof),
+                                                  phi_other);
+                          std::complex<double> dph_dn(localized_dphi_dn(dof),
+                                                      dphi_dn_other);
+                          if (!current_is_real)
+                            {
+                              double tmp = c0.real();
+                              c0.real(c0.imag());
+                              c0.imag(tmp);
+
+                              tmp = c1.real();
+                              c1.real(c1.imag());
+                              c1.imag(tmp);
+
+                              tmp = c2.real();
+                              c2.real(c2.imag());
+                              c2.imag(tmp);
+
+                              tmp = ph.real();
+                              ph.real(ph.imag());
+                              ph.imag(tmp);
+
+                              tmp = dph_dn.real();
+                              dph_dn.real(dph_dn.imag());
+                              dph_dn.imag(tmp);
+                            }
+
+                          auto residual = c0 * ph + c1 * dph_dn;
+                          if (current_is_real)
+                            {
+                              robin_diff_node[dof] +=
+                                std::abs(std::real(residual - c2));
+                            }
+                          else
+                            {
+                              robin_diff_node[dof] +=
+                                std::abs(std::imag(residual - c2));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+      VectorTools::integrate_difference(
+        *bem.mapping,
+        bem.dh,
+        dphi_dn_diff_node,
+        dealii::Functions::ZeroFunction<dim, double>(1),
+        dphi_dn_diff_cell,
+        QGauss<(dim - 1)>(2 * (2 * bem.fe->degree + 1)),
+        VectorTools::L2_norm);
+
+      VectorTools::integrate_difference(
+        *bem.mapping,
+        bem.dh,
+        robin_diff_node,
+        dealii::Functions::ZeroFunction<dim, double>(1),
+        robin_diff_cell,
+        QGauss<(dim - 1)>(2 * (2 * bem.fe->degree + 1)),
+        VectorTools::L2_norm);
+
+      pcout << "   Number of active cells:       "
+            << comp_dom.tria.n_active_cells() << std::endl;
+      pcout << "   Number of degrees of freedom: " << bem.dh.n_dofs()
+            << std::endl;
+
+      // TODO: phi_max_error should probably use the phi_diff_node vector
+      pcout << "Phi Nodes error L_inf norm: " << phi_diff_node.linfty_norm()
+            << std::endl;
+      pcout << "Phi Cells error L_2 norm: " << phi_diff_cell.l2_norm()
+            << std::endl;
+
+      pcout << "dPhidN Nodes error L_inf norm: "
+            << dphi_dn_diff_node.linfty_norm() << std::endl;
+      pcout << "dPhidN Cells error L_2 norm: " << dphi_dn_diff_cell.l2_norm()
+            << std::endl;
+
+      pcout << "Phi Nodes Gradient error L_inf norm: "
+            << gradphi_diff_node.linfty_norm() << std::endl;
+      pcout << "Phi Cells Gradient error L_2 norm: "
+            << gradphi_diff_cell.l2_norm() << std::endl;
+
+      pcout << "Robin Nodes Residual error L_inf norm: "
+            << robin_diff_node.linfty_norm() << std::endl;
+      pcout << "Robin Nodes Residual error L_2 norm: "
+            << robin_diff_cell.l2_norm() << std::endl;
+
+      std::string filename_vector =
+        "error" +
+        (current_component ? "_" + Utilities::int_to_string(current_component) :
+                             "") +
+        "_vector.vtu";
+      std::vector<DataComponentInterpretation::DataComponentInterpretation>
+        data_component_interpretation(
+          dim, DataComponentInterpretation::component_is_part_of_vector);
+      DataOut<dim - 1, dim> dataout_vector;
+      dataout_vector.attach_dof_handler(bem.gradient_dh);
+      dataout_vector.add_data_vector(
+        gradphi_diff_node,
+        std::vector<std::string>(dim, "phi_gradient_error"),
+        DataOut<dim - 1, dim>::type_dof_data,
+        data_component_interpretation);
+
+      dataout_vector.build_patches(*bem.mapping,
+                                   bem.mapping_degree,
+                                   DataOut<dim - 1, dim>::curved_inner_cells);
+
+      std::ofstream file_vector(filename_vector.c_str());
+
+      dataout_vector.write_vtu(file_vector);
+
+      std::string filename_scalar =
+        "error" +
+        (current_component ? "_" + Utilities::int_to_string(current_component) :
+                             "") +
+        "_scalar.vtu";
+      DataOut<dim - 1, dim> dataout_scalar;
+      dataout_scalar.attach_dof_handler(bem.dh);
+      dataout_scalar.add_data_vector(phi_diff_node,
+                                     std::vector<std::string>(1, "phi_error"),
+                                     DataOut<dim - 1, dim>::type_dof_data);
+      dataout_scalar.add_data_vector(dphi_dn_diff_node,
+                                     std::vector<std::string>(1,
+                                                              "dphi_dn_error"),
+                                     DataOut<dim - 1, dim>::type_dof_data);
+      dataout_scalar.add_data_vector(robin_diff_node,
+                                     std::vector<std::string>(1,
+                                                              "robin_c_error"),
+                                     DataOut<dim - 1, dim>::type_dof_data);
+      dataout_scalar.build_patches(*bem.mapping,
+                                   bem.mapping_degree,
+                                   DataOut<dim - 1, dim>::curved_inner_cells);
+
+      std::ofstream file_scalar(filename_scalar.c_str());
+      dataout_scalar.write_vtu(file_scalar);
     }
 }
 
@@ -549,15 +2107,14 @@ BoundaryConditions<dim>::output_results(const std::string filename)
 
   // Even for the output we need to serialize the code and then perform the
   // output only on the first processor.
-  const Vector<double> localized_phi(phi);
-  const Vector<double> localized_dphi_dn(dphi_dn);
+  const Vector<double> localized_phi(get_phi());
+  const Vector<double> localized_dphi_dn(get_dphi_dn());
   const Vector<double> localized_alpha(bem.alpha);
-  const Vector<double> localized_gradients(bem.vector_gradients_solution);
+  const Vector<double> localized_gradients(bem.get_vector_gradients_solution());
   const Vector<double> localized_surf_gradients(
-    bem.vector_surface_gradients_solution);
+    bem.get_vector_surface_gradients_solution());
   const Vector<double> localized_normals(bem.vector_normals_solution);
-  // localized_dphi_dn.print(std::cout);
-  // localized_phi.print(std::cout);
+
   if (this_mpi_process == 0)
     {
       std::string filename_scalar, filename_vector;
@@ -591,16 +2148,18 @@ BoundaryConditions<dim>::output_results(const std::string filename)
                                                               "phi_gradient"),
                                      DataOut<dim - 1, dim>::type_dof_data,
                                      data_component_interpretation);
-      dataout_vector.add_data_vector(
-        localized_surf_gradients,
-        std::vector<std::string>(dim, "phi_surf_gradient"),
-        DataOut<dim - 1, dim>::type_dof_data,
-        data_component_interpretation);
-      dataout_vector.add_data_vector(
-        localized_normals,
-        std::vector<std::string>(dim, "normals_at_nodes"),
-        DataOut<dim - 1, dim>::type_dof_data,
-        data_component_interpretation);
+      if (localized_surf_gradients.size() == bem.gradient_dh.n_dofs())
+        dataout_vector.add_data_vector(
+          localized_surf_gradients,
+          std::vector<std::string>(dim, "phi_surf_gradient"),
+          DataOut<dim - 1, dim>::type_dof_data,
+          data_component_interpretation);
+      if (localized_normals.size() == bem.gradient_dh.n_dofs())
+        dataout_vector.add_data_vector(
+          localized_normals,
+          std::vector<std::string>(dim, "normals_at_nodes"),
+          DataOut<dim - 1, dim>::type_dof_data,
+          data_component_interpretation);
 
 
       dataout_scalar.build_patches(*bem.mapping,
