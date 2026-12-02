@@ -262,6 +262,7 @@ protected:
   unsigned int        linearisation_iterations  = 0;
   double              linearisation_tolerance   = 1e-10;
   bool                linearisation_analysis    = false;
+  bool                selective_extrapolation   = true;
 
   /// the errors of component 0 from the last output_components()
   typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;

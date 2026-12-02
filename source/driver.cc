@@ -18,6 +18,7 @@
 #include <array>
 #include <cstdlib>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 #include "../include/half_space_contact.h"
@@ -245,6 +246,19 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "a candidate displacement is below this fraction of "
                       "the largest indentation.");
     prm.declare_entry(
+      "Linearisation extrapolation",
+      "selective",
+      Patterns::Selection("selective|always"),
+      "kelvin: the gap of the iteration at a position is extrapolated along "
+      "the normal from three points outside, at 1, 2 and 3 times half the "
+      "largest indentation, so that positions slightly across the obstacle "
+      "are handled. always: at every position; selective: only at the "
+      "positions closer to the obstacle than ten times the last change of "
+      "the displacements, and at least a tenth of that half, or on the "
+      "wrong side of their normal; the others, of cells that stay "
+      "inactive, are measured where they are, which leaves the contact "
+      "unchanged.");
+    prm.declare_entry(
       "Linearisation analysis",
       "false",
       Patterns::Bool(),
@@ -327,6 +341,8 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     linearisation_iterations  = prm.get_integer("Linearisation iterations");
     linearisation_tolerance   = prm.get_double("Linearisation tolerance");
     linearisation_analysis    = prm.get_bool("Linearisation analysis");
+    selective_extrapolation =
+      prm.get("Linearisation extrapolation") == "selective";
   }
   prm.leave_subsection();
 
@@ -1929,32 +1945,77 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
           }
       };
       const double offset = 0.5 * largest;
-      const auto   extrapolated_gap = [&](const unsigned int variant,
+      // With the selective extrapolation, a position farther from the
+      // obstacle than a threshold, and on the side of its normal, is
+      // measured where it is. The threshold is ten times the change of the
+      // displacements in the last step, at least a tenth of the offset: the
+      // next solve moves the gaps by about the next change, which the
+      // iteration contracts below the last one, so a cell measured where it
+      // is stays inactive, and neither the pressures nor the displacements
+      // depend on the gaps of the inactive cells: the contact is the same
+      // as with every position extrapolated. Both scales are the problem's
+      // own, whatever the cells and kappa. The active cells, at the
+      // obstacle, are extrapolated, and so are the points of the analysis
+      // about them; the slope along the normal is known only where the gap
+      // is extrapolated, NaN elsewhere.
+      const double least_threshold  = 0.1 * offset;
+      const auto   extrapolated_gap = [&](const unsigned int           variant,
                                         const std::vector<Point<3>> &y,
                                         std::vector<double>         &value,
                                         std::vector<Tensor<1, 3>> &unit_normal,
-                                        std::vector<double>       &slope) {
-        const unsigned int    m = y.size();
-        std::vector<Point<3>> shifted(3 * m);
-        for (unsigned int j = 0; j < 3; ++j)
-          for (unsigned int i = 0; i < m; ++i)
-            shifted[j * m + i] = y[i] + (j + 1) * offset * unit_normal[i];
+                                        std::vector<double>       &slope,
+                                        const double               threshold) {
+        const unsigned int m = y.size();
+        std::vector<bool>  direct(m, false);
+        if (selective_extrapolation)
+          {
+            exact_timer.start();
+            const auto to_obstacle =
+              computational_domain.distance_to_surface(y);
+            exact_timer.stop();
+            for (unsigned int i = 0; i < m; ++i)
+              direct[i] = to_obstacle[i].first > threshold &&
+                          (y[i] - to_obstacle[i].second) * unit_normal[i] > 0;
+          }
+        // The positions measured, one for a direct position, three for an
+        // extrapolated one, the first of each at first[i].
+        std::vector<Point<3>>     where;
+        std::vector<unsigned int> first(m);
+        for (unsigned int i = 0; i < m; ++i)
+          {
+            first[i] = where.size();
+            if (direct[i])
+              where.push_back(y[i]);
+            else
+              for (unsigned int j = 0; j < 3; ++j)
+                where.push_back(y[i] + (j + 1) * offset * unit_normal[i]);
+          }
         std::vector<double>       v;
         std::vector<Tensor<1, 3>> n;
-        gap_at(variant, shifted, v, n);
+        gap_at(variant, where, v, n);
         value.resize(m);
         slope.resize(m);
         for (unsigned int i = 0; i < m; ++i)
           {
-            AssertThrow(std::isfinite(v[i]) && std::isfinite(v[2 * m + i]),
+            const unsigned int k = first[i];
+            if (direct[i])
+              {
+                AssertThrow(std::isfinite(v[k]),
+                            ExcMessage("The iterated linearisation: no gap "
+                                       "at a position off the obstacle."));
+                value[i]       = v[k];
+                unit_normal[i] = n[k];
+                slope[i]       = std::numeric_limits<double>::quiet_NaN();
+                continue;
+              }
+            AssertThrow(std::isfinite(v[k]) && std::isfinite(v[k + 2]),
                         ExcMessage("The iterated linearisation: a shifted "
                                    "point is still across the obstacle."));
-            value[i] = 3 * v[i] - 3 * v[m + i] + v[2 * m + i];
+            value[i] = 3 * v[k] - 3 * v[k + 1] + v[k + 2];
             // The slope of the gap along the normal, from the quadratic
             // through the three values: 1 for a consistent gap.
-            slope[i] = (-2.5 * v[i] + 4 * v[m + i] - 1.5 * v[2 * m + i]) /
-                       offset;
-            const Tensor<1, 3> e = 3 * n[i] - 3 * n[m + i] + n[2 * m + i];
+            slope[i] = (-2.5 * v[k] + 4 * v[k + 1] - 1.5 * v[k + 2]) / offset;
+            const Tensor<1, 3> e = 3 * n[k] - 3 * n[k + 1] + n[k + 2];
             unit_normal[i]       = e / e.norm();
           }
       };
@@ -2076,6 +2137,9 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         for (unsigned int i = 0; i < m; ++i)
           {
             n[i]       = n_all[act[i]];
+            AssertThrow(std::isfinite(a_all[act[i]]),
+                        ExcMessage("The analysis: an active cell whose gap "
+                                   "was not extrapolated."));
             B_model[i] = a_all[act[i]] * n[i];
             if (computational_domain.obstacle_is_sphere)
               {
@@ -2114,7 +2178,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                 nn[6 * i + 2 * be + sgn] = n[i];
               }
         std::vector<double> value, a_unused;
-        extrapolated_gap(variant, y, value, nn, a_unused);
+        extrapolated_gap(variant, y, value, nn, a_unused, least_threshold);
         for (unsigned int i = 0; i < m; ++i)
           for (unsigned int be = 0; be < 3; ++be)
             {
@@ -2239,7 +2303,13 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                   double penetration = 0;
                   if (step > 1)
                     {
-                      extrapolated_gap(variant, y, value, unit_normal, slope);
+                      extrapolated_gap(variant,
+                                       y,
+                                       value,
+                                       unit_normal,
+                                       slope,
+                                       std::max(least_threshold,
+                                                10 * last_change));
                       for (const double v : value)
                         penetration = std::max(penetration, -v);
                     }
