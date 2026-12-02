@@ -1,0 +1,22 @@
+#!/bin/bash
+# The reduced Kelvin contact case with the iterated linearisation (the
+# corner of the box, kappa = 5, as RUN_SCA/final/edge_k5 but with a coarser
+# obstacle and body, one indentation and eight iterations), for checking
+# that a change keeps the results and for timing it.
+#
+#   benchmarks/contact_regression/run.sh <label> [build directory]
+#
+# runs in RUN_SCA/regression/<label> (one process: the iteration needs it)
+# and writes the log to run.log there. Compare two runs with compare.py.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+label=${1:?usage: run.sh <label> [build directory]}
+build=$(cd "${2:-$root/build_sca}" && pwd)
+run="$root/RUN_SCA/regression/$label"
+mkdir -p "$run"
+cp "$here/parameters_bem_3.prm" "$run/"
+cd "$run"
+start=$(date +%s)
+"$build/bem_fma_3d" > run.log 2>&1
+echo "$label: $(( $(date +%s) - start )) s, $run"

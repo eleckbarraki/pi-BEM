@@ -18,6 +18,7 @@
 #include <array>
 #include <cstdlib>
 #include <iomanip>
+#include <sstream>
 
 #include "../include/half_space_contact.h"
 #include "../include/kelvin_collocation.h"
@@ -1337,9 +1338,12 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
 
       Timer timer;
       kelvin.assemble();
+      const double assembly_time = timer.wall_time();
       kelvin.factorize(dirichlet);
-      pcout << "Kelvin contact: assembled and factorised in "
-            << timer.wall_time() << " s" << std::endl;
+      pcout << "Kelvin contact: assembled in " << assembly_time
+            << " s, factorised in " << timer.wall_time() - assembly_time
+            << " s; assembled and factorised in " << timer.wall_time()
+            << " s" << std::endl;
 
       // Check: a uniform uniaxial stress E e along the push, u = eps (x - c),
       // eps = e (n n - nu (I - n n)), t = sigma n on the free cells, u on
@@ -1656,6 +1660,23 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       pcout << "Kelvin contact: responses along the axes in "
             << timer.wall_time() << " s" << std::endl;
 
+      // Cumulative wall times of the iteration, by part: the exact distance,
+      // the screened field (index 0 in the steps, 1 in the analysis of the
+      // converged states) with the number of points evaluated, the active
+      // set, the analysis as a whole, and the iteration as a whole.
+      const auto stopped = []() {
+        Timer t;
+        t.reset();
+        return t;
+      };
+      Timer                        exact_timer     = stopped();
+      std::array<Timer, 2>         field_timer     = {{stopped(), stopped()}};
+      std::array<unsigned long, 2> field_points    = {{0, 0}};
+      Timer                        signorini_timer = stopped();
+      Timer                        analysis_timer  = stopped();
+      Timer                        sca_timer;
+      unsigned int                 in_analysis = 0;
+
       // The gap of a variant and its unit normal at points y. Positions of
       // the iteration may lie slightly across the obstacle, where neither
       // the unsigned exact distance nor the one-sided screened field is the
@@ -1672,6 +1693,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         std::vector<Tensor<1, 3>> exact_n(m);
         value.resize(m);
         unit_normal.resize(m);
+        exact_timer.start();
         for (unsigned int i = 0; i < m; ++i)
           {
             const auto [d, q] = computational_domain.distance_to_surface(y[i]);
@@ -1680,12 +1702,16 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             value[i]          = d;
             unit_normal[i]    = exact_n[i];
           }
+        exact_timer.stop();
         if (variant == 0)
           return;
+        field_timer[in_analysis].start();
+        field_points[in_analysis] += m;
         const auto          field = distance.evaluate(y, true);
         std::vector<double> slope;
         if (variant == 4)
           slope = distance.boundary_slopes(closest);
+        field_timer[in_analysis].stop();
         for (unsigned int i = 0; i < m; ++i)
           {
             const double       g    = field[i].distance;
@@ -2007,6 +2033,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                                (unit_normal[i] * axis_response[a][j][i]);
                         matrix[i * n_candidates + j] = c;
                       }
+                  signorini_timer.start();
                   const auto solution = solve_signorini(
                     [&](const unsigned int i, const unsigned int j) {
                       return matrix[i * n_candidates + j];
@@ -2014,6 +2041,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                     gap,
                     areas,
                     false);
+                  signorini_timer.stop();
                   AssertThrow(solution.converged,
                               ExcMessage("The contact active set did not "
                                          "converge."));
@@ -2116,8 +2144,12 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                         }
                     observed_ratio = std::sqrt(num / den);
                   }
+              analysis_timer.start();
+              in_analysis = 1;
               const auto r = analyse(variant, u, unit_normal, slope, pressure,
                                      observed);
+              in_analysis = 0;
+              analysis_timer.stop();
               iterations << "# rates " << indentation << ' ' << names[variant]
                          << " model_radius " << r[0] << " model_along "
                          << r[1] << " measured_radius " << r[2]
@@ -2127,6 +2159,17 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                          << r[6] << '\n';
             }
         }
+      std::ostringstream timing;
+      timing << "iteration " << sca_timer.wall_time()
+             << " s: exact distance " << exact_timer.wall_time()
+             << " s, screened field in the steps "
+             << field_timer[0].wall_time() << " s (" << field_points[0]
+             << " points), active set " << signorini_timer.wall_time()
+             << " s, analysis " << analysis_timer.wall_time()
+             << " s (of which screened field " << field_timer[1].wall_time()
+             << " s, " << field_points[1] << " points)";
+      pcout << "Kelvin contact: " << timing.str() << std::endl;
+      iterations << "# timing " << timing.str() << '\n';
     }
 }
 
