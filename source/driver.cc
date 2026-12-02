@@ -1396,24 +1396,57 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
           approach_gap[k] = exact_normal[k] * moved[candidates[k]];
           areas[k]        = kelvin.area(candidates[k]);
         }
-      const auto response =
-        kelvin.responses(candidates, exact_normal, candidates);
-      std::vector<double> compliance(n_candidates * n_candidates);
-      for (unsigned int j = 0; j < n_candidates; ++j)
-        for (unsigned int i = 0; i < n_candidates; ++i)
-          compliance[i * n_candidates + j] = exact_normal[i] * response[j][i];
+      // The iterated linearisation needs the displacements of the
+      // candidates under unit pressures along the axes, which give the
+      // compliance under any directions by linearity: with it, both
+      // compliances below come from them, three solves with as many
+      // right-hand sides as candidates instead of five; without it, each
+      // comes from a solve under its own directions.
+      std::array<std::vector<std::vector<Tensor<1, 3>>>, 3> axis_response;
+      if (linearisation_iterations > 0)
+        {
+          for (unsigned int a = 0; a < 3; ++a)
+            {
+              Tensor<1, 3> axis;
+              axis[a]          = 1;
+              axis_response[a] = kelvin.responses(
+                candidates,
+                std::vector<Tensor<1, 3>>(n_candidates, axis),
+                candidates);
+            }
+          pcout << "Kelvin contact: responses along the axes in "
+                << timer.wall_time() << " s" << std::endl;
+        }
+      // The normal displacements of the candidates under unit pressures
+      // along the directions n: C_ij = n_i . u_i(p_j = 1).
+      const auto compliance_along = [&](const std::vector<Tensor<1, 3>> &n) {
+        std::vector<double> matrix(n_candidates * n_candidates);
+        if (linearisation_iterations > 0)
+          for (unsigned int j = 0; j < n_candidates; ++j)
+            for (unsigned int i = 0; i < n_candidates; ++i)
+              {
+                double c = 0;
+                for (unsigned int a = 0; a < 3; ++a)
+                  c += n[j][a] * (n[i] * axis_response[a][j][i]);
+                matrix[i * n_candidates + j] = c;
+              }
+        else
+          {
+            const auto response = kelvin.responses(candidates, n, candidates);
+            for (unsigned int j = 0; j < n_candidates; ++j)
+              for (unsigned int i = 0; i < n_candidates; ++i)
+                matrix[i * n_candidates + j] = n[i] * response[j][i];
+          }
+        return matrix;
+      };
+      const std::vector<double> compliance = compliance_along(exact_normal);
       // Strategy B: the pressure along the normal of each cell from the
       // screened field, and the gap measured along it.
       std::vector<double> field_approach_gap(n_candidates);
       for (unsigned int k = 0; k < n_candidates; ++k)
         field_approach_gap[k] = field_normal[k] * moved[candidates[k]];
-      const auto field_response =
-        kelvin.responses(candidates, field_normal, candidates);
-      std::vector<double> field_compliance(n_candidates * n_candidates);
-      for (unsigned int j = 0; j < n_candidates; ++j)
-        for (unsigned int i = 0; i < n_candidates; ++i)
-          field_compliance[i * n_candidates + j] =
-            field_normal[i] * field_response[j][i];
+      const std::vector<double> field_compliance =
+        compliance_along(field_normal);
       pcout << "Kelvin contact: compliance of the candidate cells in "
             << timer.wall_time() << " s" << std::endl;
 
@@ -1646,19 +1679,6 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                   ExcMessage("The iterated linearisation evaluates the "
                              "screened field, a collective call, on the "
                              "first process only: run on one process."));
-      // The displacements of the candidates under unit pressures along the
-      // axes: under any directions by linearity.
-      std::array<std::vector<std::vector<Tensor<1, 3>>>, 3> axis_response;
-      for (unsigned int a = 0; a < 3; ++a)
-        {
-          Tensor<1, 3> axis;
-          axis[a] = 1;
-          axis_response[a] = kelvin.responses(
-            candidates, std::vector<Tensor<1, 3>>(n_candidates, axis),
-            candidates);
-        }
-      pcout << "Kelvin contact: responses along the axes in "
-            << timer.wall_time() << " s" << std::endl;
 
       // Cumulative wall times of the iteration, by part: the exact distance,
       // the screened field (index 0 in the steps, 1 in the analysis of the
