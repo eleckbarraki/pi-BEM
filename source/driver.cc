@@ -1292,10 +1292,10 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       std::vector<Tensor<1, 3>> exact_normal(n_candidates);
       std::vector<Point<3>>     closest_points(n_candidates);
       double                    largest_gap_error = 0, largest_angle = 0;
+      const auto to_obstacle = computational_domain.distance_to_surface(points);
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
-          const auto [d, closest] =
-            computational_domain.distance_to_surface(points[k]);
+          const auto [d, closest] = to_obstacle[k];
           exact[k]          = d;
           exact_normal[k]   = (points[k] - closest) / d;
           closest_points[k] = closest;
@@ -1725,9 +1725,10 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         value.resize(m);
         unit_normal.resize(m);
         exact_timer.start();
+        const auto to_obstacle = computational_domain.distance_to_surface(y);
         for (unsigned int i = 0; i < m; ++i)
           {
-            const auto [d, q] = computational_domain.distance_to_surface(y[i]);
+            const auto [d, q] = to_obstacle[i];
             closest[i]        = q;
             exact_n[i]        = (y[i] - q) / d;
             value[i]          = d;
