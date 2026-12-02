@@ -8,6 +8,7 @@
 #
 # runs in RUN_SCA/regression/<label> (one process: the iteration needs it)
 # and writes the log to run.log there. Compare two runs with compare.py.
+# THREADS sets the threads (8 by default), PRM another parameter file.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -17,7 +18,7 @@ build=$(cd "${2:-$root/build_sca}" && pwd)
 threads=${THREADS:-8}
 run="$root/RUN_SCA/regression/$label"
 mkdir -p "$run"
-cp "$here/parameters_bem_3.prm" "$run/"
+cp "${PRM:-$here/parameters_bem_3.prm}" "$run/parameters_bem_3.prm"
 cd "$run"
 start=$(date +%s)
 "$build/bem_fma_3d" "$threads" > run.log 2>&1

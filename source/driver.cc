@@ -229,6 +229,16 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "kelvin: the iteration stops when the largest change of "
                       "a candidate displacement is below this fraction of "
                       "the largest indentation.");
+    prm.declare_entry(
+      "Linearisation analysis",
+      "true",
+      Patterns::Bool(),
+      "kelvin: at each converged state of the iteration, the spectral radius "
+      "of the linearised iteration from the model and from central "
+      "differences of the gap and of its normal (the \"# rates\" lines of "
+      "_kelvin_iterations.txt). It evaluates the gap at 18 points per active "
+      "cell, about as much as the iteration itself; false: only the "
+      "observed ratio of the corrections.");
   }
   prm.leave_subsection();
 }
@@ -287,6 +297,7 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     write_contact_fields      = prm.get_bool("Write fields");
     linearisation_iterations  = prm.get_integer("Linearisation iterations");
     linearisation_tolerance   = prm.get_double("Linearisation tolerance");
+    linearisation_analysis    = prm.get_bool("Linearisation analysis");
   }
   prm.leave_subsection();
 
@@ -2179,6 +2190,13 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                         }
                     observed_ratio = std::sqrt(num / den);
                   }
+              if (!linearisation_analysis)
+                {
+                  iterations << "# rates " << indentation << ' '
+                             << names[variant] << " observed "
+                             << observed_ratio << '\n';
+                  continue;
+                }
               analysis_timer.start();
               in_analysis = 1;
               const auto r = analyse(variant, u, unit_normal, slope, pressure,
