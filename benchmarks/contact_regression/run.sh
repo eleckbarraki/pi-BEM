@@ -1,7 +1,8 @@
 #!/bin/bash
 # The reduced Kelvin contact case with the iterated linearisation (the
 # corner of the box, kappa = 5, as RUN_SCA/final/edge_k5 but with a coarser
-# obstacle and body, one indentation and eight iterations), for checking
+# obstacle and body, one indentation and eight iterations, the obstacle
+# BEM by the Galerkin FMM), for checking
 # that a change keeps the results and for timing it.
 #
 #   benchmarks/contact_regression/run.sh <label> [build directory]

@@ -2,7 +2,7 @@
 # ---------------------
 subsection BEMFMA<3>
   subsection FMA Params
-    set FMA Truncation Order                  = 6
+    set FMA Truncation Order                  = 10
     set Granularity for TBB simple for cycles = 10
   end
 
@@ -21,7 +21,7 @@ subsection BEMProblem<3>
   set Exact geometry = false
   set Exact geometry source = manifold
   set Mapping Type                    = Q
-  set Preconditioner                  = BlockJacobi
+  set Preconditioner                  = PatchSchwarz
   set Calderon stabilization          = 1.0
   set Calderon dual bubble scaling    = 1.0
   set Galerkin component RHS diagnostics = false
@@ -42,7 +42,7 @@ subsection BEMProblem<3>
   # Galerkin - see the notes; it is left here as a switch, not as a
   # working alternative.
   set Gradient recovery               = weak
-  set Solution method                 = Direct
+  set Solution method                 = FMA
   set Linear solver                   = CG
   set MUMPS ordering                  = QAMD
   set Boundary integral formulation   = galerkin
