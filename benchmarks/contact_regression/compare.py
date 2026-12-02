@@ -6,9 +6,20 @@
 Reads the tables of the Kelvin contact (*_kelvin_contact.txt, the rows of
 *_kelvin_iterations.txt and their "# rates" lines) and reports the largest
 difference of the numeric fields, relative to the largest magnitude of
-their column; timing lines are skipped. Exits with 1 when a
-difference exceeds the tolerance (default 1e-10), or when the tables do not
+their column; timing lines are skipped. The lengths of the iteration table
+(displacement change, penetration, normal and tangential change), which
+converge to round-off, are measured against the indentation as well. Exits
+with 1 when a difference exceeds the tolerance, or when the tables do not
 have the same rows.
+
+The default tolerance, 0, asks for bit-identical results: for changes that
+only reorganise the computation. Changes that reorder floating-point
+operations agree to round-off only; 1e-8 is a suitable tolerance there
+(the force relative to the exact gap is itself a difference of forces, and
+loses a few digits). The "# rates" lines then get a tolerance of at least
+1e-3 of their own: ratios of corrections and finite differences of the
+normal field at a converged state, which are themselves at round-off,
+amplify a perturbation of 1e-14 in the state to 1e-4.
 """
 import glob
 import os
@@ -37,6 +48,11 @@ def rows(path):
     return out
 
 
+# Columns of the data rows of _kelvin_iterations.txt that are lengths: the
+# largest displacement change, penetration, normal and tangential change.
+ITERATION_LENGTHS = (7, 8, 9, 10)
+
+
 def compare(a_path, b_path):
     """The largest difference of a numeric field, relative to the largest
     magnitude of its column (rows of the same kind, data or rates), and
@@ -45,6 +61,8 @@ def compare(a_path, b_path):
     a, b = rows(a_path), rows(b_path)
     if len(a) != len(b):
         return None, f"{len(a)} rows against {len(b)}"
+    lengths = ITERATION_LENGTHS if a_path.endswith("_kelvin_iterations.txt") \
+        else ()
     scale = {}
     for ra, rb in zip(a, b):
         if len(ra) != len(rb):
@@ -55,7 +73,10 @@ def compare(a_path, b_path):
             if xa is not None and xb is not None:
                 key = (kind, c)
                 scale[key] = max(scale.get(key, 0.0), abs(xa), abs(xb))
-    worst, where = 0.0, ""
+                # The indentation, first field of a data row.
+                if not kind and c in lengths:
+                    scale[key] = max(scale[key], abs(float(ra[0])))
+    worst, where = [0.0, 0.0], ["", ""]
     for k, (ra, rb) in enumerate(zip(a, b)):
         kind = ra[0] == "#"
         for c, (ta, tb) in enumerate(zip(ra, rb)):
@@ -65,8 +86,9 @@ def compare(a_path, b_path):
                     return None, f"row {k}, field {c}: {ta} against {tb}"
                 continue
             d = abs(xa - xb) / max(scale[(kind, c)], 1e-300)
-            if d > worst:
-                worst, where = d, f"row {k}, field {c}: {ta} against {tb}"
+            if d > worst[kind]:
+                worst[kind] = d
+                where[kind] = f"row {k}, field {c}: {ta} against {tb}"
     return worst, where
 
 
@@ -74,7 +96,7 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     ref, new = sys.argv[1], sys.argv[2]
-    tolerance = float(sys.argv[3]) if len(sys.argv) > 3 else 1e-10
+    tolerance = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
     failed = False
     for pattern in ("*_kelvin_contact.txt", "*_kelvin_iterations.txt"):
         for a_path in sorted(glob.glob(os.path.join(ref, pattern))):
@@ -88,11 +110,18 @@ def main():
             if worst is None:
                 print(f"{name}: different tables, {where}")
                 failed = True
-            else:
-                flag = "ok" if worst <= tolerance else "DIFFERENT"
-                print(f"{name}: largest relative difference {worst:.3e} "
-                      f"({flag}{', ' + where if worst > 0 else ''})")
-                failed |= worst > tolerance
+                continue
+            rates_tolerance = tolerance if tolerance == 0 else \
+                max(tolerance, 1e-3)
+            for kind, label, limit in ((0, "", tolerance),
+                                       (1, " (rates)", rates_tolerance)):
+                if kind == 1 and not any(where):
+                    continue
+                flag = "ok" if worst[kind] <= limit else "DIFFERENT"
+                detail = ", " + where[kind] if worst[kind] > 0 else ""
+                print(f"{name}{label}: largest relative difference "
+                      f"{worst[kind]:.3e} ({flag}{detail})")
+                failed |= worst[kind] > limit
     sys.exit(1 if failed else 0)
 
 

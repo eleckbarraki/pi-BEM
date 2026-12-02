@@ -1999,7 +1999,22 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
               std::vector<Tensor<1, 3>> u(n_candidates);
               std::vector<double>       value;
               std::vector<Tensor<1, 3>> unit_normal;
-              gap_at(variant, points, value, unit_normal);
+              // The gap at the cell centres, gap_at(variant, points) from the
+              // values of the one-step study: the exact distance, the screened
+              // field and the boundary slopes there.
+              value.resize(n_candidates);
+              unit_normal.resize(n_candidates);
+              for (unsigned int k = 0; k < n_candidates; ++k)
+                {
+                  const double       g    = screened[k].distance;
+                  const Tensor<1, 3> grad = screened[k].distance_gradient;
+                  value[k]       = variant == 0 ? exact[k] :
+                                   variant == 3 ? g / grad.norm() :
+                                   variant == 4 ? g / slopes[k] :
+                                                  g;
+                  unit_normal[k] = variant <= 1 ? exact_normal[k] :
+                                                  grad / grad.norm();
+                }
               std::vector<double> matrix(n_candidates * n_candidates);
               std::vector<double> gap(n_candidates);
               std::vector<bool>   active(n_candidates, false);
