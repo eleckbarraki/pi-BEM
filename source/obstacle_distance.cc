@@ -2,6 +2,7 @@
 
 #include <deal.II/base/exceptions.h>
 #include <deal.II/base/mpi.h>
+#include <deal.II/base/parallel.h>
 #include <deal.II/base/quadrature_lib.h>
 
 #include <deal.II/fe/fe_values.h>
@@ -152,18 +153,31 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points,
       // The point is off the surface: the double layer is taken without
       // the subtraction of the trace at x (trace_at_x = 0), which is
       // D phi (x) of the screened kernel.
+      // The points of this process, i = rank + k n_ranks, in threads: each
+      // point is integrated on its own, so the result does not depend on
+      // the threads.
       evaluator->set_gradients(gradients != nullptr);
       std::vector<double> gradient(gradients != nullptr ? 3 * n : 0, 0.);
-      for (unsigned int i = rank; i < n; i += n_ranks)
-        {
-          const auto values =
-            evaluator->evaluate(points[i], Tensor<1, 3>(), 0.);
-          potential[i] = sigma * (values.single_layer - values.double_layer);
-          if (gradients != nullptr)
-            for (unsigned int d = 0; d < 3; ++d)
-              gradient[3 * i + d] = sigma * (values.single_layer_gradient[d] -
-                                             values.double_layer_gradient[d]);
-        }
+      const unsigned int  n_mine = rank < n ? (n - rank - 1) / n_ranks + 1 : 0;
+      parallel::apply_to_subranges(
+        0u,
+        n_mine,
+        [&](const unsigned int begin, const unsigned int end) {
+          for (unsigned int k = begin; k < end; ++k)
+            {
+              const unsigned int i = rank + k * n_ranks;
+              const auto         values =
+                evaluator->evaluate(points[i], Tensor<1, 3>(), 0.);
+              potential[i] =
+                sigma * (values.single_layer - values.double_layer);
+              if (gradients != nullptr)
+                for (unsigned int d = 0; d < 3; ++d)
+                  gradient[3 * i + d] =
+                    sigma * (values.single_layer_gradient[d] -
+                             values.double_layer_gradient[d]);
+            }
+        },
+        1);
       evaluator->set_gradients(false);
       MPI_Allreduce(
         MPI_IN_PLACE, potential.data(), n, MPI_DOUBLE, MPI_SUM, comm);
@@ -198,26 +212,37 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points,
   std::vector<double> far;
   fmm.evaluate(q, d, far);
 
-  // The near cells: out the point sums, in the accurate integrals.
-  for (unsigned int i = rank; i < n; i += n_ranks)
-    {
-      const Point<3>                 &x    = points[i];
-      const std::vector<unsigned int> near = near_cells(x);
-      double                          sum  = 0;
-      for (const unsigned int c : near)
-        for (unsigned int s = first_source[c]; s < first_source[c + 1]; ++s)
-          {
-            const Tensor<1, 3> r      = x - sources[s];
-            const double       length = r.norm();
-            const double       decay  = std::exp(-kappa * length);
-            sum += charges[s] * decay / length +
-                   (dipoles[s] * r) * (1 + kappa * length) * decay /
-                     (length * length * length);
-          }
-      const auto values = evaluator->evaluate(x, Tensor<1, 3>(), 0., near);
-      potential[i] =
-        sigma * (far[m + i] - sum + values.single_layer - values.double_layer);
-    }
+  // The near cells: out the point sums, in the accurate integrals. The
+  // points of this process in threads, as in the direct way.
+  const unsigned int n_mine = rank < n ? (n - rank - 1) / n_ranks + 1 : 0;
+  parallel::apply_to_subranges(
+    0u,
+    n_mine,
+    [&](const unsigned int begin, const unsigned int end) {
+      for (unsigned int k = begin; k < end; ++k)
+        {
+          const unsigned int              i    = rank + k * n_ranks;
+          const Point<3>                 &x    = points[i];
+          const std::vector<unsigned int> near = near_cells(x);
+          double                          sum  = 0;
+          for (const unsigned int c : near)
+            for (unsigned int s = first_source[c]; s < first_source[c + 1];
+                 ++s)
+              {
+                const Tensor<1, 3> r      = x - sources[s];
+                const double       length = r.norm();
+                const double       decay  = std::exp(-kappa * length);
+                sum += charges[s] * decay / length +
+                       (dipoles[s] * r) * (1 + kappa * length) * decay /
+                         (length * length * length);
+              }
+          const auto values =
+            evaluator->evaluate(x, Tensor<1, 3>(), 0., near);
+          potential[i] = sigma * (far[m + i] - sum + values.single_layer -
+                                  values.double_layer);
+        }
+    },
+    1);
   MPI_Allreduce(MPI_IN_PLACE, potential.data(), n, MPI_DOUBLE, MPI_SUM, comm);
   return potential;
 }

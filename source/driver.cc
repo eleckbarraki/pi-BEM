@@ -2,6 +2,8 @@
 
 #include <deal.II/base/timer.h>
 
+#include <deal.II/lac/lapack_full_matrix.h>
+
 #include <deal.II/dofs/dof_handler.h>
 
 #include <deal.II/fe/fe_q.h>
@@ -13,7 +15,11 @@
 
 #include <sys/time.h>
 
+#include <array>
+#include <cstdlib>
 #include <iomanip>
+#include <limits>
+#include <sstream>
 
 #include "../include/half_space_contact.h"
 #include "../include/kelvin_collocation.h"
@@ -134,13 +140,28 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       Patterns::Integer(1),
                       "Truncation order of the multipole expansions of the "
                       "fmm evaluation.");
-    prm.declare_entry("Near quadrature order",
-                      "24",
-                      Patterns::Integer(2),
-                      "Gauss points in each direction of the Duffy rules "
-                      "on the panels near a point; 24 keeps the relative "
-                      "error of d_kappa near 1e-5 down to 1e-3 of the cell "
-                      "size, where 12 loses two digits.");
+    prm.declare_entry(
+      "Near quadrature order",
+      "adaptive",
+      Patterns::Anything(),
+      "Gauss points in each direction of the Duffy rules on the panels near "
+      "a point. adaptive: by panel, from the ratio of its distance from the "
+      "point to its diameter, 48 points below 0.1 down to 24 from 0.3: the "
+      "accuracy of 48 everywhere (d_kappa within about 1e-12 and its "
+      "gradient within 1e-9 from heights of a few hundredths of the cells "
+      "up), at 0.6 of its cost "
+      "(SurfacePotentialEvaluator::near_quadrature_order); a "
+      "number: that order on every panel.");
+    prm.declare_entry(
+      "Near quadrature study",
+      "",
+      Patterns::List(Patterns::Anything()),
+      "Orders of the Duffy rules to compare (numbers, or adaptive), the "
+      "highest the reference: "
+      "d_kappa and its gradient at points above the obstacle where the "
+      "body may touch it, at distances from 1e-4 to 3e-2, with the time "
+      "per point (<Output file name>_near_quadrature.txt), before the "
+      "contact study, which is then skipped. Empty: no study.");
     prm.declare_entry("Probe points",
                       "25",
                       Patterns::Integer(0),
@@ -208,6 +229,45 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       ".csv) and, for every indentation, the displacement of every cell with "
       "the exact gap and the pressures of all the variants "
       "(_kelvin_state_<k>.csv), for visualisation.");
+    prm.declare_entry(
+      "Linearisation iterations",
+      "0",
+      Patterns::Integer(0),
+      "kelvin: after the one-step study, iterate the consistent "
+      "linearisation of every gap variant at most this many times: move the "
+      "candidate cells by the computed displacement, evaluate the gap and "
+      "its normal there, solve the linearised contact again "
+      "(<Output file name>_kelvin_iterations.txt). Zero: one step only. "
+      "Needs one process.");
+    prm.declare_entry("Linearisation tolerance",
+                      "1e-10",
+                      Patterns::Double(0),
+                      "kelvin: the iteration stops when the largest change of "
+                      "a candidate displacement is below this fraction of "
+                      "the largest indentation.");
+    prm.declare_entry(
+      "Linearisation extrapolation",
+      "selective",
+      Patterns::Selection("selective|always"),
+      "kelvin: the gap of the iteration at a position is extrapolated along "
+      "the normal from three points outside, at 1, 2 and 3 times half the "
+      "largest indentation, so that positions slightly across the obstacle "
+      "are handled. always: at every position; selective: only at the "
+      "positions closer to the obstacle than ten times the last change of "
+      "the displacements, and at least a tenth of that half, or on the "
+      "wrong side of their normal; the others, of cells that stay "
+      "inactive, are measured where they are, which leaves the contact "
+      "unchanged.");
+    prm.declare_entry(
+      "Linearisation analysis",
+      "false",
+      Patterns::Bool(),
+      "kelvin: at each converged state of the iteration, the spectral radius "
+      "of the linearised iteration from the model and from central "
+      "differences of the gap and of its normal (the \"# rates\" lines of "
+      "_kelvin_iterations.txt). It evaluates the gap at 18 points per active "
+      "cell, about as much as the iteration itself, so it is off by "
+      "default; false: only the observed ratio of the corrections.");
   }
   prm.leave_subsection();
 }
@@ -245,7 +305,21 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     body_refinement_level = prm.get_integer("Body refinement level");
     contact_band          = prm.get_double("Contact band");
     probe_points          = prm.get_integer("Probe points");
-    near_quadrature_order = prm.get_integer("Near quadrature order");
+    // An order, or 0 for adaptive.
+    const auto order_of = [](const std::string &text) {
+      if (text == "adaptive")
+        return 0U;
+      const int order = Utilities::string_to_int(text);
+      AssertThrow(order >= 2,
+                  ExcMessage("A Near quadrature order is adaptive or at "
+                             "least 2."));
+      return static_cast<unsigned int>(order);
+    };
+    near_quadrature_order = order_of(prm.get("Near quadrature order"));
+    near_quadrature_study_orders.clear();
+    for (const auto &order :
+         Utilities::split_string_list(prm.get("Near quadrature study")))
+      near_quadrature_study_orders.push_back(order_of(order));
     distance_evaluation   = prm.get("Evaluation");
     distance_fmm_order    = prm.get_integer("FMM order");
   }
@@ -264,6 +338,11 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     contact_refinement_radius = prm.get_double("Contact refinement radius");
     cap_height                = prm.get_double("Cap height");
     write_contact_fields      = prm.get_bool("Write fields");
+    linearisation_iterations  = prm.get_integer("Linearisation iterations");
+    linearisation_tolerance   = prm.get_double("Linearisation tolerance");
+    linearisation_analysis    = prm.get_bool("Linearisation analysis");
+    selective_extrapolation =
+      prm.get("Linearisation extrapolation") == "selective";
   }
   prm.leave_subsection();
 
@@ -931,6 +1010,16 @@ Driver<dim>::obstacle_distance_study()
             }
         }
 
+      if (!near_quadrature_study_orders.empty())
+        {
+          near_quadrature_study(*bem_problem.mapping,
+                                bem_problem.dh,
+                                geometry_degree,
+                                trace,
+                                flux,
+                                kappa);
+          return;
+        }
       if (!contact_indentations.empty())
         {
           if (elastic_model == "kelvin")
@@ -940,6 +1029,141 @@ Driver<dim>::obstacle_distance_study()
         }
     }
 }
+
+template <int dim>
+void
+Driver<dim>::near_quadrature_study(const Mapping<2, 3>    &mapping,
+                                   const DoFHandler<2, 3> &dof_handler,
+                                   const unsigned int      geometry_degree,
+                                   const Vector<double>   &trace,
+                                   const Vector<double>   &flux,
+                                   const double            kappa)
+{
+  if constexpr (dim != 3)
+    {
+      (void)mapping, (void)dof_handler, (void)geometry_degree, (void)trace,
+        (void)flux, (void)kappa;
+      AssertThrow(false, ExcMessage("The near quadrature study is 3d only."));
+    }
+  else
+    {
+      AssertThrow(computational_domain.body_is_sphere,
+                  ExcMessage("The near quadrature study needs a spherical "
+                             "body."));
+      AssertThrow(!contact_indentations.empty(),
+                  ExcMessage("The near quadrature study takes its region "
+                             "from the Contact Indentations."));
+      const Point<3> centre = computational_domain.body_sphere_centre;
+      const double   radius = computational_domain.body_sphere_radius;
+      const double   reference =
+        computational_domain.distance_to_surface(centre).first - radius;
+      const double hertz   = hertz_radius();
+      const double largest = *std::max_element(contact_indentations.begin(),
+                                               contact_indentations.end());
+      const double reach   = 1.4 * std::sqrt(hertz * largest);
+
+      // Points of the sphere where it may touch, as the candidate cells of
+      // the Kelvin contact: Fibonacci directions, at most 300 of them.
+      std::vector<Point<3>> on_sphere;
+      const unsigned int    n_directions = 200000;
+      for (unsigned int k = 0; k < n_directions; ++k)
+        {
+          const double z   = 1 - (2. * k + 1) / n_directions;
+          const double rho = std::sqrt(1 - z * z);
+          const double phi = k * numbers::PI * (3 - std::sqrt(5.));
+          const Point<3> x =
+            centre +
+            radius * Point<3>(rho * std::cos(phi), rho * std::sin(phi), z);
+          if (computational_domain.distance_to_surface(x).first - reference <
+              reach * reach / (2 * hertz))
+            on_sphere.push_back(x);
+        }
+      AssertThrow(!on_sphere.empty(),
+                  ExcMessage("No point of the sphere near the obstacle."));
+      const unsigned int stride = (on_sphere.size() + 299) / 300;
+      std::vector<Point<3>> lateral;
+      for (unsigned int k = 0; k < on_sphere.size(); k += stride)
+        lateral.push_back(on_sphere[k]);
+
+      // Above the closest point of the obstacle, along the normal there.
+      const std::array<double, 6> heights{{1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2}};
+      const auto                  to_obstacle =
+        computational_domain.distance_to_surface(lateral);
+      std::vector<Point<3>> points;
+      for (const double t : heights)
+        for (unsigned int k = 0; k < lateral.size(); ++k)
+          {
+            const auto &[d, q] = to_obstacle[k];
+            points.push_back(q + t / d * (lateral[k] - q));
+          }
+      const unsigned int m = lateral.size();
+
+      std::vector<unsigned int> orders = near_quadrature_study_orders;
+      std::sort(orders.begin(), orders.end());
+      std::vector<std::vector<ObstacleDistance::Value>> values;
+      std::vector<double>                               seconds;
+      for (const unsigned int order : orders)
+        {
+          ObstacleDistance::AdditionalData data;
+          data.duffy_order = order;
+          const ObstacleDistance distance(mapping,
+                                          dof_handler,
+                                          geometry_degree,
+                                          trace,
+                                          flux,
+                                          kappa,
+                                          mpi_communicator,
+                                          data);
+          Timer timer;
+          values.push_back(distance.evaluate(points, true));
+          seconds.push_back(timer.wall_time());
+        }
+
+      // Against the highest order, by height: the largest differences of
+      // d_kappa, absolute and relative to the height, and of its gradient.
+      const auto &best = values.back();
+      std::ostringstream table;
+      table << "# kappa " << kappa << ", " << m << " points of the sphere "
+            << "within " << reach << " of a contact, at " << heights.size()
+            << " heights above the obstacle; against order " << orders.back()
+            << " (order 0: adaptive)"
+            << "\n# order seconds_per_point height max_abs_error_d "
+            << "max_rel_error_d max_error_grad_d non_finite\n"
+            << std::setprecision(4);
+      for (unsigned int o = 0; o < orders.size(); ++o)
+        for (unsigned int h = 0; h < heights.size(); ++h)
+          {
+            double       error = 0, relative = 0, gradient = 0;
+            unsigned int non_finite = 0;
+            for (unsigned int k = 0; k < m; ++k)
+              {
+                const auto &a = values[o][h * m + k];
+                const auto &b = best[h * m + k];
+                if (!std::isfinite(a.distance) || !std::isfinite(b.distance))
+                  {
+                    ++non_finite;
+                    continue;
+                  }
+                const double e = std::abs(a.distance - b.distance);
+                error          = std::max(error, e);
+                relative       = std::max(relative, e / heights[h]);
+                gradient       = std::max(
+                  gradient, (a.distance_gradient - b.distance_gradient).norm());
+              }
+            table << orders[o] << ' ' << seconds[o] / points.size() << ' '
+                  << heights[h] << ' ' << error << ' ' << relative << ' '
+                  << gradient << ' ' << non_finite << '\n';
+          }
+      pcout << "Near quadrature study:\n" << table.str() << std::flush;
+      if (this_mpi_process == 0)
+        {
+          std::ofstream out(boundary_conditions.output_file_name +
+                            "_near_quadrature.txt");
+          out << table.str();
+        }
+    }
+}
+
 
 template <int dim>
 double
@@ -1198,16 +1422,70 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       for (unsigned int k = 0; k < n_candidates; ++k)
         field_normal[k] =
           screened[k].distance_gradient / screened[k].distance_gradient.norm();
+      // Diagnostic (environment SCA_PROBE): the screened field along
+      // segments tangent to the obstacle at the first contact point, at the
+      // distances delta, 2 delta, 3 delta used by the iterated
+      // linearisation, short (to see roughness below the cell size) and long
+      // (across cells); written to <name>_probe.csv, then the study stops.
+      if (std::getenv("SCA_PROBE") != nullptr)
+        {
+          const double largest_indentation =
+            *std::max_element(contact_indentations.begin(),
+                              contact_indentations.end());
+          const double delta = 0.5 * largest_indentation;
+          Tensor<1, 3> tangent =
+            cross_product_3d(normal, std::abs(normal[0]) < 0.9 ?
+                                       Tensor<1, 3>({1., 0., 0.}) :
+                                       Tensor<1, 3>({0., 1., 0.}));
+          tangent /= tangent.norm();
+          const unsigned int    n_probe = 2001;
+          const double          lengths[2] = {2e-4, 5e-2};
+          std::vector<Point<3>> probe;
+          for (unsigned int l = 0; l < 2; ++l)
+            for (unsigned int j = 1; j <= 3; ++j)
+              for (unsigned int i = 0; i < n_probe; ++i)
+                {
+                  const double t =
+                    lengths[l] * (2. * i / (n_probe - 1) - 1.);
+                  probe.push_back(on_obstacle + j * delta * normal +
+                                  t * tangent);
+                }
+          const auto values = distance.evaluate(probe, true);
+          if (this_mpi_process == 0)
+            {
+              std::ofstream out(name + "_probe.csv");
+              out << "line,distance,t,x,y,z,phi,d,gx,gy,gz\n"
+                  << std::setprecision(17);
+              unsigned int k = 0;
+              for (unsigned int l = 0; l < 2; ++l)
+                for (unsigned int j = 1; j <= 3; ++j)
+                  for (unsigned int i = 0; i < n_probe; ++i, ++k)
+                    {
+                      const double t =
+                        lengths[l] * (2. * i / (n_probe - 1) - 1.);
+                      out << l << ',' << j * delta << ',' << t << ','
+                          << probe[k][0] << ',' << probe[k][1] << ','
+                          << probe[k][2] << ',' << values[k].potential << ','
+                          << values[k].distance << ','
+                          << values[k].distance_gradient[0] << ','
+                          << values[k].distance_gradient[1] << ','
+                          << values[k].distance_gradient[2] << '\n';
+                    }
+            }
+          pcout << "Kelvin contact: probe written, stopping (SCA_PROBE)"
+                << std::endl;
+          return;
+        }
       // The exact gap and the exact obstacle normal at each cell, from its
       // closest point of the obstacle (Strategy A on a curved obstacle).
       std::vector<double>       exact(n_candidates);
       std::vector<Tensor<1, 3>> exact_normal(n_candidates);
       std::vector<Point<3>>     closest_points(n_candidates);
       double                    largest_gap_error = 0, largest_angle = 0;
+      const auto to_obstacle = computational_domain.distance_to_surface(points);
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
-          const auto [d, closest] =
-            computational_domain.distance_to_surface(points[k]);
+          const auto [d, closest] = to_obstacle[k];
           exact[k]          = d;
           exact_normal[k]   = (points[k] - closest) / d;
           closest_points[k] = closest;
@@ -1261,9 +1539,12 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
 
       Timer timer;
       kelvin.assemble();
+      const double assembly_time = timer.wall_time();
       kelvin.factorize(dirichlet);
-      pcout << "Kelvin contact: assembled and factorised in "
-            << timer.wall_time() << " s" << std::endl;
+      pcout << "Kelvin contact: assembled in " << assembly_time
+            << " s, factorised in " << timer.wall_time() - assembly_time
+            << " s; assembled and factorised in " << timer.wall_time()
+            << " s" << std::endl;
 
       // Check: a uniform uniaxial stress E e along the push, u = eps (x - c),
       // eps = e (n n - nu (I - n n)), t = sigma n on the free cells, u on
@@ -1316,24 +1597,57 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
           approach_gap[k] = exact_normal[k] * moved[candidates[k]];
           areas[k]        = kelvin.area(candidates[k]);
         }
-      const auto response =
-        kelvin.responses(candidates, exact_normal, candidates);
-      std::vector<double> compliance(n_candidates * n_candidates);
-      for (unsigned int j = 0; j < n_candidates; ++j)
-        for (unsigned int i = 0; i < n_candidates; ++i)
-          compliance[i * n_candidates + j] = exact_normal[i] * response[j][i];
+      // The iterated linearisation needs the displacements of the
+      // candidates under unit pressures along the axes, which give the
+      // compliance under any directions by linearity: with it, both
+      // compliances below come from them, three solves with as many
+      // right-hand sides as candidates instead of five; without it, each
+      // comes from a solve under its own directions.
+      std::array<std::vector<std::vector<Tensor<1, 3>>>, 3> axis_response;
+      if (linearisation_iterations > 0)
+        {
+          for (unsigned int a = 0; a < 3; ++a)
+            {
+              Tensor<1, 3> axis;
+              axis[a]          = 1;
+              axis_response[a] = kelvin.responses(
+                candidates,
+                std::vector<Tensor<1, 3>>(n_candidates, axis),
+                candidates);
+            }
+          pcout << "Kelvin contact: responses along the axes in "
+                << timer.wall_time() << " s" << std::endl;
+        }
+      // The normal displacements of the candidates under unit pressures
+      // along the directions n: C_ij = n_i . u_i(p_j = 1).
+      const auto compliance_along = [&](const std::vector<Tensor<1, 3>> &n) {
+        std::vector<double> matrix(n_candidates * n_candidates);
+        if (linearisation_iterations > 0)
+          for (unsigned int j = 0; j < n_candidates; ++j)
+            for (unsigned int i = 0; i < n_candidates; ++i)
+              {
+                double c = 0;
+                for (unsigned int a = 0; a < 3; ++a)
+                  c += n[j][a] * (n[i] * axis_response[a][j][i]);
+                matrix[i * n_candidates + j] = c;
+              }
+        else
+          {
+            const auto response = kelvin.responses(candidates, n, candidates);
+            for (unsigned int j = 0; j < n_candidates; ++j)
+              for (unsigned int i = 0; i < n_candidates; ++i)
+                matrix[i * n_candidates + j] = n[i] * response[j][i];
+          }
+        return matrix;
+      };
+      const std::vector<double> compliance = compliance_along(exact_normal);
       // Strategy B: the pressure along the normal of each cell from the
       // screened field, and the gap measured along it.
       std::vector<double> field_approach_gap(n_candidates);
       for (unsigned int k = 0; k < n_candidates; ++k)
         field_approach_gap[k] = field_normal[k] * moved[candidates[k]];
-      const auto field_response =
-        kelvin.responses(candidates, field_normal, candidates);
-      std::vector<double> field_compliance(n_candidates * n_candidates);
-      for (unsigned int j = 0; j < n_candidates; ++j)
-        for (unsigned int i = 0; i < n_candidates; ++i)
-          field_compliance[i * n_candidates + j] =
-            field_normal[i] * field_response[j][i];
+      const std::vector<double> field_compliance =
+        compliance_along(field_normal);
       pcout << "Kelvin contact: compliance of the candidate cells in "
             << timer.wall_time() << " s" << std::endl;
 
@@ -1548,6 +1862,612 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                     0.)
               << '\n';
         }
+
+      if (linearisation_iterations == 0)
+        return;
+      // The sequential consistent linearisation (report/directions,
+      // algorithm SCA): the linearised contact solved above is its first
+      // step from the reference configuration. Each next step moves the
+      // candidate cells by the displacement of the previous one, evaluates
+      // the gap and its normal there, and solves the contact linearised
+      // about these positions. A fixed point satisfies the contact
+      // conditions with the gap of the variant at the deformed positions,
+      // whose zero set is the obstacle for all variants: they all converge
+      // to the same solution, the one with the exact gap (theorem
+      // "Fixed points are exact"), at a rate which does not depend on the
+      // gap for the consistent ones (theorem "Local convergence").
+      AssertThrow(n_mpi_processes == 1,
+                  ExcMessage("The iterated linearisation evaluates the "
+                             "screened field, a collective call, on the "
+                             "first process only: run on one process."));
+
+      // Cumulative wall times of the iteration, by part: the exact distance,
+      // the screened field (index 0 in the steps, 1 in the analysis of the
+      // converged states) with the number of points evaluated, the active
+      // set, the analysis as a whole, and the iteration as a whole.
+      const auto stopped = []() {
+        Timer t;
+        t.reset();
+        return t;
+      };
+      Timer                        exact_timer     = stopped();
+      std::array<Timer, 2>         field_timer     = {{stopped(), stopped()}};
+      std::array<unsigned long, 2> field_points    = {{0, 0}};
+      Timer                        signorini_timer = stopped();
+      Timer                        analysis_timer  = stopped();
+      Timer                        sca_timer;
+      unsigned int                 in_analysis = 0;
+
+      // The gap of a variant and its unit normal at points y. Positions of
+      // the iteration may lie slightly across the obstacle, where neither
+      // the unsigned exact distance nor the one-sided screened field is the
+      // gap: there the values are extrapolated along the normal n from
+      // three points outside, y + j delta n, j = 1, 2, 3, exactly for the
+      // exact distance, which is linear along its normals, and with an
+      // error delta^3 g''' for the screened gaps.
+      const auto gap_at = [&](const unsigned int              variant,
+                              const std::vector<Point<3>>    &y,
+                              std::vector<double>            &value,
+                              std::vector<Tensor<1, 3>>      &unit_normal) {
+        const unsigned int        m = y.size();
+        std::vector<Point<3>>     closest(m);
+        std::vector<Tensor<1, 3>> exact_n(m);
+        value.resize(m);
+        unit_normal.resize(m);
+        exact_timer.start();
+        const auto to_obstacle = computational_domain.distance_to_surface(y);
+        for (unsigned int i = 0; i < m; ++i)
+          {
+            const auto [d, q] = to_obstacle[i];
+            closest[i]        = q;
+            exact_n[i]        = (y[i] - q) / d;
+            value[i]          = d;
+            unit_normal[i]    = exact_n[i];
+          }
+        exact_timer.stop();
+        if (variant == 0)
+          return;
+        field_timer[in_analysis].start();
+        field_points[in_analysis] += m;
+        const auto          field = distance.evaluate(y, true);
+        std::vector<double> slope;
+        if (variant == 4)
+          slope = distance.boundary_slopes(closest);
+        field_timer[in_analysis].stop();
+        for (unsigned int i = 0; i < m; ++i)
+          {
+            const double       g    = field[i].distance;
+            const Tensor<1, 3> grad = field[i].distance_gradient;
+            value[i]       = variant == 3 ? g / grad.norm() :
+                             variant == 4 ? g / slope[i] :
+                                            g;
+            unit_normal[i] = variant == 1 ? exact_n[i] : grad / grad.norm();
+          }
+      };
+      const double offset = 0.5 * largest;
+      // With the selective extrapolation, a position farther from the
+      // obstacle than a threshold, and on the side of its normal, is
+      // measured where it is. The threshold is ten times the change of the
+      // displacements in the last step, at least a tenth of the offset: the
+      // next solve moves the gaps by about the next change, which the
+      // iteration contracts below the last one, so a cell measured where it
+      // is stays inactive, and neither the pressures nor the displacements
+      // depend on the gaps of the inactive cells: the contact is the same
+      // as with every position extrapolated. Both scales are the problem's
+      // own, whatever the cells and kappa. The active cells, at the
+      // obstacle, are extrapolated, and so are the points of the analysis
+      // about them; the slope along the normal is known only where the gap
+      // is extrapolated, NaN elsewhere.
+      const double least_threshold  = 0.1 * offset;
+      const auto   extrapolated_gap = [&](const unsigned int           variant,
+                                        const std::vector<Point<3>> &y,
+                                        std::vector<double>         &value,
+                                        std::vector<Tensor<1, 3>> &unit_normal,
+                                        std::vector<double>       &slope,
+                                        const double               threshold) {
+        const unsigned int m = y.size();
+        std::vector<bool>  direct(m, false);
+        if (selective_extrapolation)
+          {
+            exact_timer.start();
+            const auto to_obstacle =
+              computational_domain.distance_to_surface(y);
+            exact_timer.stop();
+            for (unsigned int i = 0; i < m; ++i)
+              direct[i] = to_obstacle[i].first > threshold &&
+                          (y[i] - to_obstacle[i].second) * unit_normal[i] > 0;
+          }
+        // The positions measured, one for a direct position, three for an
+        // extrapolated one, the first of each at first[i].
+        std::vector<Point<3>>     where;
+        std::vector<unsigned int> first(m);
+        for (unsigned int i = 0; i < m; ++i)
+          {
+            first[i] = where.size();
+            if (direct[i])
+              where.push_back(y[i]);
+            else
+              for (unsigned int j = 0; j < 3; ++j)
+                where.push_back(y[i] + (j + 1) * offset * unit_normal[i]);
+          }
+        std::vector<double>       v;
+        std::vector<Tensor<1, 3>> n;
+        gap_at(variant, where, v, n);
+        value.resize(m);
+        slope.resize(m);
+        for (unsigned int i = 0; i < m; ++i)
+          {
+            const unsigned int k = first[i];
+            if (direct[i])
+              {
+                AssertThrow(std::isfinite(v[k]),
+                            ExcMessage("The iterated linearisation: no gap "
+                                       "at a position off the obstacle."));
+                value[i]       = v[k];
+                unit_normal[i] = n[k];
+                slope[i]       = std::numeric_limits<double>::quiet_NaN();
+                continue;
+              }
+            AssertThrow(std::isfinite(v[k]) && std::isfinite(v[k + 2]),
+                        ExcMessage("The iterated linearisation: a shifted "
+                                   "point is still across the obstacle."));
+            value[i] = 3 * v[k] - 3 * v[k + 1] + v[k + 2];
+            // The slope of the gap along the normal, from the quadratic
+            // through the three values: 1 for a consistent gap.
+            slope[i] = (-2.5 * v[k] + 4 * v[k + 1] - 1.5 * v[k + 2]) / offset;
+            const Tensor<1, 3> e = 3 * n[k] - 3 * n[k + 1] + n[k + 2];
+            unit_normal[i]       = e / e.norm();
+          }
+      };
+
+      // The linearised iteration at a converged state, on the displacements
+      // e of the active cells:
+      //   e' = W (C e + A^T dp),  A e' = (A - B) e,
+      // W the compliance of the active cells (displacements under unit
+      // tractions), A the rows of the normals used, C = diag(p_i J_i) with
+      // J_i the derivative of the normal field at the cell (the force
+      // directions follow the positions), and B the rows of the gradient of
+      // the gap value: B = A for a consistent gap (theorem "Local
+      // convergence"), B = a A for a gap of slope a along the normal (then
+      // the normal mode contracts by 1 - a). Returned: the spectral radius,
+      // by the growth of |M^k v| (Gelfand's formula), and the ratio
+      // |M d| / |d| for a given vector d (the observed correction).
+      const auto linearised_rates =
+        [&](const std::vector<unsigned int> &act,
+            const std::vector<Tensor<1, 3>> &n,
+            const std::vector<Tensor<2, 3>> &C,
+            const std::vector<Tensor<1, 3>> &B,
+            const std::vector<Tensor<1, 3>> &observed) {
+          const unsigned int m = act.size();
+          if (m == 0)
+            return std::make_pair(0., 0.);
+          const unsigned int       M3 = 3 * m;
+          LAPACKFullMatrix<double> W(M3, M3);
+          for (unsigned int i = 0; i < m; ++i)
+            for (unsigned int j = 0; j < m; ++j)
+              for (unsigned int al = 0; al < 3; ++al)
+                for (unsigned int be = 0; be < 3; ++be)
+                  W(3 * i + al, 3 * j + be) =
+                    axis_response[be][act[j]][act[i]][al];
+          LAPACKFullMatrix<double> S(m, m);
+          for (unsigned int i = 0; i < m; ++i)
+            for (unsigned int j = 0; j < m; ++j)
+              {
+                double v = 0;
+                for (unsigned int al = 0; al < 3; ++al)
+                  for (unsigned int be = 0; be < 3; ++be)
+                    v += n[i][al] * W(3 * i + al, 3 * j + be) * n[j][be];
+                S(i, j) = v;
+              }
+          S.compute_lu_factorization();
+          const auto apply = [&](const Vector<double> &e) {
+            Vector<double> f(M3), w(M3), rhs(m), traction(M3), out(M3);
+            for (unsigned int i = 0; i < m; ++i)
+              for (unsigned int al = 0; al < 3; ++al)
+                for (unsigned int be = 0; be < 3; ++be)
+                  f(3 * i + al) += C[i][al][be] * e(3 * i + be);
+            W.vmult(w, f);
+            for (unsigned int i = 0; i < m; ++i)
+              {
+                double ae = 0, be = 0, aw = 0;
+                for (unsigned int al = 0; al < 3; ++al)
+                  {
+                    ae += n[i][al] * e(3 * i + al);
+                    be += B[i][al] * e(3 * i + al);
+                    aw += n[i][al] * w(3 * i + al);
+                  }
+                rhs(i) = ae - be - aw;
+              }
+            S.solve(rhs);
+            for (unsigned int i = 0; i < m; ++i)
+              for (unsigned int al = 0; al < 3; ++al)
+                traction(3 * i + al) = rhs(i) * n[i][al];
+            W.vmult(out, traction);
+            out += w;
+            return out;
+          };
+          Vector<double> v(M3);
+          for (unsigned int k = 0; k < M3; ++k)
+            v(k) = 1 + 0.37 * std::sin(1.7 * k);
+          v /= v.l2_norm();
+          double             log_growth = 0, previous = 0;
+          const unsigned int steps = 120, window = 40;
+          for (unsigned int k = 1; k <= steps; ++k)
+            {
+              v                 = apply(v);
+              const double norm = v.l2_norm();
+              if (norm == 0)
+                return std::make_pair(0., 0.);
+              log_growth += std::log(norm);
+              v /= norm;
+              if (k == steps - window)
+                previous = log_growth;
+            }
+          double along = 0;
+          if (!observed.empty())
+            {
+              Vector<double> d(M3);
+              for (unsigned int i = 0; i < m; ++i)
+                for (unsigned int al = 0; al < 3; ++al)
+                  d(3 * i + al) = observed[act[i]][al];
+              if (d.l2_norm() > 0)
+                along = apply(d).l2_norm() / d.l2_norm();
+            }
+          return std::make_pair(std::exp((log_growth - previous) / window),
+                                along);
+        };
+      // The model of the theory at a converged state: the normal field of
+      // the exact distance (J = Hess s, the sphere's, zero on flat cells),
+      // the gap of slope a along the normal; and the measured one: J and the
+      // gradient of the gap value of the variant by central differences of
+      // step h at the active cells.
+      const auto analyse = [&](const unsigned int               variant,
+                               const std::vector<Tensor<1, 3>> &u,
+                               const std::vector<Tensor<1, 3>> &n_all,
+                               const std::vector<double>       &a_all,
+                               const std::vector<double>       &p,
+                               const std::vector<Tensor<1, 3>> &observed) {
+        std::vector<unsigned int> act;
+        for (unsigned int k = 0; k < n_candidates; ++k)
+          if (p[k] > 0)
+            act.push_back(k);
+        const unsigned int        m = act.size();
+        std::vector<Tensor<1, 3>> n(m), B_model(m), B_measured(m);
+        std::vector<Tensor<2, 3>> C_model(m), C_measured(m);
+        for (unsigned int i = 0; i < m; ++i)
+          {
+            n[i]       = n_all[act[i]];
+            AssertThrow(std::isfinite(a_all[act[i]]),
+                        ExcMessage("The analysis: an active cell whose gap "
+                                   "was not extrapolated."));
+            B_model[i] = a_all[act[i]] * n[i];
+            if (computational_domain.obstacle_is_sphere)
+              {
+                const Point<3> x = points[act[i]] + u[act[i]];
+                Tensor<1, 3>   e =
+                  x - computational_domain.obstacle_sphere_centre;
+                const double r = e.norm();
+                e /= r;
+                const double sign =
+                  (points[act[i]] -
+                   computational_domain.obstacle_sphere_centre)
+                        .norm() <
+                      computational_domain.obstacle_sphere_radius ?
+                    -1. :
+                    1.;
+                for (unsigned int al = 0; al < 3; ++al)
+                  for (unsigned int be = 0; be < 3; ++be)
+                    C_model[i][al][be] =
+                      sign * p[act[i]] * ((al == be) - e[al] * e[be]) / r;
+              }
+          }
+        // Central differences: 6 m positions, each extrapolated along the
+        // converged normal.
+        const double h =
+          std::getenv("SCA_FD_STEP") ? std::atof(std::getenv("SCA_FD_STEP")) :
+                                       1e-5;
+        std::vector<Point<3>>     y(6 * m);
+        std::vector<Tensor<1, 3>> nn(6 * m);
+        for (unsigned int i = 0; i < m; ++i)
+          for (unsigned int be = 0; be < 3; ++be)
+            for (unsigned int sgn = 0; sgn < 2; ++sgn)
+              {
+                Point<3> x = points[act[i]] + u[act[i]];
+                x[be] += (sgn == 0 ? h : -h);
+                y[6 * i + 2 * be + sgn]  = x;
+                nn[6 * i + 2 * be + sgn] = n[i];
+              }
+        std::vector<double> value, a_unused;
+        extrapolated_gap(variant, y, value, nn, a_unused, least_threshold);
+        for (unsigned int i = 0; i < m; ++i)
+          for (unsigned int be = 0; be < 3; ++be)
+            {
+              const unsigned int plus = 6 * i + 2 * be, minus = plus + 1;
+              B_measured[i][be] = (value[plus] - value[minus]) / (2 * h);
+              for (unsigned int al = 0; al < 3; ++al)
+                C_measured[i][al][be] =
+                  p[act[i]] * (nn[plus][al] - nn[minus][al]) / (2 * h);
+            }
+        const auto model    = linearised_rates(act, n, C_model, B_model,
+                                            observed);
+        const auto measured = linearised_rates(act, n, C_measured,
+                                               B_measured, observed);
+        // Diagnostic (environment SCA_DUMP): the measured derivatives of
+        // every active cell.
+        if (std::getenv("SCA_DUMP") != nullptr)
+          {
+            std::ofstream dump(name + "_dump_" + std::to_string(variant) +
+                               ".csv");
+            dump << "cell,x,y,z,nx,ny,nz,p,slope_defect,normal_defect,"
+                    "v_plus_minus_max,n_jump_max\n"
+                 << std::setprecision(15);
+            for (unsigned int i = 0; i < m; ++i)
+              {
+                const Point<3> x = points[act[i]] + u[act[i]];
+                double         v_jump = 0, n_jump = 0;
+                for (unsigned int be = 0; be < 3; ++be)
+                  {
+                    v_jump = std::max(v_jump,
+                                      std::abs(value[6 * i + 2 * be] -
+                                               value[6 * i + 2 * be + 1]));
+                    n_jump = std::max(
+                      n_jump,
+                      (nn[6 * i + 2 * be] - nn[6 * i + 2 * be + 1]).norm());
+                  }
+                dump << act[i] << ',' << x[0] << ',' << x[1] << ',' << x[2]
+                     << ',' << n[i][0] << ',' << n[i][1] << ',' << n[i][2]
+                     << ',' << p[act[i]] << ','
+                     << (B_measured[i] - n[i]).norm() << ','
+                     << (C_measured[i] - C_model[i]).norm() / p[act[i]]
+                     << ',' << v_jump << ',' << n_jump << '\n';
+              }
+          }
+        // The departures of the measured derivatives from the model.
+        double slope_defect = 0, normal_defect = 0, hessian_scale = 0;
+        for (unsigned int i = 0; i < m; ++i)
+          {
+            slope_defect =
+              std::max(slope_defect, (B_measured[i] - n[i]).norm());
+            normal_defect = std::max(normal_defect,
+                                     (C_measured[i] - C_model[i]).norm() /
+                                       p[act[i]]);
+            hessian_scale =
+              std::max(hessian_scale, C_model[i].norm() / p[act[i]]);
+          }
+        return std::array<double, 7>{{model.first,
+                                      model.second,
+                                      measured.first,
+                                      measured.second,
+                                      slope_defect,
+                                      normal_defect,
+                                      hessian_scale}};
+      };
+
+      std::ofstream iterations(name + "_kelvin_iterations.txt");
+      iterations << "# the consistent linearisation iterated, kappa "
+                 << bem_problem.screened_kappa << ", offset " << offset
+                 << "\n# indentation gap step contact force "
+                 << "relative_to_exact_converged active_cells "
+                 << "largest_displacement_change largest_penetration "
+                 << "largest_normal_change_active "
+                 << "largest_tangential_change_active\n"
+                 << std::setprecision(12);
+      const char *names[5] = {"exact",
+                              "screened",
+                              "screened+normal",
+                              "normalised+normal",
+                              "matched+normal"};
+      for (const double indentation : contact_indentations)
+        {
+          const double              travel = (reference + indentation) / rate;
+          std::vector<Tensor<1, 3>> rigid(n_candidates);
+          for (unsigned int k = 0; k < n_candidates; ++k)
+            rigid[k] = travel * moved[candidates[k]];
+          std::vector<double> exact_force(n_contacts, 0.);
+          for (unsigned int variant = 0; variant < 5; ++variant)
+            {
+              std::vector<Tensor<1, 3>> u(n_candidates);
+              std::vector<double>       value;
+              std::vector<Tensor<1, 3>> unit_normal;
+              // The gap at the cell centres, gap_at(variant, points) from the
+              // values of the one-step study: the exact distance, the screened
+              // field and the boundary slopes there.
+              value.resize(n_candidates);
+              unit_normal.resize(n_candidates);
+              for (unsigned int k = 0; k < n_candidates; ++k)
+                {
+                  const double       g    = screened[k].distance;
+                  const Tensor<1, 3> grad = screened[k].distance_gradient;
+                  value[k]       = variant == 0 ? exact[k] :
+                                   variant == 3 ? g / grad.norm() :
+                                   variant == 4 ? g / slopes[k] :
+                                                  g;
+                  unit_normal[k] = variant <= 1 ? exact_normal[k] :
+                                                  grad / grad.norm();
+                }
+              std::vector<double> matrix(n_candidates * n_candidates);
+              std::vector<double> gap(n_candidates);
+              std::vector<bool>   active(n_candidates, false);
+              double              last_change = 0;
+              std::vector<double> slope(n_candidates, 1.);
+              std::vector<double> pressure(n_candidates, 0.);
+              // The corrections u^k - u^(k-1) of every step and their sizes.
+              std::vector<std::vector<Tensor<1, 3>>> corrections;
+              std::vector<double>                    sizes;
+              for (unsigned int step = 1; step <= linearisation_iterations;
+                   ++step)
+                {
+                  std::vector<Point<3>> y(n_candidates);
+                  for (unsigned int k = 0; k < n_candidates; ++k)
+                    y[k] = points[k] + u[k];
+                  double penetration = 0;
+                  if (step > 1)
+                    {
+                      extrapolated_gap(variant,
+                                       y,
+                                       value,
+                                       unit_normal,
+                                       slope,
+                                       std::max(least_threshold,
+                                                10 * last_change));
+                      for (const double v : value)
+                        penetration = std::max(penetration, -v);
+                    }
+                  for (unsigned int k = 0; k < n_candidates; ++k)
+                    gap[k] = value[k] + unit_normal[k] * (rigid[k] - u[k]);
+                  for (unsigned int j = 0; j < n_candidates; ++j)
+                    for (unsigned int i = 0; i < n_candidates; ++i)
+                      {
+                        double c = 0;
+                        for (unsigned int a = 0; a < 3; ++a)
+                          c += unit_normal[j][a] *
+                               (unit_normal[i] * axis_response[a][j][i]);
+                        matrix[i * n_candidates + j] = c;
+                      }
+                  signorini_timer.start();
+                  const auto solution = solve_signorini(
+                    [&](const unsigned int i, const unsigned int j) {
+                      return matrix[i * n_candidates + j];
+                    },
+                    gap,
+                    areas,
+                    false);
+                  signorini_timer.stop();
+                  AssertThrow(solution.converged,
+                              ExcMessage("The contact active set did not "
+                                         "converge."));
+                  // The displacement of the candidates: the push of the
+                  // cap and the pressures along the normals of this step.
+                  double            change      = 0;
+                  double            normal_change = 0, tangential_change = 0;
+                  bool              same_active = true;
+                  std::vector<bool> now_active(n_candidates);
+                  std::vector<Tensor<1, 3>> correction(n_candidates);
+                  for (unsigned int k = 0; k < n_candidates; ++k)
+                    now_active[k] = solution.pressure[k] > 0;
+                  for (unsigned int i = 0; i < n_candidates; ++i)
+                    {
+                      Tensor<1, 3> next = rigid[i];
+                      for (unsigned int j = 0; j < n_candidates; ++j)
+                        if (now_active[j])
+                          for (unsigned int a = 0; a < 3; ++a)
+                            next += solution.pressure[j] * unit_normal[j][a] *
+                                    axis_response[a][j][i];
+                      const Tensor<1, 3> difference = next - u[i];
+                      correction[i]                 = difference;
+                      change = std::max(change, difference.norm());
+                      if (now_active[i])
+                        {
+                          const double along = unit_normal[i] * difference;
+                          normal_change =
+                            std::max(normal_change, std::abs(along));
+                          tangential_change =
+                            std::max(tangential_change,
+                                     (difference - along * unit_normal[i])
+                                       .norm());
+                        }
+                      u[i]   = next;
+                      same_active &= now_active[i] == active[i];
+                    }
+                  active   = now_active;
+                  pressure = solution.pressure;
+                  std::vector<double>       force(n_contacts, 0.);
+                  std::vector<unsigned int> n_active(n_contacts, 0);
+                  for (unsigned int k = 0; k < n_candidates; ++k)
+                    if (now_active[k])
+                      {
+                        force[contact_of[k]] +=
+                          solution.pressure[k] * areas[k];
+                        ++n_active[contact_of[k]];
+                      }
+                  const bool done =
+                    step > 1 && same_active &&
+                    change < linearisation_tolerance * largest;
+                  for (unsigned int c = 0; c < n_contacts; ++c)
+                    {
+                      if (variant == 0)
+                        exact_force[c] = force[c];
+                      const double relative =
+                        exact_force[c] > 0 ? force[c] / exact_force[c] - 1 :
+                                             0.;
+                      pcout << "Kelvin contact"
+                            << (n_contacts > 1 ? " " + std::to_string(c) : "")
+                            << ": indentation " << indentation << ", "
+                            << names[variant] << " gap, step " << step
+                            << ": force " << force[c]
+                            << " (relative to the exact gap converged "
+                            << (variant == 0 ? 0. : relative) << "), "
+                            << n_active[c] << " cells in contact, "
+                            << "displacement change " << change
+                            << (step > 1 ? " (ratio " +
+                                             std::to_string(change /
+                                                            last_change) +
+                                             ")" :
+                                           std::string())
+                            << ", penetration " << penetration << std::endl;
+                      iterations << indentation << ' ' << names[variant]
+                                 << ' ' << step << ' ' << c << ' ' << force[c]
+                                 << ' ' << (variant == 0 ? 0. : relative)
+                                 << ' ' << n_active[c] << ' ' << change << ' '
+                                 << penetration << ' ' << normal_change << ' '
+                                 << tangential_change << '\n';
+                    }
+                  last_change = change;
+                  corrections.push_back(correction);
+                  sizes.push_back(change);
+                  if (done)
+                    break;
+                }
+              // The last correction well above round-off, from the second
+              // step on, and the ratio of the next one to it.
+              std::vector<Tensor<1, 3>> observed;
+              double                    observed_ratio = 0;
+              for (unsigned int k = 1; k + 1 < sizes.size(); ++k)
+                if (sizes[k + 1] > 1e-12)
+                  {
+                    observed       = corrections[k];
+                    double num = 0, den = 0;
+                    for (unsigned int i = 0; i < n_candidates; ++i)
+                      if (pressure[i] > 0)
+                        {
+                          num += corrections[k + 1][i].norm_square();
+                          den += corrections[k][i].norm_square();
+                        }
+                    observed_ratio = std::sqrt(num / den);
+                  }
+              if (!linearisation_analysis)
+                {
+                  iterations << "# rates " << indentation << ' '
+                             << names[variant] << " observed "
+                             << observed_ratio << '\n';
+                  continue;
+                }
+              analysis_timer.start();
+              in_analysis = 1;
+              const auto r = analyse(variant, u, unit_normal, slope, pressure,
+                                     observed);
+              in_analysis = 0;
+              analysis_timer.stop();
+              iterations << "# rates " << indentation << ' ' << names[variant]
+                         << " model_radius " << r[0] << " model_along "
+                         << r[1] << " measured_radius " << r[2]
+                         << " measured_along " << r[3] << " observed "
+                         << observed_ratio << " slope_defect " << r[4]
+                         << " normal_defect " << r[5] << " curvature "
+                         << r[6] << '\n';
+            }
+        }
+      std::ostringstream timing;
+      timing << "iteration " << sca_timer.wall_time()
+             << " s: exact distance " << exact_timer.wall_time()
+             << " s, screened field in the steps "
+             << field_timer[0].wall_time() << " s (" << field_points[0]
+             << " points), active set " << signorini_timer.wall_time()
+             << " s, analysis " << analysis_timer.wall_time()
+             << " s (of which screened field " << field_timer[1].wall_time()
+             << " s, " << field_points[1] << " points)";
+      pcout << "Kelvin contact: " << timing.str() << std::endl;
+      iterations << "# timing " << timing.str() << '\n';
     }
 }
 

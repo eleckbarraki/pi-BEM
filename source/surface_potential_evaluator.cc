@@ -133,17 +133,6 @@ namespace
             w[i] * (d2P[i] * S[i] + 2.0 * dP[i] * dS[i] + P[i] * d2S[i]);
       }
   }
-
-  const QGauss<1> &
-  gauss_rule(const unsigned int n)
-  {
-    static std::vector<std::unique_ptr<QGauss<1>>> rules;
-    if (rules.size() <= n)
-      rules.resize(n + 1);
-    if (!rules[n])
-      rules[n] = std::make_unique<QGauss<1>>(n);
-    return *rules[n];
-  }
 } // namespace
 
 
@@ -165,7 +154,10 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
   , maximum_depth(maximum_depth)
   , screening(screening)
   , wants_curl(densities.trace_gradient != nullptr)
-  , gradient_buffer(3)
+  , duffy_rule(duffy_order == 0 ? near_quadrature_order.back().second :
+                                   duffy_order)
+  , leaf_rule(8)
+  , deep_leaf_rule(12)
 {
   AssertThrow((densities.flux_coefficients != nullptr) !=
                 (densities.flux_gradient != nullptr),
@@ -175,6 +167,10 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
                 (densities.trace_function != nullptr),
               ExcMessage("Give the trace either as coefficients or as a "
                          "function."));
+
+  if (duffy_order == 0)
+    for (unsigned int k = 0; k + 1 < near_quadrature_order.size(); ++k)
+      adaptive_rules.emplace_back(near_quadrature_order[k].second);
 
   AssertThrow(this->geometry_degree + 1 <= maximum_nodes,
               ExcMessage("Geometry degree too high for the evaluator."));
@@ -254,10 +250,7 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
 
   projected_mapping =
     dynamic_cast<const ExactGeometry::ProjectedMapping<2, 3> *>(&mapping);
-  if (projected_mapping != nullptr)
-    exact_evaluator =
-      std::make_unique<ExactGeometry::ProjectedMapping<2, 3>::Evaluator>(
-        *projected_mapping);
+  Scratch &scratch = thread_scratch();
 
   std::vector<types::global_dof_index> dof_indices(fe.dofs_per_cell);
   cells.reserve(dof_handler.get_triangulation().n_active_cells());
@@ -300,13 +293,14 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
         }
 
       // A generous bounding sphere: curved cells bulge between the nodes.
-      data.centre   = geometry(data, Point<2>(0.5, 0.5)).point;
+      data.centre   = geometry(scratch, data, Point<2>(0.5, 0.5)).point;
       double radius = 0.0;
       for (unsigned int j = 0; j <= 4; ++j)
         for (unsigned int i = 0; i <= 4; ++i)
           radius =
             std::max(radius,
-                     (geometry(data, Point<2>(0.25 * i, 0.25 * j)).point -
+                     (geometry(scratch, data, Point<2>(0.25 * i, 0.25 * j))
+                        .point -
                       data.centre)
                        .norm());
       data.radius   = 1.05 * radius;
@@ -321,7 +315,7 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
           // library's normal at the first point of the first rule.
           if (r == 0)
             {
-              const Geometry g = geometry(data, rule.point(0));
+              const Geometry g = geometry(scratch, data, rule.point(0));
               data.orientation =
                 (g.normal * values.normal_vector(0) < 0.0) ? -1.0 : 1.0;
             }
@@ -341,10 +335,10 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
               else
                 {
                   on_cell(*densities.flux_gradient, cell)
-                    .vector_value(s.point, gradient_buffer);
+                    .vector_value(s.point, scratch.gradient_buffer);
                   s.flux = 0.0;
                   for (unsigned int d = 0; d < 3; ++d)
-                    s.flux += gradient_buffer[d] * s.normal[d];
+                    s.flux += scratch.gradient_buffer[d] * s.normal[d];
                 }
               if (densities.trace_coefficients != nullptr)
                 {
@@ -358,17 +352,17 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
               if (wants_curl)
                 {
                   on_cell(*densities.trace_gradient, cell)
-                    .vector_value(s.point, gradient_buffer);
+                    .vector_value(s.point, scratch.gradient_buffer);
                   Tensor<1, 3> g;
                   for (unsigned int d = 0; d < 3; ++d)
-                    g[d] = gradient_buffer[d];
+                    g[d] = scratch.gradient_buffer[d];
                   s.curl_density = cross_product_3d(s.normal, g);
                 }
 
               // The reconstructed map must reproduce the library's.
               if (r + 1 == far_orders.size())
                 {
-                  const Geometry g = geometry(data, rule.point(q));
+                  const Geometry g = geometry(scratch, data, rule.point(q));
                   const double   deviation =
                     std::max((g.point - s.point).norm() / data.diameter,
                              std::max((g.normal - s.normal).norm(),
@@ -387,11 +381,57 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
 }
 
 
+const QGauss<1> &
+SurfacePotentialEvaluator::near_rule(const double ratio) const
+{
+  if (duffy_order != 0)
+    return duffy_rule;
+  for (unsigned int k = 0; k + 1 < near_quadrature_order.size(); ++k)
+    if (ratio >= near_quadrature_order[k].first)
+      return adaptive_rules[k];
+  return duffy_rule;
+}
+
+
+SurfacePotentialEvaluator::Scratch::Scratch()
+  : gradient_buffer(3)
+  , n_far(0)
+  , n_leaves(0)
+  , n_singular(0)
+  , n_sources(0)
+{}
+
+
+SurfacePotentialEvaluator::Scratch &
+SurfacePotentialEvaluator::thread_scratch() const
+{
+  Scratch &scratch = scratches.get();
+  if (projected_mapping != nullptr && !scratch.exact_evaluator)
+    scratch.exact_evaluator =
+      std::make_unique<ExactGeometry::ProjectedMapping<2, 3>::Evaluator>(
+        *projected_mapping);
+  return scratch;
+}
+
+
+void
+SurfacePotentialEvaluator::add_counts(Scratch &scratch) const
+{
+  n_far += scratch.n_far;
+  n_leaves += scratch.n_leaves;
+  n_singular += scratch.n_singular;
+  n_sources += scratch.n_sources;
+  scratch.n_far = scratch.n_leaves = scratch.n_singular = scratch.n_sources =
+    0;
+}
+
+
 SurfacePotentialEvaluator::Geometry
 SurfacePotentialEvaluator::geometry(const CellIterator &cell,
                                     const Point<2>     &reference) const
 {
-  return geometry(cells[cell_position[cell->active_cell_index()]],
+  return geometry(thread_scratch(),
+                  cells[cell_position[cell->active_cell_index()]],
                   reference,
                   true);
 }
@@ -422,7 +462,8 @@ SurfacePotentialEvaluator::geometry_of_nodes(const CellData &data,
 
 
 SurfacePotentialEvaluator::Geometry
-SurfacePotentialEvaluator::geometry(const CellData &data,
+SurfacePotentialEvaluator::geometry(Scratch        &scratch,
+                                    const CellData &data,
                                     const Point<2> &reference,
                                     const bool      with_curvature) const
 {
@@ -459,7 +500,7 @@ SurfacePotentialEvaluator::geometry(const CellData &data,
 
   Geometry g;
   g.point = Point<3>(x);
-  if (exact_evaluator)
+  if (scratch.exact_evaluator)
     {
       // The point of the mesh mapping and its tangents, projected onto the
       // exact geometry; the second derivatives of the exact map are central
@@ -477,14 +518,14 @@ SurfacePotentialEvaluator::geometry(const CellData &data,
             V[c][0] = y1[c];
             V[c][1] = y2[c];
           }
-        exact_evaluator->project(r, Point<3>(y0), V, image, D);
+        scratch.exact_evaluator->project(r, Point<3>(y0), V, image, D);
         for (unsigned int c = 0; c < 3; ++c)
           {
             t1[c] = D[c][0];
             t2[c] = D[c][1];
           }
       };
-      exact_evaluator->reinit(data.cell);
+      scratch.exact_evaluator->reinit(data.cell);
       project(reference, x, x1, x2, g.point, x1, x2);
       if (with_curvature)
         {
@@ -532,36 +573,38 @@ SurfacePotentialEvaluator::geometry(const CellData &data,
 
 
 SurfacePotentialEvaluator::Source
-SurfacePotentialEvaluator::source(const CellData &data,
+SurfacePotentialEvaluator::source(Scratch        &scratch,
+                                  const CellData &data,
                                   const Point<2> &reference,
                                   const double    weight) const
 {
-  ++n_sources;
-  const Geometry g = geometry(data, reference, false);
+  ++scratch.n_sources;
+  const Geometry g = geometry(scratch, data, reference, false);
   Source         s;
   s.point  = g.point;
   s.normal = g.normal;
   s.weight = weight * g.jacobian;
-  complete_source(data, reference, s);
+  complete_source(scratch, data, reference, s);
   return s;
 }
 
 
 void
-SurfacePotentialEvaluator::sources(const CellData              &data,
+SurfacePotentialEvaluator::sources(Scratch                     &scratch,
+                                   const CellData              &data,
                                    const std::vector<Point<2>> &references,
                                    const std::vector<double>   &weights,
                                    std::vector<Source>         &out) const
 {
   const unsigned int m = references.size();
   out.resize(m);
-  if (exact_evaluator)
+  if (scratch.exact_evaluator)
     {
       for (unsigned int q = 0; q < m; ++q)
-        out[q] = source(data, references[q], weights[q]);
+        out[q] = source(scratch, data, references[q], weights[q]);
       return;
     }
-  n_sources += m;
+  scratch.n_sources += m;
   const double orientation = data.orientation;
   TensorMapKernel::evaluate(
     lagrange_nodes.size(),
@@ -588,12 +631,13 @@ SurfacePotentialEvaluator::sources(const CellData              &data,
         }
     });
   for (unsigned int q = 0; q < m; ++q)
-    complete_source(data, references[q], out[q]);
+    complete_source(scratch, data, references[q], out[q]);
 }
 
 
 void
-SurfacePotentialEvaluator::complete_source(const CellData &data,
+SurfacePotentialEvaluator::complete_source(Scratch        &scratch,
+                                           const CellData &data,
                                            const Point<2> &reference,
                                            Source         &s) const
 {
@@ -626,20 +670,20 @@ SurfacePotentialEvaluator::complete_source(const CellData &data,
   if (densities.flux_gradient != nullptr)
     {
       on_cell(*densities.flux_gradient, data.cell)
-        .vector_value(s.point, gradient_buffer);
+        .vector_value(s.point, scratch.gradient_buffer);
       s.flux = 0.0;
       for (unsigned int d = 0; d < 3; ++d)
-        s.flux += gradient_buffer[d] * s.normal[d];
+        s.flux += scratch.gradient_buffer[d] * s.normal[d];
     }
   if (densities.trace_function != nullptr)
     s.trace = on_cell(*densities.trace_function, data.cell).value(s.point);
   if (wants_curl)
     {
       on_cell(*densities.trace_gradient, data.cell)
-        .vector_value(s.point, gradient_buffer);
+        .vector_value(s.point, scratch.gradient_buffer);
       Tensor<1, 3> grad;
       for (unsigned int d = 0; d < 3; ++d)
-        grad[d] = gradient_buffer[d];
+        grad[d] = scratch.gradient_buffer[d];
       s.curl_density = cross_product_3d(s.normal, grad);
     }
 }
@@ -692,7 +736,8 @@ SurfacePotentialEvaluator::add(const Point<3>     &x,
 
 
 std::pair<Point<2>, double>
-SurfacePotentialEvaluator::closest_point(const CellData &data,
+SurfacePotentialEvaluator::closest_point(Scratch        &scratch,
+                                         const CellData &data,
                                          const Point<3> &x) const
 {
   Point<2> best(0.5, 0.5);
@@ -701,7 +746,8 @@ SurfacePotentialEvaluator::closest_point(const CellData &data,
     for (unsigned int i = 0; i <= 4; ++i)
       {
         const Point<2> xi(0.25 * i, 0.25 * j);
-        const double   d = (geometry(data, xi, false).point - x).norm();
+        const double   d =
+          (geometry(scratch, data, xi, false).point - x).norm();
         if (d < best_distance)
           {
             best_distance = d;
@@ -712,7 +758,7 @@ SurfacePotentialEvaluator::closest_point(const CellData &data,
   Point<2> xi = best;
   for (unsigned int iteration = 0; iteration < 60; ++iteration)
     {
-      const Geometry     g   = geometry(data, xi, false);
+      const Geometry     g   = geometry(scratch, data, xi, false);
       const Tensor<1, 3> r   = g.point - x;
       const double       a   = g.tangents[0] * g.tangents[0];
       const double       b   = g.tangents[0] * g.tangents[1];
@@ -729,12 +775,13 @@ SurfacePotentialEvaluator::closest_point(const CellData &data,
       if (step < 1e-15)
         break;
     }
-  return {xi, (geometry(data, xi, false).point - x).norm()};
+  return {xi, (geometry(scratch, data, xi, false).point - x).norm()};
 }
 
 
 void
-SurfacePotentialEvaluator::integrate_near(const CellData     &data,
+SurfacePotentialEvaluator::integrate_near(Scratch            &scratch,
+                                          const CellData     &data,
                                           const Point<2>     &apex,
                                           const double        distance,
                                           const Point<3>     &x,
@@ -760,7 +807,7 @@ SurfacePotentialEvaluator::integrate_near(const CellData     &data,
   // Lengths are measured with the Jacobian at P, so that anisotropic cells
   // are treated in their physical metric.
   const double   tolerance = 1e-12;
-  const Geometry at_apex   = geometry(data, apex);
+  const Geometry at_apex   = geometry(scratch, data, apex);
   const auto     physical  = [&](const Tensor<1, 2> &v) {
     return v[0] * at_apex.tangents[0] + v[1] * at_apex.tangents[1];
   };
@@ -769,7 +816,7 @@ SurfacePotentialEvaluator::integrate_near(const CellData     &data,
     {Point<2>(0, 0), Point<2>(1, 0), Point<2>(1, 1), Point<2>(0, 1)}};
   const std::array<double, 4> heights{
     {apex[1], 1.0 - apex[0], 1.0 - apex[1], apex[0]}};
-  const QGauss<1> &rule = gauss_rule(duffy_order);
+  const QGauss<1> &rule = near_rule(distance / data.diameter);
 
   for (unsigned int side = 0; side < 4; ++side)
     {
@@ -793,8 +840,8 @@ SurfacePotentialEvaluator::integrate_near(const CellData     &data,
       const double u0 = stretch_t ? std::asinh((0.0 - foot) / width) : 0.0;
       const double u1 = stretch_t ? std::asinh((1.0 - foot) / width) : 1.0;
 
-      batch_points.clear();
-      batch_weights.clear();
+      scratch.batch_points.clear();
+      scratch.batch_weights.clear();
       for (unsigned int j = 0; j < rule.size(); ++j)
         {
           double t = rule.point(j)[0], dt = 1.0;
@@ -818,20 +865,25 @@ SurfacePotentialEvaluator::integrate_near(const CellData     &data,
                   s  = delta * std::sinh(tau * span);
                   ds = delta * span * std::cosh(tau * span);
                 }
-              batch_points.push_back(apex + s * ray);
-              batch_weights.push_back(rule.weight(i) * rule.weight(j) * s * ds *
-                                      dt * factor);
+              scratch.batch_points.push_back(apex + s * ray);
+              scratch.batch_weights.push_back(rule.weight(i) * rule.weight(j) *
+                                              s * ds * dt * factor);
             }
         }
-      sources(data, batch_points, batch_weights, batch_sources);
-      for (const Source &y : batch_sources)
+      sources(scratch,
+              data,
+              scratch.batch_points,
+              scratch.batch_weights,
+              scratch.batch_sources);
+      for (const Source &y : scratch.batch_sources)
         add(x, normal, trace_at_x, y, values);
     }
 }
 
 
 void
-SurfacePotentialEvaluator::integrate_patch(const CellData     &data,
+SurfacePotentialEvaluator::integrate_patch(Scratch            &scratch,
+                                           const CellData     &data,
                                            const Point<2>     &lower,
                                            const Point<2>     &upper,
                                            const unsigned int  depth,
@@ -841,14 +893,15 @@ SurfacePotentialEvaluator::integrate_patch(const CellData     &data,
                                            Values             &values) const
 {
   const Point<2> middle((lower[0] + upper[0]) / 2, (lower[1] + upper[1]) / 2);
-  const Point<3> centre = geometry(data, middle).point;
+  const Point<3> centre = geometry(scratch, data, middle).point;
   double         radius = 0.0;
   for (unsigned int j = 0; j <= 2; ++j)
     for (unsigned int i = 0; i <= 2; ++i)
       {
         const Point<2> xi(lower[0] + 0.5 * i * (upper[0] - lower[0]),
                           lower[1] + 0.5 * j * (upper[1] - lower[1]));
-        radius = std::max(radius, (geometry(data, xi).point - centre).norm());
+        radius = std::max(radius,
+                          (geometry(scratch, data, xi).point - centre).norm());
       }
   radius *= 1.05;
   const double diameter = 2.0 * radius;
@@ -858,22 +911,28 @@ SurfacePotentialEvaluator::integrate_patch(const CellData     &data,
   // is accurate to about 1e-10 (Bernstein ellipse of parameter 2 + sqrt 5).
   if (gap >= diameter || depth >= maximum_depth)
     {
-      ++n_leaves;
-      const QGauss<1> &rule = gauss_rule(depth >= maximum_depth ? 12 : 8);
+      ++scratch.n_leaves;
+      const QGauss<1> &rule =
+        depth >= maximum_depth ? deep_leaf_rule : leaf_rule;
       const double     area = (upper[0] - lower[0]) * (upper[1] - lower[1]);
-      batch_points.clear();
-      batch_weights.clear();
+      scratch.batch_points.clear();
+      scratch.batch_weights.clear();
       for (unsigned int j = 0; j < rule.size(); ++j)
         for (unsigned int i = 0; i < rule.size(); ++i)
           {
-            batch_points.emplace_back(lower[0] + rule.point(i)[0] *
+            scratch.batch_points.emplace_back(lower[0] + rule.point(i)[0] *
                                                    (upper[0] - lower[0]),
                                       lower[1] + rule.point(j)[0] *
                                                    (upper[1] - lower[1]));
-            batch_weights.push_back(rule.weight(i) * rule.weight(j) * area);
+            scratch.batch_weights.push_back(rule.weight(i) * rule.weight(j) *
+                                            area);
           }
-      sources(data, batch_points, batch_weights, batch_sources);
-      for (const Source &y : batch_sources)
+      sources(scratch,
+              data,
+              scratch.batch_points,
+              scratch.batch_weights,
+              scratch.batch_sources);
+      for (const Source &y : scratch.batch_sources)
         add(x, normal, trace_at_x, y, values);
       return;
     }
@@ -882,15 +941,17 @@ SurfacePotentialEvaluator::integrate_patch(const CellData     &data,
   // elongated, so that the pieces tend to be square in space and the
   // separation criterion, which sees the longest side, is not met by
   // needlessly thin leaves.
-  const double extent0 = (geometry(data, Point<2>(upper[0], middle[1])).point -
-                          geometry(data, Point<2>(lower[0], middle[1])).point)
-                           .norm();
-  const double extent1 = (geometry(data, Point<2>(middle[0], upper[1])).point -
-                          geometry(data, Point<2>(middle[0], lower[1])).point)
-                           .norm();
+  const auto   at      = [&](const double xi0, const double xi1) {
+    return geometry(scratch, data, Point<2>(xi0, xi1)).point;
+  };
+  const double extent0 =
+    (at(upper[0], middle[1]) - at(lower[0], middle[1])).norm();
+  const double extent1 =
+    (at(middle[0], upper[1]) - at(middle[0], lower[1])).norm();
   if (extent0 > 2.0 * extent1)
     {
-      integrate_patch(data,
+      integrate_patch(scratch,
+                      data,
                       lower,
                       Point<2>(middle[0], upper[1]),
                       depth + 1,
@@ -898,7 +959,8 @@ SurfacePotentialEvaluator::integrate_patch(const CellData     &data,
                       normal,
                       trace_at_x,
                       values);
-      integrate_patch(data,
+      integrate_patch(scratch,
+                      data,
                       Point<2>(middle[0], lower[1]),
                       upper,
                       depth + 1,
@@ -910,7 +972,8 @@ SurfacePotentialEvaluator::integrate_patch(const CellData     &data,
     }
   if (extent1 > 2.0 * extent0)
     {
-      integrate_patch(data,
+      integrate_patch(scratch,
+                      data,
                       lower,
                       Point<2>(upper[0], middle[1]),
                       depth + 1,
@@ -918,7 +981,8 @@ SurfacePotentialEvaluator::integrate_patch(const CellData     &data,
                       normal,
                       trace_at_x,
                       values);
-      integrate_patch(data,
+      integrate_patch(scratch,
+                      data,
                       Point<2>(lower[0], middle[1]),
                       upper,
                       depth + 1,
@@ -937,8 +1001,15 @@ SurfacePotentialEvaluator::integrate_patch(const CellData     &data,
                                         Point<2>(middle[0], upper[1]),
                                         upper}};
   for (unsigned int k = 0; k < 4; ++k)
-    integrate_patch(
-      data, lowers[k], uppers[k], depth + 1, x, normal, trace_at_x, values);
+    integrate_patch(scratch,
+                    data,
+                    lowers[k],
+                    uppers[k],
+                    depth + 1,
+                    x,
+                    normal,
+                    trace_at_x,
+                    values);
 }
 
 
@@ -947,9 +1018,11 @@ SurfacePotentialEvaluator::evaluate(const Point<3>     &x,
                                     const Tensor<1, 3> &normal,
                                     const double        trace_at_x) const
 {
-  Values values;
+  Scratch &scratch = thread_scratch();
+  Values   values;
   for (const CellData &data : cells)
-    add_cell(data, x, normal, trace_at_x, values);
+    add_cell(scratch, data, x, normal, trace_at_x, values);
+  add_counts(scratch);
   return values;
 }
 
@@ -961,15 +1034,18 @@ SurfacePotentialEvaluator::evaluate(
   const double                     trace_at_x,
   const std::vector<unsigned int> &cell_indices) const
 {
-  Values values;
+  Scratch &scratch = thread_scratch();
+  Values   values;
   for (const unsigned int c : cell_indices)
-    add_cell(cells[c], x, normal, trace_at_x, values);
+    add_cell(scratch, cells[c], x, normal, trace_at_x, values);
+  add_counts(scratch);
   return values;
 }
 
 
 void
-SurfacePotentialEvaluator::add_cell(const CellData     &data,
+SurfacePotentialEvaluator::add_cell(Scratch            &scratch,
+                                    const CellData     &data,
                                     const Point<3>     &x,
                                     const Tensor<1, 3> &normal,
                                     const double        trace_at_x,
@@ -987,15 +1063,15 @@ SurfacePotentialEvaluator::add_cell(const CellData     &data,
                                 gap >= 2.0 * data.diameter  ? 2 :
                                 gap >= 1.0 * data.diameter  ? 3 :
                                                               4;
-      ++n_far;
+      ++scratch.n_far;
       for (const Source &s : data.far_rules[rule])
         add(x, normal, trace_at_x, s, values);
       return;
     }
 
-  auto [apex, distance] = closest_point(data, x);
+  auto [apex, distance] = closest_point(scratch, data, x);
   if (distance <= 1e-9 * data.diameter)
     distance = 0.0;
-  ++n_singular;
-  integrate_near(data, apex, distance, x, normal, trace_at_x, values);
+  ++scratch.n_singular;
+  integrate_near(scratch, data, apex, distance, x, normal, trace_at_x, values);
 }

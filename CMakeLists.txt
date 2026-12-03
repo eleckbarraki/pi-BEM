@@ -140,7 +140,7 @@ FOREACH(_build_type ${_d2_build_types})
 	ENDFOREACH()
 
 	# Benchmarks of the building blocks of the FMM
-	FOREACH(_bench fmm_expansions fmm_points yukawa_expansions exact_geometry exact_geometry_pibem exact_geometry_surfaces)
+	FOREACH(_bench fmm_expansions fmm_points yukawa_expansions exact_geometry exact_geometry_pibem exact_geometry_surfaces kelvin_collocation near_quadrature)
 		SET(_exe "${_bench}${_p}")
 		ADD_EXECUTABLE(${_exe} benchmarks/${_bench}.cc)
 		TARGET_INCLUDE_DIRECTORIES(${_exe} PRIVATE

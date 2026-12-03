@@ -2,8 +2,11 @@
 
 #include "../include/computational_domain.h"
 
+#include <deal.II/base/parallel.h>
+
 #include <deal.II/grid/grid_tools.h>
 
+#include <array>
 #include <atomic>
 
 #include "../include/cached_normal_projection_manifold.h"
@@ -2432,26 +2435,36 @@ namespace
     return a + vb * denominator * ab + vc * denominator * ac;
   }
 
+  // The vertices of a cell of the surface: two of a segment in 2d, four of
+  // a quadrilateral in 3d.
+  template <int spacedim>
+  using CellVertices = std::array<Point<spacedim>, spacedim == 2 ? 2 : 4>;
+
   // The closest point to p of a cell, a segment in 2d, two triangles
   // through the vertices of a quadrilateral in 3d.
+  template <int spacedim>
+  Point<spacedim>
+  closest_point_on_vertices(const Point<spacedim>        &p,
+                            const CellVertices<spacedim> &v)
+  {
+    if constexpr (spacedim == 2)
+      return closest_point_on_segment(p, v[0], v[1]);
+    else
+      {
+        const Point<3> q0 = closest_point_on_triangle(p, v[0], v[1], v[3]);
+        const Point<3> q1 = closest_point_on_triangle(p, v[0], v[3], v[2]);
+        return p.distance_square(q0) <= p.distance_square(q1) ? q0 : q1;
+      }
+  }
+
   template <int spacedim, typename CellIterator>
   Point<spacedim>
   closest_point_on_cell(const Point<spacedim> &p, const CellIterator &cell)
   {
-    if constexpr (spacedim == 2)
-      return closest_point_on_segment(p, cell->vertex(0), cell->vertex(1));
-    else
-      {
-        const Point<3> q0 = closest_point_on_triangle(p,
-                                                      cell->vertex(0),
-                                                      cell->vertex(1),
-                                                      cell->vertex(3));
-        const Point<3> q1 = closest_point_on_triangle(p,
-                                                      cell->vertex(0),
-                                                      cell->vertex(3),
-                                                      cell->vertex(2));
-        return p.distance_square(q0) <= p.distance_square(q1) ? q0 : q1;
-      }
+    CellVertices<spacedim> v;
+    for (unsigned int i = 0; i < v.size(); ++i)
+      v[i] = cell->vertex(i);
+    return closest_point_on_vertices<spacedim>(p, v);
   }
 } // namespace
 
@@ -2691,29 +2704,108 @@ template <int dim>
 std::pair<double, Point<dim>>
 ComputationalDomain<dim>::distance_to_surface(const Point<dim> &p) const
 {
+  // Through the version for many points, so that both give the same
+  // results to the last bit.
+  return distance_to_surface(std::vector<Point<dim>>{p})[0];
+}
+
+template <int dim>
+std::vector<std::pair<double, Point<dim>>>
+ComputationalDomain<dim>::distance_to_surface(
+  const std::vector<Point<dim>> &points) const
+{
+  std::vector<std::pair<double, Point<dim>>> result(points.size());
   if (obstacle_is_sphere)
     {
-      const Tensor<1, dim> radial = p - obstacle_sphere_centre;
-      const double         r      = radial.norm();
-      AssertThrow(r > 0,
-                  ExcMessage("The distance to a sphere from its centre has "
-                             "no closest point."));
-      return {std::abs(r - obstacle_sphere_radius),
-              obstacle_sphere_centre + obstacle_sphere_radius / r * radial};
+      for (unsigned int i = 0; i < points.size(); ++i)
+        {
+          const Tensor<1, dim> radial = points[i] - obstacle_sphere_centre;
+          const double         r      = radial.norm();
+          AssertThrow(r > 0,
+                      ExcMessage("The distance to a sphere from its centre "
+                                 "has no closest point."));
+          result[i] = {std::abs(r - obstacle_sphere_radius),
+                       obstacle_sphere_centre +
+                         obstacle_sphere_radius / r * radial};
+        }
+      return result;
     }
-  double     distance = std::numeric_limits<double>::max();
-  Point<dim> closest;
+
+  // The vertices of the cells in the order of the iterators, and the
+  // spheres about their centres holding them, which hold the triangles.
+  std::vector<CellVertices<dim>> vertices;
+  std::vector<Point<dim>>        centres;
+  std::vector<double>            radii;
   for (const auto &cell : tria.active_cell_iterators())
     {
-      const Point<dim> q = closest_point_on_cell<dim>(p, cell);
-      const double     d = p.distance(q);
-      if (d < distance)
+      CellVertices<dim> v;
+      Point<dim>        centre;
+      for (unsigned int i = 0; i < v.size(); ++i)
         {
-          distance = d;
-          closest  = q;
+          v[i] = cell->vertex(i);
+          centre += v[i] / double(v.size());
         }
+      double radius = 0;
+      for (const Point<dim> &x : v)
+        radius = std::max(radius, centre.distance(x));
+      vertices.push_back(v);
+      centres.push_back(centre);
+      radii.push_back(radius);
     }
-  return {distance, closest};
+  const unsigned int n_cells = vertices.size();
+  if (n_cells == 0)
+    {
+      // As distance_to_surface(p) without cells.
+      for (auto &value : result)
+        value = {std::numeric_limits<double>::max(), Point<dim>()};
+      return result;
+    }
+
+  parallel::apply_to_subranges(
+    0u,
+    static_cast<unsigned int>(points.size()),
+    [&](const unsigned int begin, const unsigned int end) {
+      std::vector<double> lower(n_cells);
+      for (unsigned int i = begin; i < end; ++i)
+        {
+          const Point<dim> &p = points[i];
+          // Lower bounds of the distance to each cell, with a margin for
+          // rounding, and an upper bound of the distance from the cell of
+          // the smallest one.
+          unsigned int best_bound = 0;
+          for (unsigned int c = 0; c < n_cells; ++c)
+            {
+              const double to_centre = p.distance(centres[c]);
+              lower[c] =
+                to_centre - radii[c] - 1e-12 * (to_centre + radii[c]);
+              if (lower[c] < lower[best_bound])
+                best_bound = c;
+            }
+          const double upper = p.distance(
+            closest_point_on_vertices<dim>(p, vertices[best_bound]));
+          // The loop of distance_to_surface(p) over the cells that may be
+          // the closest, in the same order: a cell skipped is farther than
+          // the closest one, so the result is the same.
+          double     distance = std::numeric_limits<double>::max();
+          Point<dim> closest;
+          for (unsigned int c = 0; c < n_cells; ++c)
+            {
+              if (lower[c] > upper)
+                continue;
+              const Point<dim> q =
+                closest_point_on_vertices<dim>(p, vertices[c]);
+              const double d = p.distance(q);
+              if (d < distance)
+                {
+                  distance = d;
+                  closest  = q;
+                }
+            }
+          result[i] = {distance, closest};
+        }
+    },
+    16);
+  return result;
 }
 
 template class ComputationalDomain<2>;

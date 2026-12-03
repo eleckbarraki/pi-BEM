@@ -181,6 +181,20 @@ public:
   void
   half_space_contact_study(const ObstacleDistance &distance);
 
+  /// The error of d_kappa and of its gradient against the order of the
+  /// Duffy rules near the points (Obstacle distance/Near quadrature
+  /// study): points above the obstacle where the spherical body may touch
+  /// it, at distances from 1e-4 to 3e-2 along the normal, evaluated with
+  /// each order and compared with the highest one, with the time per point;
+  /// <Output file name>_near_quadrature.txt.
+  void
+  near_quadrature_study(const Mapping<2, 3>    &mapping,
+                        const DoFHandler<2, 3> &dof_handler,
+                        const unsigned int      geometry_degree,
+                        const Vector<double>   &trace,
+                        const Vector<double>   &flux,
+                        const double            kappa);
+
   /// The same contact with the finite sphere (Driver<dim>/Contact, Elastic
   /// model = kelvin): the body, refined about its contact point, by
   /// Kelvin's boundary elements (KelvinCollocation), a cap on the far side
@@ -227,7 +241,9 @@ protected:
   unsigned int                 body_refinement_level = 3;
   double                       contact_band          = 0.5;
   unsigned int                 probe_points          = 25;
-  unsigned int                 near_quadrature_order = 24;
+  /// 0: adaptive
+  unsigned int                 near_quadrature_order = 0;
+  std::vector<unsigned int>    near_quadrature_study_orders;
   std::string                  distance_evaluation   = "direct";
   unsigned int                 distance_fmm_order    = 10;
 
@@ -243,6 +259,10 @@ protected:
   double              contact_refinement_radius = 0.3;
   double              cap_height                = 0.5;
   bool                write_contact_fields      = false;
+  unsigned int        linearisation_iterations  = 0;
+  double              linearisation_tolerance   = 1e-10;
+  bool                linearisation_analysis    = false;
+  bool                selective_extrapolation   = true;
 
   /// the errors of component 0 from the last output_components()
   typename BoundaryConditions<dim>::ErrorSummary errors_of_component_0;

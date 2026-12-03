@@ -69,8 +69,9 @@ class ObstacleDistance
 public:
   struct AdditionalData
   {
-    /// Gauss points in each direction of the Duffy rules near a point.
-    unsigned int duffy_order = 24;
+    /// Gauss points in each direction of the Duffy rules near a point; 0:
+    /// adaptive, by panel (SurfacePotentialEvaluator::near_quadrature_order).
+    unsigned int duffy_order = 0;
     /// Panels closer than this many diameters use the near rules.
     double near_ratio = 0.5;
     /// Integrate the far field by the fast multipole method.

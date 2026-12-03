@@ -285,6 +285,13 @@ public:
   std::pair<double, Point<dim>>
   distance_to_surface(const Point<dim> &p) const;
 
+  /// The same for many points, in threads, with the same results: the
+  /// vertices of the cells are read once, and for each point the cells
+  /// whose bounding sphere lies farther than a first estimate of the
+  /// distance are skipped.
+  std::vector<std::pair<double, Point<dim>>>
+  distance_to_surface(const std::vector<Point<dim>> &points) const;
+
 private:
   /// Fill tria with the coarse cells of whole that are not of
   /// body_material_ids and body_tria with the others.

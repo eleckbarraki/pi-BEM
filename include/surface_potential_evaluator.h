@@ -3,7 +3,9 @@
 
 #include <deal.II/base/function.h>
 #include <deal.II/base/point.h>
+#include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/tensor.h>
+#include <deal.II/base/thread_local_storage.h>
 
 #include <deal.II/dofs/dof_handler.h>
 
@@ -12,6 +14,7 @@
 #include <deal.II/lac/vector.h>
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -51,6 +54,10 @@ using namespace dealii;
  * mapping evaluated at Gauss-Lobatto nodes. For a polynomial mapping of the
  * given degree this reproduces the map exactly; the reproduction is checked
  * against FEValues at the far-field points.
+ *
+ * evaluate() and geometry() may be called from several threads at once:
+ * each thread works in scratch space of its own. set_gradients() may not be
+ * called while they run.
  */
 class SurfacePotentialEvaluator
 {
@@ -98,6 +105,10 @@ public:
     double curvature = 0.0;
   };
 
+  /// duffy_order: the Gauss points in each direction of the Duffy rules of
+  /// the panels near a point; 0: adaptive, chosen for each panel by the
+  /// ratio of its distance from the point to its diameter, from 48 points
+  /// below 0.1 down to 24 from 0.3 (near_quadrature_order).
   SurfacePotentialEvaluator(const Mapping<2, 3>    &mapping,
                             const DoFHandler<2, 3> &dof_handler,
                             const unsigned int      geometry_degree,
@@ -153,14 +164,14 @@ public:
   std::array<unsigned long long, 3>
   counts() const
   {
-    return {{n_far, n_leaves, n_singular}};
+    return {{n_far.load(), n_leaves.load(), n_singular.load()}};
   }
 
   /// Number of source points evaluated off the precomputed far-field rules.
   unsigned long long
   source_evaluations() const
   {
-    return n_sources;
+    return n_sources.load();
   }
 
 private:
@@ -173,6 +184,36 @@ private:
     double       trace  = 0.0;
     Tensor<1, 3> curl_density;
   };
+
+  /// Scratch space of one thread: the batched sources, the buffer of the
+  /// function densities, the evaluator of the exact geometry, and the
+  /// counts of the current evaluation, added to the totals at its end.
+  struct Scratch
+  {
+    /// Declared, not defaulted: with member initialisers the type would not
+    /// count as default constructible inside this class, which
+    /// ThreadLocalStorage asserts.
+    Scratch();
+
+    Vector<double>        gradient_buffer;
+    std::vector<Point<2>> batch_points;
+    std::vector<double>   batch_weights;
+    std::vector<Source>   batch_sources;
+    std::unique_ptr<dealii::ExactGeometry::ProjectedMapping<2, 3>::Evaluator>
+                       exact_evaluator;
+    unsigned long long n_far;
+    unsigned long long n_leaves;
+    unsigned long long n_singular;
+    unsigned long long n_sources;
+  };
+
+  /// The scratch space of the calling thread.
+  Scratch &
+  thread_scratch() const;
+
+  /// Add the counts of a scratch space to the totals, and reset them.
+  void
+  add_counts(Scratch &scratch) const;
 
   struct CellData
   {
@@ -190,26 +231,30 @@ private:
   };
 
   Source
-  source(const CellData &data,
+  source(Scratch        &scratch,
+         const CellData &data,
          const Point<2> &reference,
          const double    weight) const;
 
   /// The densities of a source whose point and normal are set.
   void
-  complete_source(const CellData &data,
+  complete_source(Scratch        &scratch,
+                  const CellData &data,
                   const Point<2> &reference,
                   Source         &s) const;
 
   /// The sources at many points of a cell, the geometry of the polynomial
   /// map evaluated by TensorMapKernel.
   void
-  sources(const CellData              &data,
+  sources(Scratch                     &scratch,
+          const CellData              &data,
           const std::vector<Point<2>> &references,
           const std::vector<double>   &weights,
           std::vector<Source>         &out) const;
 
   Geometry
-  geometry(const CellData &data,
+  geometry(Scratch        &scratch,
+           const CellData &data,
            const Point<2> &reference,
            const bool      with_curvature = false) const;
 
@@ -219,7 +264,8 @@ private:
 
   /// The contribution of one cell, by the rule its distance asks for.
   void
-  add_cell(const CellData     &data,
+  add_cell(Scratch            &scratch,
+           const CellData     &data,
            const Point<3>     &x,
            const Tensor<1, 3> &normal,
            const double        trace_at_x,
@@ -234,13 +280,16 @@ private:
 
   /// Closest point of the cell to x, by projected Gauss-Newton.
   std::pair<Point<2>, double>
-  closest_point(const CellData &data, const Point<3> &x) const;
+  closest_point(Scratch        &scratch,
+                const CellData &data,
+                const Point<3> &x) const;
 
   /// Panel containing x (distance zero) or close to it: Duffy rule on a
   /// box around the closest point, with a sinh map in the radial variable
   /// when the distance is positive; subdivision on the rest of the panel.
   void
-  integrate_near(const CellData     &data,
+  integrate_near(Scratch            &scratch,
+                 const CellData     &data,
                  const Point<2>     &apex,
                  const double        distance,
                  const Point<3>     &x,
@@ -249,7 +298,8 @@ private:
                  Values             &values) const;
 
   void
-  integrate_patch(const CellData     &data,
+  integrate_patch(Scratch            &scratch,
+                  const CellData     &data,
                   const Point<2>     &lower,
                   const Point<2>     &upper,
                   const unsigned int  depth,
@@ -268,6 +318,39 @@ private:
   const double            screening;
   const bool              wants_curl;
   bool                    wants_gradient = false;
+  /// The Gauss rules of the Duffy triangles and of the leaves of the
+  /// subdivision, of eight points, or twelve at the maximum depth.
+  const QGauss<1> duffy_rule;
+  const QGauss<1> leaf_rule;
+  const QGauss<1> deep_leaf_rule;
+  /// With an adaptive order, the rules of the panels farther from the point
+  /// than the bounds of near_quadrature_order(), duffy_rule the closest.
+  std::vector<QGauss<1>> adaptive_rules;
+
+public:
+  /// The orders of the adaptive Duffy rules: order k from the ratio
+  /// distance / diameter bound k on, the last bound zero. On one panel
+  /// (benchmarks/near_quadrature: flat panels of diameter 0.03, curved ones
+  /// of 0.53 on a sphere of radius 2, kappa 5 and 20, the point above the
+  /// centre, an edge, a vertex and near them, on both sides), keeping
+  /// V q - D phi within kappa 1e-13 and its gradient within kappa 1e-10 of
+  /// order 128 (d_kappa within 1e-12, its gradient within 1e-9, tenfold for
+  /// the several panels near a point) takes 20 points from a ratio of 0.3,
+  /// 24 from 0.2, 28 from 0.1, 40 from 1e-2 and 48 below, where the
+  /// gradient reaches the floor of rounding. On the panels of the corner of
+  /// the box and of the cavity (Obstacle distance/Near quadrature study)
+  /// these orders erred threefold beyond the bounds at 0.03 and 0.3; one
+  /// step more on each, and 48 below 0.1, agree with order 48 at the
+  /// points of that study to 1e-13 in d_kappa and 2e-10 in its gradient,
+  /// at 0.6 of its cost.
+  static constexpr std::array<std::pair<double, unsigned int>, 4>
+    near_quadrature_order{{{0.3, 24}, {0.2, 28}, {0.1, 32}, {0., 48}}};
+
+private:
+  /// The Duffy rule of a panel at the ratio distance / diameter from the
+  /// point.
+  const QGauss<1> &
+  near_rule(const double ratio) const;
 
   std::vector<double> lagrange_nodes;
   /// The Lagrange bases through lagrange_nodes and shape_nodes in monomial
@@ -290,19 +373,11 @@ private:
   /// mapping and geometry() projects the points it reconstructs.
   const dealii::ExactGeometry::ProjectedMapping<2, 3> *projected_mapping =
     nullptr;
-  mutable std::unique_ptr<
-    dealii::ExactGeometry::ProjectedMapping<2, 3>::Evaluator>
-    exact_evaluator;
-
-  mutable Vector<double> gradient_buffer;
-  /// Scratch space of the batched sources.
-  mutable std::vector<Point<2>> batch_points;
-  mutable std::vector<double>   batch_weights;
-  mutable std::vector<Source>   batch_sources;
-  mutable unsigned long long    n_far      = 0;
-  mutable unsigned long long    n_leaves   = 0;
-  mutable unsigned long long    n_singular = 0;
-  mutable unsigned long long    n_sources  = 0;
+  mutable Threads::ThreadLocalStorage<Scratch> scratches;
+  mutable std::atomic<unsigned long long>      n_far{0};
+  mutable std::atomic<unsigned long long>      n_leaves{0};
+  mutable std::atomic<unsigned long long>      n_singular{0};
+  mutable std::atomic<unsigned long long>      n_sources{0};
 };
 
 #endif
