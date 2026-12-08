@@ -200,7 +200,8 @@ BEMProblem<dim>::assemble_galerkin_system()
   AssertThrow(boundary_integral_formulation == "galerkin", ExcInternalError());
   if constexpr (dim == 3)
     {
-      pcout << "Assembling Galerkin boundary operators with order "
+      pcout << "\n==================== Galerkin assembly ===================="
+            << "\n  Assembling Galerkin boundary operators with order "
             << galerkin_quadrature_order << ", singular order "
             << galerkin_singular_quadrature_order << " using "
             << galerkin_singular_quadrature;
@@ -271,11 +272,11 @@ BEMProblem<dim>::assemble_galerkin_system()
                                          this_mpi_process);
       dirichlet_matrix.compress(VectorOperation::add);
       if (light)
-        pcout << "Near-field rules evaluated from the reconstructed cell "
-                 "geometry; largest deviation from FEValues "
+        pcout << "  Near-field rules evaluated from the reconstructed cell "
+                 "geometry;\n    largest deviation from FEValues "
               << Utilities::MPI::max(integrator.light_geometry_deviation(),
                                      mpi_communicator)
-              << "; element evaluated as "
+              << "\n    element evaluated as "
               << (integrator.tensor_shape_functions() ?
                     "a tensor Lagrange basis" :
                     "a general finite element")
@@ -285,7 +286,7 @@ BEMProblem<dim>::assemble_galerkin_system()
           // Every rank takes part in every sum, whether or not it used the
           // order: a sum called on some ranks only desynchronises the
           // collective calls that follow.
-          pcout << "Far-field quadrature orders used:";
+          pcout << "  Far-field quadrature orders used:";
           const auto &counts = integrator.far_field_order_counts();
           for (unsigned int o = 0; o < counts.size(); ++o)
             {
@@ -298,16 +299,17 @@ BEMProblem<dim>::assemble_galerkin_system()
         }
       {
         const auto &profile = integrator.rhs_profile();
-        pcout << (galerkin_rhs_from_fused_assembly ? "Galerkin V and RHS" :
+        pcout << "  "
+              << (galerkin_rhs_from_fused_assembly ? "Galerkin V and RHS" :
                                                      "Galerkin V")
-              << " time on the slowest process: far pairs "
+              << " time on the slowest process:\n    far pairs "
               << Utilities::MPI::max(profile.far_seconds, mpi_communicator)
-              << " s, near and singular pairs "
+              << " s\n    near and singular pairs "
               << Utilities::MPI::max(profile.near_seconds, mpi_communicator)
               << " s, of which evaluating the Dirichlet datum "
               << Utilities::MPI::max(profile.function_seconds, mpi_communicator)
               << " s" << std::endl
-              << "  rule construction for uncached pairs "
+              << "    rule construction for uncached pairs "
               << Utilities::MPI::max(profile.setup_seconds, mpi_communicator)
               << " s ("
               << Utilities::MPI::sum(double(profile.uncached_pairs),
@@ -317,7 +319,7 @@ BEMProblem<dim>::assemble_galerkin_system()
               << " s" << std::endl;
         if (light)
           pcout
-            << "  direct path: "
+            << "    direct path: "
             << Utilities::MPI::sum(double(profile.singular_leaves),
                                    mpi_communicator)
             << " singular leaves ("
@@ -331,7 +333,7 @@ BEMProblem<dim>::assemble_galerkin_system()
             << " regular leaves "
             << Utilities::MPI::max(profile.regular_seconds, mpi_communicator)
             << " s" << std::endl
-            << "  cell geometry at "
+            << "    cell geometry at "
             << Utilities::MPI::sum(double(profile.geometry_points),
                                    mpi_communicator)
             << " points "
@@ -340,7 +342,7 @@ BEMProblem<dim>::assemble_galerkin_system()
             << Utilities::MPI::max(profile.shape_seconds, mpi_communicator)
             << " s" << std::endl;
       }
-      pcout << "Galerkin V near-singular adaptive pairs/leaves: "
+      pcout << "  Galerkin V near-singular adaptive pairs/leaves: "
             << Utilities::MPI::sum(integrator.n_near_singular_pairs(),
                                    mpi_communicator)
             << '/'
@@ -433,9 +435,9 @@ BEMProblem<dim>::assemble_galerkin_system()
                 << constant_image.l2_norm() << std::endl;
         }
       pcout << (galerkin_rhs_from_fused_assembly ?
-                  "Done assembling Galerkin V together with the regularised "
+                  "  Done assembling Galerkin V together with the regularised "
                   "Dirichlet RHS" :
-                  "Done assembling Galerkin V; the analytical Dirichlet RHS "
+                  "  Done assembling Galerkin V; the analytical Dirichlet RHS "
                   "is assembled separately")
             << std::endl;
     }
@@ -633,9 +635,9 @@ BEMProblem<dim>::assemble_exact_galerkin_dirichlet_rhs(
           {
             const auto &profile = integrator.rhs_profile();
             pcout
-              << "Galerkin RHS time on the slowest process: far pairs "
+              << "  Galerkin RHS time on the slowest process:\n    far pairs "
               << Utilities::MPI::max(profile.far_seconds, mpi_communicator)
-              << " s, near and singular pairs "
+              << " s\n    near and singular pairs "
               << Utilities::MPI::max(profile.near_seconds, mpi_communicator)
               << " s, of which evaluating the Dirichlet datum "
               << Utilities::MPI::max(profile.function_seconds, mpi_communicator)
@@ -643,7 +645,7 @@ BEMProblem<dim>::assemble_exact_galerkin_dirichlet_rhs(
               << Utilities::MPI::sum(double(profile.function_calls),
                                      mpi_communicator)
               << " evaluations)" << std::endl
-              << "  rule construction for uncached pairs "
+              << "    rule construction for uncached pairs "
               << Utilities::MPI::max(profile.setup_seconds, mpi_communicator)
               << " s ("
               << Utilities::MPI::sum(double(profile.uncached_pairs),
@@ -652,7 +654,7 @@ BEMProblem<dim>::assemble_exact_galerkin_dirichlet_rhs(
               << Utilities::MPI::max(profile.kernel_seconds, mpi_communicator)
               << " s" << std::endl;
           }
-          pcout << "Galerkin RHS near-singular adaptive pairs/leaves: "
+          pcout << "  Galerkin RHS near-singular adaptive pairs/leaves: "
                 << Utilities::MPI::sum(integrator.n_near_singular_pairs(),
                                        mpi_communicator)
                 << '/'
@@ -691,7 +693,7 @@ BEMProblem<dim>::assemble_exact_galerkin_dirichlet_rhs(
         // With the FMM the matrix is not formed.
         const auto   old_precision = pcout.get_stream().precision();
         const double rhs_norm      = exact_regularized_dirichlet_rhs.l2_norm();
-        pcout << std::setprecision(16) << "Galerkin assembly check: |b| "
+        pcout << std::setprecision(16) << "  Galerkin assembly check: |b| "
               << rhs_norm << ", |V|_F ";
         if (galerkin_fmm)
           pcout << "not formed (FMM)";
@@ -748,7 +750,7 @@ BEMProblem<dim>::assemble_exact_galerkin_dirichlet_rhs(
                                "exact gradient."));
 
 
-      pcout << "Assembled "
+      pcout << "  Assembled "
             << (dirichlet_rhs_treatment == "exact_regularized" ?
                   "regularized Galerkin Dirichlet RHS from phi(y)-phi(x)" :
                   "legacy Galerkin Dirichlet RHS from K phi and 0.5 M phi")

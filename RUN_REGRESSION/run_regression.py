@@ -83,9 +83,9 @@ QUANTITIES = {
                                r'(\S+)\)', 'six'),
     'distance_band_error': (r'in the band \d+ points, largest error (\S+) ',
                             'six'),
-    'contact_force_exact': (r'exact gap: force \S+ \(Hertz \S+, relative '
+    'contact_force_exact': (r'exact gap:\s+force \S+ \(Hertz \S+, relative '
                             r'error (\S+)\)', 'six'),
-    'contact_force_screened': (r'screened gap: force \S+ \(Hertz \S+, '
+    'contact_force_screened': (r'screened gap:\s+force \S+ \(Hertz \S+, '
                                r'relative error (\S+)\)', 'six'),
     'kelvin_check': (r'largest relative error of the displacement (\S+),',
                      'six'),
@@ -97,16 +97,16 @@ QUANTITIES = {
     'matched_error': (r'of d_kappa / a\(pi\(x\)\) (\S+)', 'six'),
     'cavity_normalised_error': (r'largest error of d_kappa / \|grad d_kappa\| '
                                 r'(\S+)', 'six'),
-    'kelvin_peak_normalised': (r'normalised\+normal gap: force .* peak '
+    'kelvin_peak_normalised': (r'normalised\+normal gap:\s+force [^:]* peak '
                                r'pressure \S+ \(Hertz at the force \S+, '
                                r'relative error (\S+)\)', 'six'),
-    'kelvin_peak_strategy_b': (r'screened\+normal gap: force .* peak pressure '
+    'kelvin_peak_strategy_b': (r'screened\+normal gap:\s+force [^:]* peak pressure '
                                r'\S+ \(Hertz at the force \S+, relative '
                                r'error (\S+)\)', 'six'),
-    'kelvin_radius': (r'exact gap: force \S+ \(Hertz at the indentation '
-                      r'\S+\), contact radius \S+ \(Hertz at the force \S+, '
+    'kelvin_radius': (r'exact gap:\s+force \S+ \(Hertz at the indentation '
+                      r'\S+\)\s+contact radius \S+ \(Hertz at the force \S+, '
                       r'relative error (\S+)\)', 'six'),
-    'kelvin_peak': (r'exact gap: force .* peak pressure \S+ \(Hertz at the '
+    'kelvin_peak': (r'exact gap:\s+force [^:]* peak pressure \S+ \(Hertz at the '
                     r'force \S+, relative error (\S+)\)', 'six'),
 }
 

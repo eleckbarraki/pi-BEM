@@ -234,6 +234,10 @@ protected:
   std::set<types::material_id> moving_material_ids;
   Tensor<1, dim>               motion_direction;
   std::vector<double>          motion_displacements;
+  unsigned int                 gap_refinement_cycles  = 0;
+  double                       gap_refinement_ratio   = 3;
+  double                       gap_refinement_minimum = 0;
+  std::set<types::material_id> gap_refinement_material_ids;
 
   /// obstacle distance study (obstacle_distance_study()): off without
   /// body material ids

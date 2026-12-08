@@ -4389,7 +4389,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       // equation of the first kind on the Dirichlet part amplifies as the
       // mesh is refined.
       alpha = laplace_alpha;
-      pcout << "Jump coefficient of the " << kernel_type
+      pcout << "  Jump coefficient of the " << kernel_type
             << " kernel from the row sums of the Laplace double layer"
             << std::endl;
     }
@@ -4402,7 +4402,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
   if (gradient_recovery == "hypersingular")
     compute_hypersingular_free_coeffs();
   else
-    pcout << "Skipping hypersingular free coefficients: not required by the "
+    pcout << "  Skipping hypersingular free coefficients: not required by the "
              "current solve"
           << std::endl;
   //   for (unsigned int i = 0; i < alpha.size(); i++)
@@ -4419,6 +4419,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
   cc.distribute_rhs(system_rhs);
   system_rhs.compress(VectorOperation::insert);
 
+  pcout << "\n==================== Linear solve ====================" << std::endl;
   if (linear_solver == "CG")
     {
       // The Galerkin single-layer operator is symmetric and positive
@@ -4489,7 +4490,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       SolverCG<TrilinosWrappers::MPI::Vector> solver(cg_control);
       if (preconditioner_type == "Jacobi")
         {
-          pcout << "Iterative solver: CG with diagonal preconditioning"
+          pcout << "  Iterative solver: CG with diagonal preconditioning"
                 << std::endl;
           const DiagonalPreconditioner diagonal_preconditioner(
             galerkin_preconditioner_matrix(),
@@ -4503,7 +4504,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
         }
       else if (preconditioner_type == "BlockJacobi")
         {
-          pcout << "Iterative solver: CG with cell-block preconditioning"
+          pcout << "  Iterative solver: CG with cell-block preconditioning"
                 << std::endl;
           // The free unknowns of every cell; each process applies the blocks
           // of its own cells.
@@ -4536,7 +4537,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
           // Additive Schwarz on overlapping patches of cells, from the near
           // field of the FMM.
           AssertThrow(galerkin_fmm != nullptr, ExcInternalError());
-          pcout << "Iterative solver: CG with additive Schwarz on "
+          pcout << "  Iterative solver: CG with additive Schwarz on "
                    "overlapping patches (a cell and its vertex neighbours)"
                 << std::endl;
           galerkin_fmm->setup_patch_preconditioner();
@@ -4563,7 +4564,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
                                  "Preconditioner = None, Jacobi, BlockJacobi "
                                  "or PatchSchwarz; the other preconditioners "
                                  "are not symmetric."));
-          pcout << "Iterative solver: CG without preconditioning" << std::endl;
+          pcout << "  Iterative solver: CG without preconditioning" << std::endl;
           PreconditionIdentity identity_preconditioner;
           solver.solve(negated_operator,
                        sol,
@@ -4575,8 +4576,8 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       if (galerkin_fmm)
         galerkin_fmm->print_statistics(pcout.get_stream());
       last_solver_steps = cg_control.last_step();
-      pcout << "CG iterations: " << cg_control.last_step()
-            << ", final residual: " << cg_control.last_value()
+      pcout << "  CG iterations: " << cg_control.last_step()
+            << "\n  final residual: " << cg_control.last_value()
             << " (relative to the right-hand side "
             << cg_control.last_value() / std::max(rhs_norm, 1e-300) << ")"
             << std::endl;
@@ -4590,7 +4591,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       TrilinosWrappers::SparseMatrix explicit_system;
       assemble_explicit_system(explicit_system);
 
-      pcout << "Direct solver: MUMPS (no iterative preconditioner)"
+      pcout << "  Direct solver: MUMPS (no iterative preconditioner)"
             << std::endl;
       pcout << "Factoring explicit " << boundary_integral_formulation
             << " matrix with MUMPS" << std::endl;
@@ -4691,7 +4692,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
             }
         }
       last_solver_steps = solver_control.last_step();
-      pcout << "GMRES iterations: " << solver_control.last_step()
+      pcout << "  GMRES iterations: " << solver_control.last_step()
             << ", final residual: " << solver_control.last_value() << std::endl;
     }
   else
@@ -4705,7 +4706,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
         assemble_fmm_preconditioner();
       solver.solve(cc, sol, system_rhs, fma_preconditioner);
       last_solver_steps = solver_control.last_step();
-      pcout << "GMRES iterations: " << solver_control.last_step()
+      pcout << "  GMRES iterations: " << solver_control.last_step()
             << ", final residual: " << solver_control.last_value() << std::endl;
       collocation_fmm.print_statistics(pcout.get_stream());
     }
@@ -4714,7 +4715,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
                                                           mpi_communicator);
   cc.vmult(unpreconditioned_residual, sol);
   unpreconditioned_residual -= system_rhs;
-  pcout << "Unpreconditioned system relative residual: "
+  pcout << "  Unpreconditioned system relative residual: "
         << unpreconditioned_residual.l2_norm() /
              std::max(system_rhs.l2_norm(), 1e-30)
         << std::endl;
@@ -5093,7 +5094,7 @@ BEMProblem<dim>::compute_constraints(
         DoFTools::make_hanging_node_constraints(dh, c);
       c.close();
       c_cpu_set = this_cpu_set;
-      pcout << "Galerkin constraints: " << c.n_constraints()
+      pcout << "  Galerkin constraints: " << c.n_constraints()
             << " hanging-node constraints; trace space = " << scalar_fe_type
             << std::endl;
       return;
@@ -5912,6 +5913,68 @@ BEMProblem<dim>::adaptive_refinement(
 
   comp_dom.tria.prepare_coarsening_and_refinement();
   comp_dom.tria.execute_coarsening_and_refinement();
+}
+
+template <int dim>
+unsigned int
+BEMProblem<dim>::gap_refinement(
+  const TrilinosWrappers::MPI::Vector  &dphi_dn,
+  const std::set<types::material_id> &material_ids,
+  const double                        ratio,
+  const double                        minimum_size)
+{
+  AssertThrow(kernel_type == "screened",
+              ExcMessage("Gap refinement needs Kernel type = screened."));
+  const double kappa = screened_kappa;
+  // Every process holds the whole flux and the whole triangulation, so all
+  // flag the same cells.
+  const Vector<double> flux(dphi_dn);
+
+  std::vector<types::global_dof_index> dofs(fe->n_dofs_per_cell());
+  unsigned int                         marked   = 0;
+  double                               smallest = std::numeric_limits<double>::max();
+  for (const auto &cell : dh.active_cell_iterators())
+    {
+      if (!material_ids.empty() && material_ids.count(cell->material_id()) == 0)
+        continue;
+      cell->get_dof_indices(dofs);
+      // The mean of the nodal values: at a concave edge of a surface the
+      // flux vanishes at the edge nodes, and the smallest value would
+      // refine the cells along it without end.
+      double value = 0;
+      for (const auto i : dofs)
+        value += flux[i];
+      value /= dofs.size();
+      if (value >= kappa)
+        continue;
+      const double gap =
+        value <= 0 ? 0. : 2. / kappa * std::atanh(value / kappa);
+      smallest = std::min(smallest, gap);
+      const double diameter = cell->diameter();
+      if (diameter > ratio * gap && diameter > minimum_size)
+        {
+          cell->set_refine_flag();
+          ++marked;
+        }
+    }
+
+  pcout << "\n==================== Gap refinement ====================\n"
+        << "  smallest estimated gap " << smallest << " (ratio " << ratio
+        << ", minimum size " << minimum_size << ")\n"
+        << "  " << marked << " of " << comp_dom.tria.n_active_cells()
+        << " cells marked" << std::endl;
+  if (marked == 0)
+    return 0;
+
+  // As the graded refinement: the panel-pair integrator handles a
+  // non-conforming edge across a single level only.
+  const auto previous_smoothing = comp_dom.tria.get_mesh_smoothing();
+  comp_dom.tria.set_mesh_smoothing(
+    Triangulation<dim - 1, dim>::limit_level_difference_at_vertices);
+  comp_dom.tria.prepare_coarsening_and_refinement();
+  comp_dom.tria.execute_coarsening_and_refinement();
+  comp_dom.tria.set_mesh_smoothing(previous_smoothing);
+  return marked;
 }
 
 template class BEMProblem<2>;

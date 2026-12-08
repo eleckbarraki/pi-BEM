@@ -587,6 +587,22 @@ public:
   void
   adaptive_refinement(const TrilinosWrappers::MPI::Vector &error_vector);
 
+  /// Refinement towards a nearby surface, for the screened problem with
+  /// phi = 1 on every surface. Between two walls a distance g apart the flux
+  /// is dphi_dn = kappa tanh(kappa g / 2), so each cell of the given
+  /// material ids (all if empty) estimates its local gap as
+  /// g = (2 / kappa) artanh(dphi_dn / kappa), with the mean of the nodal
+  /// values of the cell (a value <= 0 counts as g = 0, one >= kappa as no
+  /// nearby surface). A cell is refined if its diameter exceeds ratio * g and
+  /// minimum_size. Refines the triangulation, with the level difference
+  /// limited to one, and returns the number of cells refined. Invoke
+  /// collectively after a solve.
+  unsigned int
+  gap_refinement(const TrilinosWrappers::MPI::Vector  &dphi_dn,
+                 const std::set<types::material_id> &material_ids,
+                 const double                        ratio,
+                 const double                        minimum_size);
+
   // the components are activated one at a time
   /// Return the number of real storage components, including imaginary parts.
   unsigned int

@@ -104,6 +104,28 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       Patterns::List(Patterns::Double()),
       "The displacements along the direction, from the position of the grid "
       "file, at which the problem is solved, in this order; empty: no sweep.");
+    prm.declare_entry(
+      "Gap refinement cycles",
+      "0",
+      Patterns::Integer(0),
+      "At each position, up to this many cycles of solving and refining the "
+      "cells whose diameter exceeds Gap refinement ratio times the local gap "
+      "estimated from dphi_dn (BEMProblem::gap_refinement(); screened kernel, "
+      "phi = 1 on every surface); 0: the mesh stays as read. The refined "
+      "mesh is kept for the next positions.");
+    prm.declare_entry("Gap refinement ratio",
+                      "3",
+                      Patterns::Double(0.0),
+                      "The largest cell diameter, in units of the local gap.");
+    prm.declare_entry("Gap refinement minimum size",
+                      "0",
+                      Patterns::Double(0.0),
+                      "Cells this small are not refined.");
+    prm.declare_entry("Gap refinement material ids",
+                      "",
+                      Patterns::List(Patterns::Integer(0)),
+                      "The material ids of the cells that may be refined; "
+                      "empty: all.");
   }
   prm.leave_subsection();
 
@@ -293,6 +315,13 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
       motion_direction[d] = direction[d];
     motion_displacements = Utilities::string_to_double(
       Utilities::split_string_list(prm.get("Displacements")));
+    gap_refinement_cycles  = prm.get_integer("Gap refinement cycles");
+    gap_refinement_ratio   = prm.get_double("Gap refinement ratio");
+    gap_refinement_minimum = prm.get_double("Gap refinement minimum size");
+    gap_refinement_material_ids.clear();
+    for (const auto &id :
+         Utilities::split_string_list(prm.get("Gap refinement material ids")))
+      gap_refinement_material_ids.insert(Utilities::string_to_int(id));
   }
   prm.leave_subsection();
 
@@ -636,12 +665,28 @@ Driver<dim>::rigid_motion_sweep()
                              "penetrates the others at displacement " +
                              std::to_string(displacement) + "."));
 
-      {
-        Teuchos::TimeMonitor LocalTimer(*SolveTime);
-        bem_problem.reinit();
-        MPI_Barrier(MPI_COMM_WORLD);
-        solve_components();
-      }
+      // Solve; with gap refinement, refine towards the gap and solve again
+      // until no cell is refined or the cycles run out.
+      for (unsigned int cycle = 0;; ++cycle)
+        {
+          {
+            Teuchos::TimeMonitor LocalTimer(*SolveTime);
+            bem_problem.reinit();
+            MPI_Barrier(MPI_COMM_WORLD);
+            solve_components();
+          }
+          if (cycle == gap_refinement_cycles)
+            break;
+          pcout << "  gap refinement cycle " << cycle + 1 << " of "
+                << gap_refinement_cycles << std::endl;
+          if (bem_problem.gap_refinement(boundary_conditions.get_dphi_dn(0),
+                                         gap_refinement_material_ids,
+                                         gap_refinement_ratio,
+                                         gap_refinement_minimum) == 0)
+            break;
+          computational_domain.update_triangulation(true);
+          bem_problem.geometry_changed();
+        }
       const unsigned int steps = bem_problem.last_solver_steps;
 
       output_components("_pos" + Utilities::int_to_string(k, 2));
@@ -722,14 +767,15 @@ Driver<dim>::obstacle_distance_study()
                                       kappa,
                                       mpi_communicator,
                                       distance_data);
-      pcout << "Obstacle distance: kappa " << kappa << ", orientation of the "
-            << "obstacle mesh " << distance.orientation() << ", evaluation "
-            << distance_evaluation << std::endl;
+      pcout << "\n==================== Obstacle distance ===================="
+            << "\n  kappa " << kappa << ", orientation of the obstacle mesh "
+            << distance.orientation() << ", evaluation " << distance_evaluation
+            << std::endl;
 
       auto &body = computational_domain.body_tria;
       body.refine_global(body_refinement_level);
       const bool sphere = computational_domain.body_is_sphere;
-      pcout << "Obstacle distance: the body has " << body.n_active_cells()
+      pcout << "  the body has " << body.n_active_cells()
             << " cells and " << body.n_used_vertices() << " vertices"
             << std::endl;
 
@@ -931,28 +977,32 @@ Driver<dim>::obstacle_distance_study()
           const double at_contact =
             sphere ? values.back().distance : min_distance;
 
-          pcout << "Obstacle distance: position " << k << ", displacement "
-                << displacement << ": exact gap " << exact_gap
+          pcout << "\n  --- position " << k << ", displacement " << displacement
+                << " ---"
+                << "\n    exact gap " << exact_gap
                 << ", d_kappa at the contact point " << at_contact << " (error "
-                << at_contact - exact_gap << "), in the band " << band_points
+                << at_contact - exact_gap << ")"
+                << "\n    in the band " << band_points
                 << " points, largest error " << band_abs << " (relative "
                 << band_rel << ")" << std::endl;
-          pcout << "Obstacle distance: position " << k
-                << ", normal from grad d_kappa in the band: largest angle to "
-                << "the exact normal " << band_angle
-                << " degrees, largest | |grad d_kappa| - 1 | " << band_norm
+          pcout << "    normal from grad d_kappa in the band:"
+                << "\n      largest angle to the exact normal " << band_angle
+                << " degrees"
+                << "\n      largest | |grad d_kappa| - 1 | " << band_norm
                 << std::endl;
-          pcout << "Obstacle distance: position " << k
-                << ", corrected gaps in the band: largest error of d_kappa / "
-                << "|grad d_kappa| " << band_corrected
-                << ", of d_kappa / a(pi(x)) " << band_matched << std::endl;
+          pcout << "    corrected gaps in the band:"
+                << "\n      largest error of d_kappa / |grad d_kappa| "
+                << band_corrected
+                << "\n      largest error of d_kappa / a(pi(x)) " << band_matched
+                << std::endl;
           if (cavity)
-            pcout << "Obstacle distance: position " << k
-                  << ", against the exact screened field of the cavity in the "
-                  << "band: largest error of the boundary elements " << band_bem
-                  << ", largest bias of the screening " << band_bias
-                  << ", largest error of d_kappa / |grad "
-                  << "d_kappa| " << band_normalised << std::endl;
+            pcout << "    against the exact screened field of the cavity in the "
+                  << "band:"
+                  << "\n      largest error of the boundary elements " << band_bem
+                  << ","
+                  << "\n      largest bias of the screening " << band_bias
+                  << "\n      largest error of d_kappa / |grad d_kappa| "
+                  << band_normalised << std::endl;
 
           if (this_mpi_process == 0)
             {
@@ -1248,10 +1298,12 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
       for (unsigned int i = 0; i < n_cells; ++i)
         largest_gap_error = std::max(largest_gap_error,
                                      std::abs(screened[i].distance - exact[i]));
-      pcout << "Half-space contact: E* " << modulus << ", sphere radius "
-            << radius << ", grid of " << contact_grid_cells << "^2 cells, half "
-            << "width " << half_width << "; largest error of the screened gap "
-            << "on the grid " << largest_gap_error << std::endl;
+      pcout << "\n==================== Half-space contact ===================="
+            << "\n  E* " << modulus << ", sphere radius " << radius
+            << ", grid of " << contact_grid_cells << "^2 cells, half width "
+            << half_width
+            << "\n  largest error of the screened gap on the grid "
+            << largest_gap_error << std::endl;
 
       if (this_mpi_process != 0)
         return;
@@ -1273,6 +1325,8 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
           const double f_hertz =
             4. / 3. * modulus * std::sqrt(hertz) * std::pow(indentation, 1.5);
           const double p_hertz = 2 * modulus * a_hertz / (numbers::PI * hertz);
+          pcout << "\n  ======== indentation " << indentation << " ========"
+                << std::endl;
           for (unsigned int variant = 0; variant < 2; ++variant)
             {
               // The rigid approach that makes the exact surfaces overlap by
@@ -1293,13 +1347,15 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
               const double p_force =
                 3 * solution.force / (2 * numbers::PI * a_force * a_force);
               const char *gap_name = variant == 0 ? "exact" : "screened";
-              pcout << "Half-space contact: indentation " << indentation << ", "
-                    << gap_name << " gap: force " << solution.force
-                    << " (Hertz " << f_hertz << ", relative error "
-                    << solution.force / f_hertz - 1 << "), contact radius " << a
-                    << " (Hertz " << a_hertz << "), peak pressure "
-                    << solution.peak_pressure << " (Hertz " << p_hertz << "), "
-                    << solution.active_cells << " cells in contact, "
+              pcout << "  " << gap_name << " gap:"
+                    << "\n    force " << solution.force << " (Hertz " << f_hertz
+                    << ", relative error " << solution.force / f_hertz - 1
+                    << ")"
+                    << "\n    contact radius " << a << " (Hertz " << a_hertz
+                    << ")"
+                    << "\n    peak pressure " << solution.peak_pressure
+                    << " (Hertz " << p_hertz << ")"
+                    << "\n    " << solution.active_cells << " cells in contact, "
                     << solution.iterations << " iterations" << std::endl;
               table << indentation << ' ' << gap_name << ' ' << solution.force
                     << ' ' << f_hertz << ' ' << a << ' ' << a_hertz << ' '
@@ -1523,16 +1579,18 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         if (exact[k] < exact[contact_cell[contact_of[k]]])
           contact_cell[contact_of[k]] = k;
 
-      pcout << "Kelvin contact: the body has " << n_cells << " cells ("
-            << 3 * n_cells << " unknowns), "
+      pcout << "\n==================== Kelvin contact ===================="
+            << "\n  the body has " << n_cells << " cells (" << 3 * n_cells
+            << " unknowns), "
             << std::count(dirichlet.begin(), dirichlet.end(), true)
-            << " in the cap; " << n_candidates << " candidate cells in "
-            << n_contacts << " contact(s), within " << reach
+            << " in the cap"
+            << "\n  " << n_candidates << " candidate cells in " << n_contacts
+            << " contact(s), within " << reach
             << " of a contact point, the smallest of size " << smallest_cell
-            << "; largest error of the screened gap there " << largest_gap_error
-            << ", largest angle of the normal from "
-            << "grad d_kappa to the exact one " << largest_angle << " degrees"
-            << std::endl;
+            << "\n  largest error of the screened gap there "
+            << largest_gap_error
+            << "\n  largest angle of the normal from grad d_kappa to the exact "
+            << "one " << largest_angle << " degrees" << std::endl;
 
       if (this_mpi_process != 0)
         return;
@@ -1541,7 +1599,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       kelvin.assemble();
       const double assembly_time = timer.wall_time();
       kelvin.factorize(dirichlet);
-      pcout << "Kelvin contact: assembled in " << assembly_time
+      pcout << "  assembled in " << assembly_time
             << " s, factorised in " << timer.wall_time() - assembly_time
             << " s; assembled and factorised in " << timer.wall_time()
             << " s" << std::endl;
@@ -1576,9 +1634,10 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
               u_error = std::max(u_error, (solution[i] - u).norm());
               u_scale = std::max(u_scale, u.norm());
             }
-        pcout << "Kelvin contact: check on a uniform uniaxial stress, largest "
-              << "relative error of the displacement " << u_error / u_scale
-              << ", of the traction on the cap "
+        pcout << "  check on a uniform uniaxial stress:"
+              << "\n    largest relative error of the displacement "
+              << u_error / u_scale << ","
+              << "\n    largest relative error of the traction on the cap "
               << t_error / (young_modulus * e) << std::endl;
       }
 
@@ -1615,7 +1674,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                 std::vector<Tensor<1, 3>>(n_candidates, axis),
                 candidates);
             }
-          pcout << "Kelvin contact: responses along the axes in "
+          pcout << "  responses along the axes in "
                 << timer.wall_time() << " s" << std::endl;
         }
       // The normal displacements of the candidates under unit pressures
@@ -1648,7 +1707,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         field_approach_gap[k] = field_normal[k] * moved[candidates[k]];
       const std::vector<double> field_compliance =
         compliance_along(field_normal);
-      pcout << "Kelvin contact: compliance of the candidate cells in "
+      pcout << "  compliance of the candidate cells in "
             << timer.wall_time() << " s" << std::endl;
 
       std::ofstream table(name + "_kelvin_contact.txt");
@@ -1715,6 +1774,9 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             // gradient, d_kappa / |grad d_kappa| (report, remark 11.12), and
             // the gap matched by the boundary slope at the closest point,
             // d_kappa / a(pi(x)) (proposition 11.11), both with that normal.
+            if (variant == 0)
+              pcout << "\n  ======== indentation " << indentation
+                    << " ========" << std::endl;
             const double        travel = (reference + indentation) / rate;
             const bool          field  = variant >= 2;
             std::vector<double> gap(n_candidates);
@@ -1777,16 +1839,20 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                 const double f_indentation = 4. / 3. * modulus *
                                              std::sqrt(hertz) *
                                              std::pow(std::max(own, 0.), 1.5);
-                pcout << "Kelvin contact"
-                      << (n_contacts > 1 ? " " + std::to_string(c) : "")
-                      << ": indentation " << indentation << ", " << gap_name
-                      << " gap: force " << force
-                      << " (Hertz at the indentation " << f_indentation
-                      << "), contact radius " << a << " (Hertz at the force "
+                pcout << "  "
+                      << (n_contacts > 1 ? "contact " + std::to_string(c) +
+                                             ", " :
+                                           std::string())
+                      << gap_name << " gap:"
+                      << "\n    force " << force << " (Hertz at the indentation "
+                      << f_indentation << ")"
+                      << "\n    contact radius " << a << " (Hertz at the force "
                       << a_force << ", relative error " << a / a_force - 1
-                      << "), peak pressure " << peak << " (Hertz at the force "
-                      << p_force << ", relative error " << peak / p_force - 1
-                      << "), " << active << " cells in contact, "
+                      << ")"
+                      << "\n    peak pressure " << peak
+                      << " (Hertz at the force " << p_force
+                      << ", relative error " << peak / p_force - 1 << ")"
+                      << "\n    " << active << " cells in contact, "
                       << solution.iterations << " iterations" << std::endl;
                 table << indentation << ' ' << gap_name << ' ' << force << ' '
                       << f_indentation << ' ' << a << ' ' << a_force << ' '
@@ -2466,7 +2532,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
              << " s, analysis " << analysis_timer.wall_time()
              << " s (of which screened field " << field_timer[1].wall_time()
              << " s, " << field_points[1] << " points)";
-      pcout << "Kelvin contact: " << timing.str() << std::endl;
+      pcout << "  timing of the " << timing.str() << std::endl;
       iterations << "# timing " << timing.str() << '\n';
     }
 }
