@@ -34,7 +34,7 @@
 #include "../include/galerkin_calderon_fmm_operator.h"
 #include "../include/galerkin_panel_pair_integrator.h"
 #include "../include/laplace_kernel.h"
-#include "../include/quasi_singular_kernel_integral.h"
+#include "../include/closest_point_on_cell.h"
 #include "../include/screened_kernel.h"
 #include "../include/singular_kernel_integral.h"
 #include "../include/surface_potential_evaluator.h"
@@ -249,6 +249,7 @@ BEMProblem<dim>::assemble_galerkin_system()
         galerkin_kinked_singular_quadrature_order,
         galerkin_kinked_minimum_angle);
       integrator.set_kinked_distance_ratio(galerkin_kinked_distance_ratio);
+      integrator.set_near_singular_rule(galerkin_near_singular_rule);
       galerkin_rhs_from_fused_assembly =
         galerkin_fused_rhs && galerkin_fused_dirichlet_function != nullptr;
       if (galerkin_rhs_from_fused_assembly)
@@ -405,6 +406,7 @@ BEMProblem<dim>::assemble_galerkin_system()
             galerkin_kinked_minimum_angle);
           auxiliary_integrator.set_kinked_distance_ratio(
             galerkin_kinked_distance_ratio);
+          auxiliary_integrator.set_near_singular_rule(galerkin_near_singular_rule);
           auxiliary_integrator.assemble_weak_hypersingular(
             calderon_dh,
             calderon_constraints,
@@ -497,6 +499,7 @@ BEMProblem<dim>::setup_galerkin_fmm(const Function<dim> *dirichlet_function,
         galerkin_kinked_singular_quadrature_order,
         galerkin_kinked_minimum_angle);
       integrator.set_kinked_distance_ratio(galerkin_kinked_distance_ratio);
+      integrator.set_near_singular_rule(galerkin_near_singular_rule);
 
       GalerkinFMMOperator::AdditionalData data;
       data.quadrature_order    = galerkin_quadrature_order;
@@ -614,6 +617,7 @@ BEMProblem<dim>::assemble_exact_galerkin_dirichlet_rhs(
         galerkin_kinked_singular_quadrature_order,
         galerkin_kinked_minimum_angle);
       integrator.set_kinked_distance_ratio(galerkin_kinked_distance_ratio);
+      integrator.set_near_singular_rule(galerkin_near_singular_rule);
       const QGauss<2> mass_quadrature(galerkin_quadrature_order);
       FEValues<2, 3>  mass_values(*mapping,
                                  *fe,
@@ -801,6 +805,7 @@ BEMProblem<dim>::compute_energy_norm_error(
         galerkin_kinked_singular_quadrature_order,
         galerkin_kinked_minimum_angle);
       integrator.set_kinked_distance_ratio(galerkin_kinked_distance_ratio);
+      integrator.set_near_singular_rule(galerkin_near_singular_rule);
       const double kappa = galerkin_screening();
 
       // Per-cell quadrature data, computed once. The overwhelming majority of

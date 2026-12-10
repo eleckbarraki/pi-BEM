@@ -25,11 +25,13 @@
 #include "../include/galerkin_panel_pair_integrator.h"
 #include "../include/helmholtz_kernel.h"
 #include "../include/laplace_kernel.h"
-#include "../include/quasi_singular_kernel_integral.h"
+#include "../include/closest_point_on_cell.h"
 #include "../include/screened_kernel.h"
 #include "../include/singular_kernel_integral.h"
 #include "../include/surface_potential_evaluator.h"
 #include "../include/telles_quadrature.h"
+#include "../include/subdivision_quadrature.h"
+#include "../include/sinh_quadrature.h"
 #include "Teuchos_TimeMonitor.hpp"
 #include "bem_problem_helpers.h"
 #include "mapping_hanging_constraints.h"
@@ -1011,6 +1013,10 @@ BEMProblem<3>::get_quasi_singular_quadrature(
                                               quadrature_order,
                                               levels);
     }
+  if (quasi_singular_quadrature_type == "sinh")
+    return QSinh<2>(quadrature_order, ref_projection);
+  if (quasi_singular_quadrature_type == "subdivision")
+    return QSubdivision<2>(quadrature_order, ref_projection);
   return telles_quadrature(
     cell, mapping, singularity, ref_projection, quadrature_order, exponent);
 }
@@ -1032,6 +1038,10 @@ BEMProblem<2>::get_quasi_singular_quadrature(
       quadrature_order_override :
       (exponent == 2 ? quasi_singular_neumann_quadrature_order :
                        quasi_singular_dirichlet_quadrature_order);
+  if (quasi_singular_quadrature_type == "sinh")
+    return QSinh<1>(quadrature_order, ref_projection);
+  if (quasi_singular_quadrature_type == "subdivision")
+    return QSubdivision<1>(quadrature_order, ref_projection);
   return telles_quadrature(
     cell, mapping, singularity, ref_projection, quadrature_order, exponent);
 }
@@ -1414,6 +1424,15 @@ BEMProblem<dim>::declare_parameters(ParameterHandler &prm)
     prm.declare_entry("Galerkin near singular maximum depth",
                       "0",
                       Patterns::Integer(0));
+    // The rule of the near-singular pairs: the recursive subdivision of the
+    // pair (pair_subdivision), or Gauss on the test cell with, at each of
+    // its points, telles, sinh or subdivision on the trial cell at the
+    // closest point (GalerkinNearSingularRule). Both need the distance
+    // ratio and the maximum depth above zero.
+    prm.declare_entry("Galerkin near singular quadrature type",
+                      "pair_subdivision",
+                      Patterns::Selection(
+                        "pair_subdivision|telles|sinh|subdivision"));
     prm.declare_entry("Galerkin near singular quadrature order",
                       "4",
                       Patterns::Integer(2));
@@ -1449,6 +1468,13 @@ BEMProblem<dim>::declare_parameters(ParameterHandler &prm)
     prm.declare_entry("Near singular subdivision maximum levels",
                       "10",
                       Patterns::Integer(1));
+    // The rule of the quasi-singular pairs of the collocation assembly,
+    // where Near singular subdivision does not apply: telles, sinh
+    // (QSinh, beta fixed at its default 3) or subdivision (QSubdivision).
+    // Galerkin has its own near-singular treatment and ignores it.
+    prm.declare_entry("Quasi singular quadrature type",
+                      "telles",
+                      Patterns::Selection("telles|sinh|subdivision"));
   }
   prm.leave_subsection();
 
@@ -1682,6 +1708,16 @@ BEMProblem<dim>::parse_parameters(ParameterHandler &prm)
       prm.get_double("Galerkin near singular distance ratio for kinked pairs");
     galerkin_near_singular_maximum_depth =
       prm.get_integer("Galerkin near singular maximum depth");
+    {
+      const std::string rule =
+        prm.get("Galerkin near singular quadrature type");
+      galerkin_near_singular_rule =
+        rule == "telles" ? GalerkinNearSingularRule::telles :
+        rule == "sinh"   ? GalerkinNearSingularRule::sinh :
+        rule == "subdivision" ?
+                           GalerkinNearSingularRule::subdivision :
+                           GalerkinNearSingularRule::pair_subdivision;
+    }
     galerkin_near_singular_quadrature_order =
       prm.get_integer("Galerkin near singular quadrature order");
     const unsigned int legacy_quasi_singular_order =
@@ -1710,6 +1746,8 @@ BEMProblem<dim>::parse_parameters(ParameterHandler &prm)
       prm.get_double("Near singular subdivision ratio");
     near_singular_subdivision_max_levels =
       prm.get_integer("Near singular subdivision maximum levels");
+    quasi_singular_quadrature_type =
+      prm.get("Quasi singular quadrature type");
     AssertThrow(adaptive_quadrature_max_order >= singular_quadrature_order &&
                   adaptive_quadrature_max_order >=
                     quasi_singular_neumann_quadrature_order &&
@@ -2409,12 +2447,12 @@ BEMProblem<dim>::integrate_collocation_rows(
       const double h              = cell->diameter();
       if (dist_to_center <= (quasi_singular_distance_ratio + 1.0) * h)
         {
-          QuasiSingularKernelIntegral<dim> qski(cell,
+          ClosestPointOnCell<dim> closest(cell,
                                                 *fe,
                                                 *mapping,
                                                 singularity);
-          ref_projection            = qski.get_closest_reference_point();
-          const double dist_to_cell = qski.min_distance;
+          ref_projection            = closest.get_closest_reference_point();
+          const double dist_to_cell = closest.min_distance;
 
           distance_ratio = dist_to_cell / h;
           if (distance_ratio < quasi_singular_distance_ratio)
@@ -3014,7 +3052,7 @@ BEMProblem<dim>::assemble_exact_regularized_dirichlet_rhs(
                 if (singularity.distance(cell->center()) <=
                     (quasi_singular_distance_ratio + 1.0) * h)
                   {
-                    QuasiSingularKernelIntegral<dim> closest_point(cell,
+                    ClosestPointOnCell<dim> closest_point(cell,
                                                                    *fe,
                                                                    *mapping,
                                                                    singularity);

@@ -33,7 +33,7 @@
 #include "../include/galerkin_calderon_fmm_operator.h"
 #include "../include/galerkin_panel_pair_integrator.h"
 #include "../include/laplace_kernel.h"
-#include "../include/quasi_singular_kernel_integral.h"
+#include "../include/closest_point_on_cell.h"
 #include "../include/screened_kernel.h"
 #include "../include/singular_kernel_integral.h"
 #include "../include/surface_potential_evaluator.h"
@@ -772,6 +772,7 @@ BEMProblem<dim>::compute_gradients_hypersingular_weak(
           galerkin_kinked_singular_quadrature_order,
           galerkin_kinked_minimum_angle);
         integrator.set_kinked_distance_ratio(galerkin_kinked_distance_ratio);
+        integrator.set_near_singular_rule(galerkin_near_singular_rule);
         const double kappa = galerkin_screening();
 
         const QGauss<dim - 1>  pair_rule(galerkin_quadrature_order);
@@ -1360,12 +1361,12 @@ BEMProblem<dim>::compute_gradients_hypersingular(
                   double h              = cell->diameter();
                   if (dist_to_center - 0.5 * h < 0.001)
                     {
-                      QuasiSingularKernelIntegral<dim> qski(cell,
+                      ClosestPointOnCell<dim> closest(cell,
                                                             *fe,
                                                             *mapping,
                                                             singularity);
-                      ref_projection      = qski.get_closest_reference_point();
-                      double dist_to_cell = qski.min_distance;
+                      ref_projection      = closest.get_closest_reference_point();
+                      double dist_to_cell = closest.min_distance;
 
                       double distance_ratio = dist_to_cell / cell->diameter();
                       if (distance_ratio < 10)

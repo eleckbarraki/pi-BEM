@@ -979,6 +979,10 @@ public:
   unsigned int galerkin_kinked_singular_quadrature_order   = 0;
   double       galerkin_kinked_minimum_angle               = 60.;
   double       galerkin_kinked_distance_ratio              = 0.;
+  /// The rule of the near-singular Galerkin pairs ("Galerkin near singular
+  /// quadrature type").
+  GalerkinNearSingularRule galerkin_near_singular_rule =
+    GalerkinNearSingularRule::pair_subdivision;
   /// Mixed Galerkin relaxed products below.
   double                       mixed_galerkin_relaxation = 0.;
   std::set<types::material_id> galerkin_singular_quadrature_material_ids;
@@ -998,6 +1002,11 @@ public:
   bool                         near_singular_subdivision;
   double                       near_singular_subdivision_ratio;
   unsigned int                 near_singular_subdivision_max_levels;
+  /// The rule of the quasi-singular pairs of the collocation assembly:
+  /// telles, sinh (QSinh, points gathered at the projection of the
+  /// singularity, beta fixed at its default 3) or subdivision
+  /// (QSubdivision, Gauss on the cell split at that projection).
+  std::string                  quasi_singular_quadrature_type;
 
 
   TrilinosWrappers::SparsityPattern full_sparsity_pattern;

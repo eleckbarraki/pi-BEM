@@ -41,6 +41,18 @@ enum class GalerkinSingularQuadrature
   iterated_duffy
 };
 
+/// The rule of the near-singular regular pairs: the recursive subdivision
+/// of the pair, or Gauss on the test cell with, at each of its points, a
+/// rule on the trial cell clustered at the point of the trial cell closest
+/// to it (Telles, sinh or the split of the cell at that point).
+enum class GalerkinNearSingularRule
+{
+  pair_subdivision,
+  telles,
+  sinh,
+  subdivision
+};
+
 /**
  * Integrates local Galerkin single-layer blocks on quadrilateral surface
  * cells. Singular pairs can use either the four-dimensional changes of
@@ -194,6 +206,15 @@ public:
   set_kinked_distance_ratio(const double ratio)
   {
     kinked_distance_ratio = ratio;
+  }
+
+  /// The rule of the near-singular regular pairs (GalerkinNearSingularRule).
+  /// The clustered rules use the order of Gauss on the test cell and of the
+  /// rule on the trial cell max(order, near-singular quadrature order).
+  void
+  set_near_singular_rule(const GalerkinNearSingularRule rule)
+  {
+    near_singular_rule = rule;
   }
 
   void
@@ -1393,6 +1414,23 @@ private:
   /// The near-singular distance ratio of kinked pairs
   /// (set_kinked_distance_ratio()).
   double kinked_distance_ratio = 0.;
+  /// The rule of the near-singular regular pairs (set_near_singular_rule()).
+  GalerkinNearSingularRule near_singular_rule =
+    GalerkinNearSingularRule::pair_subdivision;
+  /// Set by integrate_adaptive_regular() while a near-singular pair is
+  /// integrated with the clustered rule: pair_quadrature() and
+  /// prepare_light_leaf() then build it, and the pair is not cached.
+  mutable bool clustered_near_pair = false;
+  /// The clustered rule of a near-singular pair: Gauss on the test cell,
+  /// and at each of its points the rule on the trial cell clustered at the
+  /// closest point; one entry per pair of points.
+  void
+  clustered_pair_rule(const CellIterator    &test_cell,
+                      const CellIterator    &trial_cell,
+                      const unsigned int     order,
+                      std::vector<Point<2>> &test_points,
+                      std::vector<Point<2>> &trial_points,
+                      std::vector<double>   &weights) const;
   /// The highest order of the tensor rule of a kinked pair near only by its
   /// own ratio (integrate_adaptive_regular()).
   static constexpr unsigned int maximum_kinked_regular_order = 12;

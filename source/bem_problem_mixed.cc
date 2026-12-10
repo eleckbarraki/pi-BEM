@@ -675,6 +675,7 @@ BEMProblem<dim>::solve_galerkin_mixed(
           galerkin_kinked_singular_quadrature_order,
           galerkin_kinked_minimum_angle);
         result->set_kinked_distance_ratio(galerkin_kinked_distance_ratio);
+        result->set_near_singular_rule(galerkin_near_singular_rule);
         result->set_dof_index_map(
           [&](
             const typename DoFHandler<dim - 1, dim>::active_cell_iterator &cell,

@@ -17,6 +17,10 @@
 #include <vector>
 
 #include "../include/cellwise_function.h"
+#include "../include/closest_point_on_cell.h"
+#include "../include/sinh_quadrature.h"
+#include "../include/subdivision_quadrature.h"
+#include "../include/telles_quadrature.h"
 #include "../include/tensor_map_kernel.h"
 
 namespace
@@ -1272,6 +1276,34 @@ GalerkinPanelPairIntegrator<spacedim>::integrate_adaptive_regular(
                        regularize_trial_function);
     }
 
+  // The clustered rule instead of the subdivision: the whole pair at once,
+  // Gauss on the test cell and the clustered rule on the trial cell.
+  if (near_singular_rule != GalerkinNearSingularRule::pair_subdivision &&
+      is_full_patch(test_patch) && is_full_patch(trial_patch))
+    {
+      ++near_singular_leaves;
+      clustered_near_pair = true;
+      FullMatrix<double> result;
+      try
+        {
+          result = integrate(test_cell,
+                             test_patch,
+                             trial_cell,
+                             trial_patch,
+                             order,
+                             operator_type,
+                             trial_function,
+                             regularize_trial_function);
+        }
+      catch (...)
+        {
+          clustered_near_pair = false;
+          throw;
+        }
+      clustered_near_pair = false;
+      return result;
+    }
+
   if (depth >= near_singular_maximum_depth)
     {
       ++near_singular_leaves;
@@ -2475,6 +2507,48 @@ GalerkinPanelPairIntegrator<spacedim>::adapted_pair_rule(
 
 template <int spacedim>
 void
+GalerkinPanelPairIntegrator<spacedim>::clustered_pair_rule(
+  const CellIterator    &test_cell,
+  const CellIterator    &trial_cell,
+  const unsigned int     order,
+  std::vector<Point<2>> &test_points,
+  std::vector<Point<2>> &trial_points,
+  std::vector<double>   &weights) const
+{
+  const unsigned int n = std::max(order, near_singular_quadrature_order);
+  const QGauss<2>    outer(n);
+  test_points.clear();
+  trial_points.clear();
+  weights.clear();
+  for (unsigned int q = 0; q < outer.size(); ++q)
+    {
+      // The point x of the test cell, and the point of the trial cell
+      // closest to it, where the kernel G(x, y) peaks.
+      const Point<spacedim> x =
+        mapping.transform_unit_to_real_cell(test_cell, outer.point(q));
+      const ClosestPointOnCell<spacedim> closest(trial_cell,
+                                                          finite_element,
+                                                          mapping,
+                                                          x);
+      const Point<2> eta = closest.get_closest_reference_point();
+      const Quadrature<2> inner =
+        near_singular_rule == GalerkinNearSingularRule::telles ?
+          telles_quadrature(trial_cell, mapping, x, eta, n) :
+        near_singular_rule == GalerkinNearSingularRule::sinh ?
+          Quadrature<2>(QSinh<2>(n, eta)) :
+          Quadrature<2>(QSubdivision<2>(n, eta));
+      for (unsigned int k = 0; k < inner.size(); ++k)
+        {
+          test_points.push_back(outer.point(q));
+          trial_points.push_back(inner.point(k));
+          weights.push_back(outer.weight(q) * inner.weight(k));
+        }
+    }
+}
+
+
+template <int spacedim>
+void
 GalerkinPanelPairIntegrator<spacedim>::pair_quadrature(
   const CellIterator                       &test_cell,
   const ReferencePatch                     &test_patch,
@@ -2496,7 +2570,14 @@ GalerkinPanelPairIntegrator<spacedim>::pair_quadrature(
               ExcMessage("Unsupported overlapping panel pair."));
 
 
-  if (pair_type == GalerkinPanelPairType::regular)
+  if (pair_type == GalerkinPanelPairType::regular && clustered_near_pair)
+    clustered_pair_rule(test_cell,
+                        trial_cell,
+                        order,
+                        test_reference_points,
+                        trial_reference_points,
+                        pair_weights);
+  else if (pair_type == GalerkinPanelPairType::regular)
     {
       // A regular pair uses a tensor rule, so the two sides have only
       // `order^2` distinct points each even though the pair has `order^4`
@@ -2616,8 +2697,9 @@ GalerkinPanelPairIntegrator<spacedim>::integrate(
   // on the same machine and the same load.
   static const bool cache_disabled =
     std::getenv("PIBEM_NO_PAIR_CACHE") != nullptr;
-  const bool cacheable =
-    !cache_disabled && is_full_patch(test_patch) && is_full_patch(trial_patch);
+  const bool cacheable = !cache_disabled && !clustered_near_pair &&
+                         is_full_patch(test_patch) &&
+                         is_full_patch(trial_patch);
   std::array<int, 7> key{{-1, -1, -1, -1, -1, -1, -1}};
   if (cacheable)
     {
@@ -3754,7 +3836,9 @@ GalerkinPanelPairIntegrator<spacedim>::prepare_light_leaf(
   AssertThrow(type != GalerkinPanelPairType::unsupported,
               ExcMessage("Unsupported overlapping panel pair."));
 
-  if (type == GalerkinPanelPairType::regular)
+  const bool clustered =
+    type == GalerkinPanelPairType::regular && clustered_near_pair;
+  if (type == GalerkinPanelPairType::regular && !clustered)
     {
       // A tensor Gauss rule on each patch: the pair rule is their product,
       // so each side is evaluated at its own points only.
@@ -3817,15 +3901,25 @@ GalerkinPanelPairIntegrator<spacedim>::prepare_light_leaf(
   // whole cells; the patches of the subdivision place it in their cells by
   // an affine map.
   const std::vector<CommonVertex> shared =
-    type == GalerkinPanelPairType::same_panel ?
+    type == GalerkinPanelPairType::same_panel || clustered ?
       std::vector<CommonVertex>() :
       common_vertices(test_cell, test_patch, trial_cell, trial_patch);
+  // The clustered rule of a near-singular pair goes the way of an adapted
+  // one: built for the pair alone.
+  if (clustered)
+    clustered_pair_rule(test_cell,
+                        trial_cell,
+                        order,
+                        adapted_light_rule.test_points,
+                        adapted_light_rule.trial_points,
+                        adapted_light_rule.weights);
   // A rule adapted to the geometry of the pair (set_singular_adaptation())
   // is built for it alone, with all its regions, and its shapes are
   // evaluated as for a rule of a raised order.
   const bool adapted =
-    singular_adaptation &&
-    singular_quadrature == GalerkinSingularQuadrature::sauter_schwab &&
+    clustered ||
+    (singular_adaptation &&
+     singular_quadrature == GalerkinSingularQuadrature::sauter_schwab &&
     adapted_pair_rule(type,
                       shared,
                       order,
@@ -3835,7 +3929,7 @@ GalerkinPanelPairIntegrator<spacedim>::prepare_light_leaf(
                       trial_patch,
                       adapted_light_rule.test_points,
                       adapted_light_rule.trial_points,
-                      adapted_light_rule.weights);
+                      adapted_light_rule.weights));
   const bool half =
     !adapted && light_half && type == GalerkinPanelPairType::same_panel &&
     singular_quadrature == GalerkinSingularQuadrature::sauter_schwab;

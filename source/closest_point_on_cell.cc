@@ -1,4 +1,8 @@
-#include "../include/quasi_singular_kernel_integral.h"
+#include "../include/closest_point_on_cell.h"
+
+#include <deal.II/base/quadrature.h>
+
+#include <deal.II/fe/fe_values.h>
 
 #include <algorithm>
 #include <cmath>
@@ -6,7 +10,7 @@
 
 
 template <>
-QuasiSingularKernelIntegral<3>::QuasiSingularKernelIntegral(
+ClosestPointOnCell<3>::ClosestPointOnCell(
   const DoFHandler<2, 3>::active_cell_iterator &in_cell,
   const FiniteElement<2, 3>                    &in_fe,
   const Mapping<2, 3>                          &in_mapping,
@@ -20,7 +24,7 @@ QuasiSingularKernelIntegral<3>::QuasiSingularKernelIntegral(
 
 
 template <>
-QuasiSingularKernelIntegral<2>::QuasiSingularKernelIntegral(
+ClosestPointOnCell<2>::ClosestPointOnCell(
   const DoFHandler<1, 2>::active_cell_iterator &in_cell,
   const FiniteElement<1, 2>                    &in_fe,
   const Mapping<1, 2>                          &in_mapping,
@@ -33,7 +37,7 @@ QuasiSingularKernelIntegral<2>::QuasiSingularKernelIntegral(
 
 template <int dim>
 Point<dim - 1>
-QuasiSingularKernelIntegral<dim>::find_closest_reference_cell_point(
+ClosestPointOnCell<dim>::find_closest_reference_cell_point(
   const Point<dim> &external_point)
 {
   AssertThrow(dim == 3, ExcNotImplemented());
@@ -97,6 +101,19 @@ QuasiSingularKernelIntegral<dim>::find_closest_reference_cell_point(
                                normal_matrix[0][0] * right_hand_side[1]) /
                                 determinant};
 
+      // Converged: the full step, kept in the cell, no longer moves the
+      // point. Without this test the last iteration tried all sixteen
+      // halvings of the line search, none of which can decrease the
+      // distance, before giving up.
+      {
+        Point<2> full_step_eta;
+        for (unsigned int d = 0; d < 2; ++d)
+          full_step_eta[d] =
+            std::max(0.0, std::min(1.0, eta_sol[d] + step[d]));
+        if (eta_sol.distance(full_step_eta) < 1e-10)
+          break;
+      }
+
       bool     accepted             = false;
       double   damping              = 1.0;
       Point<2> next_eta             = eta_sol;
@@ -106,6 +123,9 @@ QuasiSingularKernelIntegral<dim>::find_closest_reference_cell_point(
           for (unsigned int d = 0; d < 2; ++d)
             next_eta[d] =
               std::max(0.0, std::min(1.0, eta_sol[d] + damping * step[d]));
+          // A step this short cannot decrease the distance any more.
+          if (eta_sol.distance(next_eta) < 1e-12)
+            break;
           next_distance_square = external_point.distance_square(
             mapping.transform_unit_to_real_cell(cell, next_eta));
           if (next_distance_square < best_distance_square)

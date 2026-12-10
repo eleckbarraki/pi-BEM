@@ -15,13 +15,17 @@ end
 
 
 subsection BEMProblem<3>
+  # ---- Main choices ----
+  set Kernel type                   = screened      # laplace | screened | helmholtz
+  set Screened Kappa                = 12            # only for screened
+  set Boundary integral formulation = collocation   # collocation | galerkin
+  set Solution method               = Direct        # Direct | FMA
+  set Linear solver                 = GMRES         # GMRES | MUMPS | CG
+  set Preconditioner                = ILU           # None | ILU | AMG | Jacobi | BlockJacobi | PatchSchwarz | Calderon | CalderonDual
+  # ---------------------------------------------
   set Continuos gradient across edges = true
   set Mapping Q Degree                = 1
   set Mapping Type                    = FE
-  set Preconditioner                  = ILU
-  set Solution method                 = Direct
-  set Kernel type = screened
-  set Screened Kappa                  = 12
 
   subsection Grid Refinement
     set Coarsening threshold = 0.03
@@ -29,6 +33,15 @@ subsection BEMProblem<3>
   end
 
   subsection Quadrature rules
+    # ---- Near and quasi-singular integrals ----
+    set Quasi singular quadrature type          = telles   # collocation: telles | sinh | subdivision
+    set Quasi singular distance ratio           = 2.0      # collocation: pairs closer than this x cell size
+    set Near singular subdivision               = false    # collocation: true = nested rule for very close pairs
+    set Adaptive quadrature                     = true     # true = raise the order until the integral converges
+    set Galerkin near singular distance ratio   = 0.0      # galerkin: subdivide close pairs; 0 = off
+    set Galerkin near singular maximum depth    = 0        # galerkin: 0 = off
+    set Galerkin near singular quadrature order = 4        # galerkin
+    # ---------------------------------------------
     set Quadrature order          = 10
     set Quadrature type           = gauss
     set Singular quadrature order = 11
