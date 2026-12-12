@@ -15,6 +15,6 @@ main(int argc, char **argv)
     {{"Exact geometry", "true"},
      {"Exact geometry map", "parametric"},
      {"Galerkin singular quadrature order for kinked pairs", "10"},
-     {"Galerkin near singular distance ratio for kinked pairs", "1.0"}},
+     {"Galerkin quasi singular distance ratio for kinked pairs", "1.0"}},
     {"mixed_flux", "mixed_potential", "iterations"});
 }

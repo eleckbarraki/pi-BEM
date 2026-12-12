@@ -602,7 +602,7 @@ cell) had three sources, told apart one knob at a time (runs in
   apart get the tensor rule of the multipole sums (order 6), too coarse for
   the double layer of one surface across the other, whose weight is of
   order one within their separation; on one smooth surface it nearly
-  vanishes. The new parameter `Galerkin near singular distance ratio for
+  vanishes. The new parameter `Galerkin quasi singular distance ratio for
   kinked pairs` (normals beyond the kinked pair angle) makes those pairs
   near-singular up to the given ratio of the larger diameter: 1.0 takes
   59 000 more pairs at level 3, where the same ratio on all pairs takes

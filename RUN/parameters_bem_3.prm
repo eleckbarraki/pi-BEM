@@ -33,19 +33,21 @@ subsection BEMProblem<3>
   end
 
   subsection Quadrature rules
-    # ---- Near and quasi-singular integrals ----
-    set Quasi singular quadrature type          = telles   # collocation: telles | sinh | subdivision
-    set Quasi singular distance ratio           = 2.0      # collocation: pairs closer than this x cell size
-    set Near singular subdivision               = false    # collocation: true = nested rule for very close pairs
-    set Adaptive quadrature                     = true     # true = raise the order until the integral converges
-    set Galerkin near singular distance ratio   = 0.0      # galerkin: subdivide close pairs; 0 = off | e.g. 1.0
-    set Galerkin near singular maximum depth    = 0        # galerkin: 0 = off | e.g. 6
-    set Galerkin near singular quadrature order = 4        # galerkin
-    # ---------------------------------------------
-    set Quadrature order          = 10
-    set Quadrature type           = gauss
-    set Singular quadrature order = 11
-    set Quasi singular quadrature order = 31
+    # ---- Collocation: quasi-singular integrals ----
+    set Quasi singular quadrature type           = telles   # telles | sinh | subdivision
+    set Quasi singular quadrature order          = 31       # order of the quasi-singular rules
+    set Quasi singular distance ratio            = 2.0      # node-cell pairs closer than this x cell size
+    set Quasi singular subdivision               = false    # true = node closer than 0.25 x cell size: Gauss nested towards the closest point
+    set Adaptive quadrature                      = true     # true = raise the order until the integral converges
+    # ---- Galerkin: quasi-singular integrals ----
+    set Galerkin quasi singular distance ratio   = 0.0      # pair near if distance < ratio x diameter; 0 = off (all types) | e.g. 1.0
+    set Galerkin quasi singular maximum depth    = 6        # pair_subdivision only; 0 = off | e.g. 6
+    set Galerkin quasi singular quadrature type  = pair_subdivision # pair_subdivision | telles_telles | sinh_sinh
+    set Galerkin quasi singular quadrature order = 4        # order at maximum depth; minimum order of the other types
+    # ---- Regular and singular integrals ----
+    set Quadrature order                         = 10
+    set Quadrature type                          = gauss
+    set Singular quadrature order                = 11
   end
 
   subsection Scalar Finite Element

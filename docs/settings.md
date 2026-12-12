@@ -36,7 +36,7 @@ set Galerkin singular quadrature order for kinked pairs = 14
 set Galerkin kinked pair angle = 60
 set Galerkin singular quadrature order for folded pairs = 14
 set Galerkin singular quadrature order for skewed cells = 12
-set Galerkin near singular distance ratio for kinked pairs = 1.0
+set Galerkin quasi singular distance ratio for kinked pairs = 1.0
 set Galerkin singular quadrature adaptation = true
 ```
 

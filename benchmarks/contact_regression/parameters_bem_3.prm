@@ -102,9 +102,9 @@ subsection BEMProblem<3>
     set Galerkin singular quadrature           = sauter_schwab
     set Galerkin singular quadrature order     = 7
     set Galerkin Duffy outer subdivisions      = 4
-    set Galerkin near singular distance ratio  = 0.5
-    set Galerkin near singular maximum depth   = 6
-    set Galerkin near singular quadrature order = 4
+    set Galerkin quasi singular distance ratio  = 0.5
+    set Galerkin quasi singular maximum depth   = 6
+    set Galerkin quasi singular quadrature order = 4
     set Quadrature order                       = 10
     set Quadrature type                        = gauss
     set Adaptive quadrature                    = true
@@ -113,9 +113,9 @@ subsection BEMProblem<3>
     set Adaptive quadrature order growth       = 1.5
     set Adaptive quadrature relative tolerance = 1.e-8
     set Quasi singular distance ratio          = 2.0
-    set Near singular subdivision              = false
-    set Near singular subdivision ratio        = 0.25
-    set Near singular subdivision maximum levels = 10
+    set Quasi singular subdivision              = false
+    set Quasi singular subdivision ratio        = 0.25
+    set Quasi singular subdivision maximum levels = 10
     set Quasi singular Dirichlet quadrature order = 8
     set Quasi singular Neumann quadrature order   = 8
     set Quasi singular quadrature order           = 8

@@ -763,7 +763,13 @@ GalerkinPanelPairIntegrator<spacedim>::is_near_singular(
   const CellIterator   &trial_cell,
   const ReferencePatch &trial_patch) const
 {
-  if (near_singular_distance_ratio <= 0.0 || near_singular_maximum_depth == 0)
+  // The distance ratio switches the near-singular treatment on for every
+  // rule; the maximum depth is needed only by the pair subdivision (and by
+  // the clustered rules of sub-patches, which the subdivision produces).
+  if (near_singular_distance_ratio <= 0.0 ||
+      (near_singular_maximum_depth == 0 &&
+       (near_singular_rule == GalerkinNearSingularRule::pair_subdivision ||
+        !is_full_patch(test_patch) || !is_full_patch(trial_patch))))
     return false;
   double ratio = near_singular_distance_ratio;
   if (kinked_distance_ratio > ratio && test_cell != trial_cell &&
@@ -1276,8 +1282,8 @@ GalerkinPanelPairIntegrator<spacedim>::integrate_adaptive_regular(
                        regularize_trial_function);
     }
 
-  // The clustered rule instead of the subdivision: the whole pair at once,
-  // Gauss on the test cell and the clustered rule on the trial cell.
+  // A clustered rule instead of the subdivision: the whole pair at once,
+  // Telles or sinh on each cell at its point closest to the other.
   if (near_singular_rule != GalerkinNearSingularRule::pair_subdivision &&
       is_full_patch(test_patch) && is_full_patch(trial_patch))
     {
@@ -2507,42 +2513,47 @@ GalerkinPanelPairIntegrator<spacedim>::adapted_pair_rule(
 
 template <int spacedim>
 void
-GalerkinPanelPairIntegrator<spacedim>::clustered_pair_rule(
-  const CellIterator    &test_cell,
-  const CellIterator    &trial_cell,
-  const unsigned int     order,
-  std::vector<Point<2>> &test_points,
-  std::vector<Point<2>> &trial_points,
-  std::vector<double>   &weights) const
+GalerkinPanelPairIntegrator<spacedim>::clustered_tensor_rules(
+  const CellIterator &test_cell,
+  const CellIterator &trial_cell,
+  const unsigned int  order,
+  Quadrature<2>      &test_rule,
+  Quadrature<2>      &trial_rule) const
 {
   const unsigned int n = std::max(order, near_singular_quadrature_order);
-  const QGauss<2>    outer(n);
-  test_points.clear();
-  trial_points.clear();
-  weights.clear();
-  for (unsigned int q = 0; q < outer.size(); ++q)
+  // The closest pair of points by alternating projections, from the centre
+  // of the trial cell.
+  Point<spacedim> y = trial_cell->center();
+  Point<spacedim> x;
+  Point<2>        x_eta, y_eta;
+  for (unsigned int it = 0; it < 3; ++it)
     {
-      // The point x of the test cell, and the point of the trial cell
-      // closest to it, where the kernel G(x, y) peaks.
-      const Point<spacedim> x =
-        mapping.transform_unit_to_real_cell(test_cell, outer.point(q));
-      const ClosestPointOnCell<spacedim> closest(trial_cell,
-                                                          finite_element,
-                                                          mapping,
-                                                          x);
-      const Point<2> eta = closest.get_closest_reference_point();
-      const Quadrature<2> inner =
-        near_singular_rule == GalerkinNearSingularRule::telles ?
-          telles_quadrature(trial_cell, mapping, x, eta, n) :
-        near_singular_rule == GalerkinNearSingularRule::sinh ?
-          Quadrature<2>(QSinh<2>(n, eta)) :
-          Quadrature<2>(QSubdivision<2>(n, eta));
-      for (unsigned int k = 0; k < inner.size(); ++k)
-        {
-          test_points.push_back(outer.point(q));
-          trial_points.push_back(inner.point(k));
-          weights.push_back(outer.weight(q) * inner.weight(k));
-        }
+      const ClosestPointOnCell<spacedim> on_test(test_cell,
+                                                 finite_element,
+                                                 mapping,
+                                                 y);
+      x_eta = on_test.get_closest_reference_point();
+      x     = mapping.transform_unit_to_real_cell(test_cell, x_eta);
+      const ClosestPointOnCell<spacedim> on_trial(trial_cell,
+                                                  finite_element,
+                                                  mapping,
+                                                  x);
+      const Point<2> next = on_trial.get_closest_reference_point();
+      const bool     done = it > 0 && next.distance(y_eta) < 1e-6;
+      y_eta               = next;
+      y = mapping.transform_unit_to_real_cell(trial_cell, y_eta);
+      if (done)
+        break;
+    }
+  if (near_singular_rule == GalerkinNearSingularRule::telles_telles)
+    {
+      test_rule  = telles_quadrature(test_cell, mapping, y, x_eta, n);
+      trial_rule = telles_quadrature(trial_cell, mapping, x, y_eta, n);
+    }
+  else
+    {
+      test_rule  = QSinh<2>(n, x_eta);
+      trial_rule = QSinh<2>(n, y_eta);
     }
 }
 
@@ -2571,12 +2582,20 @@ GalerkinPanelPairIntegrator<spacedim>::pair_quadrature(
 
 
   if (pair_type == GalerkinPanelPairType::regular && clustered_near_pair)
-    clustered_pair_rule(test_cell,
-                        trial_cell,
-                        order,
-                        test_reference_points,
-                        trial_reference_points,
-                        pair_weights);
+    {
+      Quadrature<2> test_rule, trial_rule;
+      clustered_tensor_rules(test_cell, trial_cell, order, test_rule,
+                             trial_rule);
+      test_reference_points  = test_rule.get_points();
+      trial_reference_points = trial_rule.get_points();
+      for (unsigned int qx = 0; qx < test_rule.size(); ++qx)
+        for (unsigned int qy = 0; qy < trial_rule.size(); ++qy)
+          {
+            pair_indices.push_back({{qx, qy}});
+            pair_weights.push_back(test_rule.weight(qx) *
+                                   trial_rule.weight(qy));
+          }
+    }
   else if (pair_type == GalerkinPanelPairType::regular)
     {
       // A regular pair uses a tensor rule, so the two sides have only
@@ -2752,9 +2771,14 @@ GalerkinPanelPairIntegrator<spacedim>::integrate(
                   pair_weights);
 
 
-  const std::vector<double> unit_weights(test_reference_points.size(), 1.0);
-  const Quadrature<2> test_quadrature(test_reference_points, unit_weights);
-  const Quadrature<2> trial_quadrature(trial_reference_points, unit_weights);
+  // The two sides may have different numbers of points (the tensor
+  // clustered rules of a near-singular pair).
+  const Quadrature<2> test_quadrature(
+    test_reference_points,
+    std::vector<double>(test_reference_points.size(), 1.0));
+  const Quadrature<2> trial_quadrature(
+    trial_reference_points,
+    std::vector<double>(trial_reference_points.size(), 1.0));
   // Only the hypersingular form reads shape gradients. Asking for them
   // regardless made every singular panel pair pay for the covariant
   // transform of a gradient at each of its thousands of quadrature points,
@@ -3836,27 +3860,40 @@ GalerkinPanelPairIntegrator<spacedim>::prepare_light_leaf(
   AssertThrow(type != GalerkinPanelPairType::unsupported,
               ExcMessage("Unsupported overlapping panel pair."));
 
-  const bool clustered =
+  const bool tensor_clustered =
     type == GalerkinPanelPairType::regular && clustered_near_pair;
-  if (type == GalerkinPanelPairType::regular && !clustered)
+  if (type == GalerkinPanelPairType::regular)
     {
-      // A tensor Gauss rule on each patch: the pair rule is their product,
-      // so each side is evaluated at its own points only.
-      auto rule_hit = gauss_rules.find(order);
-      if (rule_hit == gauss_rules.end())
-        rule_hit = gauss_rules.emplace(order, QGauss<2>(order)).first;
-      const QGauss<2>      &rule = rule_hit->second;
-      const unsigned int    m    = rule.size();
-      std::vector<Point<2>> test_points(m), trial_points(m);
-      for (unsigned int q = 0; q < m; ++q)
+      // A tensor rule on each patch: the pair rule is their product, so each
+      // side is evaluated at its own points only. Gauss, or the clustered
+      // rules of a near-singular pair (whole cells, telles_telles/sinh_sinh).
+      Quadrature<2>        clustered_test, clustered_trial;
+      const Quadrature<2> *test_rule_ptr  = &clustered_test;
+      const Quadrature<2> *trial_rule_ptr = &clustered_trial;
+      if (tensor_clustered)
+        clustered_tensor_rules(test_cell, trial_cell, order, clustered_test,
+                               clustered_trial);
+      else
         {
-          test_points[q]  = transform_patch_point(rule.point(q),
-                                                 test_patch.lower,
-                                                 test_patch.upper);
-          trial_points[q] = transform_patch_point(rule.point(q),
-                                                  trial_patch.lower,
-                                                  trial_patch.upper);
+          auto rule_hit = gauss_rules.find(order);
+          if (rule_hit == gauss_rules.end())
+            rule_hit = gauss_rules.emplace(order, QGauss<2>(order)).first;
+          test_rule_ptr  = &rule_hit->second;
+          trial_rule_ptr = &rule_hit->second;
         }
+      const Quadrature<2> &test_rule  = *test_rule_ptr;
+      const Quadrature<2> &trial_rule = *trial_rule_ptr;
+      const unsigned int   m          = test_rule.size();
+      const unsigned int   m_trial    = trial_rule.size();
+      std::vector<Point<2>> test_points(m), trial_points(m_trial);
+      for (unsigned int q = 0; q < m; ++q)
+        test_points[q] = transform_patch_point(test_rule.point(q),
+                                               test_patch.lower,
+                                               test_patch.upper);
+      for (unsigned int q = 0; q < m_trial; ++q)
+        trial_points[q] = transform_patch_point(trial_rule.point(q),
+                                                trial_patch.lower,
+                                                trial_patch.upper);
       evaluate_geometry(test_cell, test_points, test_set);
       evaluate_shapes(test_points, test_set.shapes);
       evaluate_geometry(trial_cell, trial_points, trial_set);
@@ -3882,14 +3919,13 @@ GalerkinPanelPairIntegrator<spacedim>::prepare_light_leaf(
         (trial_patch.upper[1] - trial_patch.lower[1]);
       leaf.tensor = true;
       leaf.test_weights.resize(m);
-      leaf.trial_weights.resize(m);
+      leaf.trial_weights.resize(m_trial);
       for (unsigned int q = 0; q < m; ++q)
-        {
-          leaf.test_weights[q] =
-            rule.weight(q) * test_patch_jacobian * test_set.jacobians[q];
-          leaf.trial_weights[q] =
-            rule.weight(q) * trial_patch_jacobian * trial_set.jacobians[q];
-        }
+        leaf.test_weights[q] =
+          test_rule.weight(q) * test_patch_jacobian * test_set.jacobians[q];
+      for (unsigned int q = 0; q < m_trial; ++q)
+        leaf.trial_weights[q] =
+          trial_rule.weight(q) * trial_patch_jacobian * trial_set.jacobians[q];
       leaf.test_shapes  = &test_set.shapes;
       leaf.trial_shapes = &trial_set.shapes;
       ++profile.uncached_pairs;
@@ -3901,23 +3937,13 @@ GalerkinPanelPairIntegrator<spacedim>::prepare_light_leaf(
   // whole cells; the patches of the subdivision place it in their cells by
   // an affine map.
   const std::vector<CommonVertex> shared =
-    type == GalerkinPanelPairType::same_panel || clustered ?
+    type == GalerkinPanelPairType::same_panel ?
       std::vector<CommonVertex>() :
       common_vertices(test_cell, test_patch, trial_cell, trial_patch);
-  // The clustered rule of a near-singular pair goes the way of an adapted
-  // one: built for the pair alone.
-  if (clustered)
-    clustered_pair_rule(test_cell,
-                        trial_cell,
-                        order,
-                        adapted_light_rule.test_points,
-                        adapted_light_rule.trial_points,
-                        adapted_light_rule.weights);
   // A rule adapted to the geometry of the pair (set_singular_adaptation())
   // is built for it alone, with all its regions, and its shapes are
   // evaluated as for a rule of a raised order.
   const bool adapted =
-    clustered ||
     (singular_adaptation &&
      singular_quadrature == GalerkinSingularQuadrature::sauter_schwab &&
     adapted_pair_rule(type,

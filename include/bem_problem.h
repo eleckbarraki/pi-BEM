@@ -979,7 +979,7 @@ public:
   unsigned int galerkin_kinked_singular_quadrature_order   = 0;
   double       galerkin_kinked_minimum_angle               = 60.;
   double       galerkin_kinked_distance_ratio              = 0.;
-  /// The rule of the near-singular Galerkin pairs ("Galerkin near singular
+  /// The rule of the near-singular Galerkin pairs ("Galerkin quasi singular
   /// quadrature type").
   GalerkinNearSingularRule galerkin_near_singular_rule =
     GalerkinNearSingularRule::pair_subdivision;

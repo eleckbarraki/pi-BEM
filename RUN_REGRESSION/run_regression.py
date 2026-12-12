@@ -195,7 +195,7 @@ CASES = {
                                  'Exact geometry map': 'parametric',
                                  'Galerkin singular quadrature order for '
                                  'kinked pairs': '10',
-                                 'Galerkin near singular distance ratio '
+                                 'Galerkin quasi singular distance ratio '
                                  'for kinked pairs': '1.0'}, MIXED),
     # The same with order 4 in the parameter file: the mesh asks for 8 at
     # p = 2 (FMA truncation order from the mesh), so that the values are
@@ -206,7 +206,7 @@ CASES = {
                                                    'parametric',
                                                  'Galerkin singular quadrature '
                                                  'order for kinked pairs': '10',
-                                                 'Galerkin near singular '
+                                                 'Galerkin quasi singular '
                                                  'distance ratio for kinked '
                                                  'pairs': '1.0',
                                                  'FMA Truncation Order': '4'},
@@ -220,7 +220,7 @@ CASES = {
                                          'Exact geometry map': 'parametric',
                                          'Galerkin singular quadrature order '
                                          'for kinked pairs': '10',
-                                         'Galerkin near singular distance '
+                                         'Galerkin quasi singular distance '
                                          'ratio for kinked pairs': '1.0',
                                          'Galerkin singular quadrature '
                                          'adaptation': 'true'}, MIXED),

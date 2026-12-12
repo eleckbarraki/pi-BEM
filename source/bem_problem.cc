@@ -1409,7 +1409,7 @@ BEMProblem<dim>::declare_parameters(ParameterHandler &prm)
     prm.declare_entry("Galerkin Duffy outer subdivisions",
                       "4",
                       Patterns::Integer(1));
-    prm.declare_entry("Galerkin near singular distance ratio",
+    prm.declare_entry("Galerkin quasi singular distance ratio",
                       "0.0",
                       Patterns::Double(0.0));
     // The near-singular distance ratio of kinked pairs that do not touch
@@ -1418,22 +1418,24 @@ BEMProblem<dim>::declare_parameters(ParameterHandler &prm)
     // other needs it larger; zero, or a value not above the near-singular
     // distance ratio, keeps that ratio
     // (GalerkinPanelPairIntegrator::set_kinked_distance_ratio).
-    prm.declare_entry("Galerkin near singular distance ratio for kinked pairs",
+    prm.declare_entry("Galerkin quasi singular distance ratio for kinked pairs",
                       "0",
                       Patterns::Double(0.));
-    prm.declare_entry("Galerkin near singular maximum depth",
+    prm.declare_entry("Galerkin quasi singular maximum depth",
                       "0",
                       Patterns::Integer(0));
-    // The rule of the near-singular pairs: the recursive subdivision of the
-    // pair (pair_subdivision), or Gauss on the test cell with, at each of
-    // its points, telles, sinh or subdivision on the trial cell at the
-    // closest point (GalerkinNearSingularRule). Both need the distance
-    // ratio and the maximum depth above zero.
-    prm.declare_entry("Galerkin near singular quadrature type",
+    // The rule of the near-singular pairs (GalerkinNearSingularRule):
+    // - pair_subdivision: the recursive subdivision of the pair;
+    // - telles_telles, sinh_sinh: a tensor rule, on each cell telles or sinh
+    //   clustered at its point closest to the other cell.
+    // A pair is near when closer than the distance ratio times the cell
+    // diameter, for every rule; the maximum depth is needed only by
+    // pair_subdivision.
+    prm.declare_entry("Galerkin quasi singular quadrature type",
                       "pair_subdivision",
                       Patterns::Selection(
-                        "pair_subdivision|telles|sinh|subdivision"));
-    prm.declare_entry("Galerkin near singular quadrature order",
+                        "pair_subdivision|telles_telles|sinh_sinh"));
+    prm.declare_entry("Galerkin quasi singular quadrature order",
                       "4",
                       Patterns::Integer(2));
     prm.declare_entry("Quasi singular quadrature order",
@@ -1461,15 +1463,15 @@ BEMProblem<dim>::declare_parameters(ParameterHandler &prm)
     prm.declare_entry("Quasi singular distance ratio",
                       "2.0",
                       Patterns::Double(0.0));
-    prm.declare_entry("Near singular subdivision", "false", Patterns::Bool());
-    prm.declare_entry("Near singular subdivision ratio",
+    prm.declare_entry("Quasi singular subdivision", "false", Patterns::Bool());
+    prm.declare_entry("Quasi singular subdivision ratio",
                       "0.25",
                       Patterns::Double(0.0));
-    prm.declare_entry("Near singular subdivision maximum levels",
+    prm.declare_entry("Quasi singular subdivision maximum levels",
                       "10",
                       Patterns::Integer(1));
     // The rule of the quasi-singular pairs of the collocation assembly,
-    // where Near singular subdivision does not apply: telles, sinh
+    // where Quasi singular subdivision does not apply: telles, sinh
     // (QSinh, beta fixed at its default 3) or subdivision (QSubdivision).
     // Galerkin has its own near-singular treatment and ignores it.
     prm.declare_entry("Quasi singular quadrature type",
@@ -1703,23 +1705,21 @@ BEMProblem<dim>::parse_parameters(ParameterHandler &prm)
     galerkin_duffy_outer_subdivisions =
       prm.get_integer("Galerkin Duffy outer subdivisions");
     galerkin_near_singular_distance_ratio =
-      prm.get_double("Galerkin near singular distance ratio");
+      prm.get_double("Galerkin quasi singular distance ratio");
     galerkin_kinked_distance_ratio =
-      prm.get_double("Galerkin near singular distance ratio for kinked pairs");
+      prm.get_double("Galerkin quasi singular distance ratio for kinked pairs");
     galerkin_near_singular_maximum_depth =
-      prm.get_integer("Galerkin near singular maximum depth");
+      prm.get_integer("Galerkin quasi singular maximum depth");
     {
       const std::string rule =
-        prm.get("Galerkin near singular quadrature type");
+        prm.get("Galerkin quasi singular quadrature type");
       galerkin_near_singular_rule =
-        rule == "telles" ? GalerkinNearSingularRule::telles :
-        rule == "sinh"   ? GalerkinNearSingularRule::sinh :
-        rule == "subdivision" ?
-                           GalerkinNearSingularRule::subdivision :
-                           GalerkinNearSingularRule::pair_subdivision;
+        rule == "telles_telles" ? GalerkinNearSingularRule::telles_telles :
+        rule == "sinh_sinh"     ? GalerkinNearSingularRule::sinh_sinh :
+                                  GalerkinNearSingularRule::pair_subdivision;
     }
     galerkin_near_singular_quadrature_order =
-      prm.get_integer("Galerkin near singular quadrature order");
+      prm.get_integer("Galerkin quasi singular quadrature order");
     const unsigned int legacy_quasi_singular_order =
       prm.get_integer("Quasi singular quadrature order");
     quasi_singular_neumann_quadrature_order =
@@ -1741,11 +1741,11 @@ BEMProblem<dim>::parse_parameters(ParameterHandler &prm)
       prm.get_double("Adaptive quadrature order growth");
     quasi_singular_distance_ratio =
       prm.get_double("Quasi singular distance ratio");
-    near_singular_subdivision = prm.get_bool("Near singular subdivision");
+    near_singular_subdivision = prm.get_bool("Quasi singular subdivision");
     near_singular_subdivision_ratio =
-      prm.get_double("Near singular subdivision ratio");
+      prm.get_double("Quasi singular subdivision ratio");
     near_singular_subdivision_max_levels =
-      prm.get_integer("Near singular subdivision maximum levels");
+      prm.get_integer("Quasi singular subdivision maximum levels");
     quasi_singular_quadrature_type =
       prm.get("Quasi singular quadrature type");
     AssertThrow(adaptive_quadrature_max_order >= singular_quadrature_order &&
