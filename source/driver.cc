@@ -121,6 +121,15 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "0",
                       Patterns::Double(0.0),
                       "Cells this small are not refined.");
+    prm.declare_entry(
+      "Gap refinement curvature correction",
+      "true",
+      Patterns::Bool(),
+      "true: the local gap from dphi_dn with the first order in the "
+      "curvatures of the cell and of the facing surface (GapModel, "
+      "gap_model.h; curvatures from the divergence of the nodal normals); "
+      "false: "
+      "between parallel walls, (2 / kappa) artanh(dphi_dn / kappa).");
     prm.declare_entry("Gap refinement material ids",
                       "",
                       Patterns::List(Patterns::Integer(0)),
@@ -318,6 +327,8 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     gap_refinement_cycles  = prm.get_integer("Gap refinement cycles");
     gap_refinement_ratio   = prm.get_double("Gap refinement ratio");
     gap_refinement_minimum = prm.get_double("Gap refinement minimum size");
+    gap_refinement_curvature =
+      prm.get_bool("Gap refinement curvature correction");
     gap_refinement_material_ids.clear();
     for (const auto &id :
          Utilities::split_string_list(prm.get("Gap refinement material ids")))
@@ -682,7 +693,8 @@ Driver<dim>::rigid_motion_sweep()
           if (bem_problem.gap_refinement(boundary_conditions.get_dphi_dn(0),
                                          gap_refinement_material_ids,
                                          gap_refinement_ratio,
-                                         gap_refinement_minimum) == 0)
+                                         gap_refinement_minimum,
+                                         gap_refinement_curvature) == 0)
             break;
           computational_domain.update_triangulation(true);
           bem_problem.geometry_changed();

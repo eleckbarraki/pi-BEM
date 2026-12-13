@@ -587,21 +587,23 @@ public:
   void
   adaptive_refinement(const TrilinosWrappers::MPI::Vector &error_vector);
 
-  /// Refinement towards a nearby surface, for the screened problem with
-  /// phi = 1 on every surface. Between two walls a distance g apart the flux
-  /// is dphi_dn = kappa tanh(kappa g / 2), so each cell of the given
-  /// material ids (all if empty) estimates its local gap as
-  /// g = (2 / kappa) artanh(dphi_dn / kappa), with the mean of the nodal
-  /// values of the cell (a value <= 0 counts as g = 0, one >= kappa as no
-  /// nearby surface). A cell is refined if its diameter exceeds ratio * g and
-  /// minimum_size. Refines the triangulation, with the level difference
-  /// limited to one, and returns the number of cells refined. Invoke
-  /// collectively after a solve.
+  /// Refinement towards nearby surfaces (screened kernel, phi = 1 on every
+  /// surface). For each cell of the given material ids (all if empty):
+  ///  1. dphi_dn of the cell: the mean of its nodal values;
+  ///  2. local gap g from dphi_dn, inverting the flux between two surfaces
+  ///     (GapModel, gap_model.h); with curvature_correction = false the
+  ///     parallel-wall formula g = (2 / kappa) artanh(dphi_dn / kappa);
+  ///  3. refine if diameter > ratio * g and diameter > minimum_size.
+  /// The curvatures k1 + k2 of the cell and of the facing one (the nearest
+  /// cell of another material) come from the divergence of the nodal
+  /// normals, so any mesh works, with or without a manifold. Returns the
+  /// number of cells refined; call collectively after a solve.
   unsigned int
   gap_refinement(const TrilinosWrappers::MPI::Vector  &dphi_dn,
                  const std::set<types::material_id> &material_ids,
                  const double                        ratio,
-                 const double                        minimum_size);
+                 const double                        minimum_size,
+                 const bool curvature_correction = true);
 
   // the components are activated one at a time
   /// Return the number of real storage components, including imaginary parts.

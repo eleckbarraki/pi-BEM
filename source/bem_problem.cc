@@ -8,6 +8,7 @@
 
 #include <deal.II/numerics/error_estimator.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include "../include/constrained_matrix_complex.h"
 #include "../include/galerkin_calderon_fmm_operator.h"
 #include "../include/galerkin_panel_pair_integrator.h"
+#include "../include/gap_model.h"
 #include "../include/helmholtz_kernel.h"
 #include "../include/laplace_kernel.h"
 #include "../include/closest_point_on_cell.h"
@@ -5959,35 +5961,129 @@ BEMProblem<dim>::gap_refinement(
   const TrilinosWrappers::MPI::Vector  &dphi_dn,
   const std::set<types::material_id> &material_ids,
   const double                        ratio,
-  const double                        minimum_size)
+  const double                        minimum_size,
+  const bool                          curvature_correction)
 {
   AssertThrow(kernel_type == "screened",
               ExcMessage("Gap refinement needs Kernel type = screened."));
   const double kappa = screened_kappa;
-  // Every process holds the whole flux and the whole triangulation, so all
-  // flag the same cells.
+  // Whole flux on every process: all processes flag the same cells.
   const Vector<double> flux(dphi_dn);
+
+  // Compute the curvature of every cell: the mean of
+  // div_S n over the cell, with n the nodal normals of compute_normals().
+  // For a sphere div_S n = +-2/R, the sign set by the orientation of n.
+  struct CellGeometry
+  {
+    Point<dim>         centre;
+    Tensor<1, dim>     normal;
+    double             divergence = 0;
+    types::material_id material;
+  };
+  std::vector<CellGeometry> geometry;
+  if (curvature_correction)
+    {
+      const Vector<double>        normals(vector_normals_solution);
+      const QGauss<dim - 1>       cell_quadrature(2);
+      FEValues<dim - 1, dim>      fe_v(*mapping,
+                                  *gradient_fe,
+                                  cell_quadrature,
+                                  update_values | update_gradients |
+                                    update_JxW_values);
+      const FEValuesExtractors::Vector normal_field(0);
+      std::vector<double>              divergences(cell_quadrature.size());
+      std::vector<Tensor<1, dim>>      values(cell_quadrature.size());
+      geometry.resize(comp_dom.tria.n_active_cells());
+      for (const auto &cell : gradient_dh.active_cell_iterators())
+        {
+          fe_v.reinit(cell);
+          fe_v[normal_field].get_function_divergences(normals, divergences);
+          fe_v[normal_field].get_function_values(normals, values);
+          CellGeometry &g = geometry[cell->active_cell_index()];
+          g.centre        = cell->center();
+          g.material      = cell->material_id();
+          double area     = 0;
+          for (unsigned int q = 0; q < cell_quadrature.size(); ++q)
+            {
+              // Between the nodes n is not unit: use n / |n|.
+              const double length = values[q].norm();
+              g.divergence += divergences[q] / length * fe_v.JxW(q);
+              g.normal += values[q] / length * fe_v.JxW(q);
+              area += fe_v.JxW(q);
+            }
+          g.divergence /= area;
+          g.normal /= g.normal.norm();
+        }
+    }
+  // k1 + k2 of cell A seen from the point p across the gap: 
+  // > 0 if A is convex towards p (sphere from outside: +2/R),
+  // < 0 if concave. 
+  // It does not depend on the orientation of the normals.
+  const auto curvature = [](const CellGeometry &a, const Point<dim> &p) {
+    return (((p - a.centre) * a.normal) >= 0 ? 1. : -1.) * a.divergence;
+  };
 
   std::vector<types::global_dof_index> dofs(fe->n_dofs_per_cell());
   unsigned int                         marked   = 0;
   double                               smallest = std::numeric_limits<double>::max();
+  // Cell with the smallest gap, for the log.
+  Point<dim> smallest_at;
+  double     smallest_k_own = 0, smallest_k_other = 0;
   for (const auto &cell : dh.active_cell_iterators())
     {
       if (!material_ids.empty() && material_ids.count(cell->material_id()) == 0)
         continue;
       cell->get_dof_indices(dofs);
-      // The mean of the nodal values: at a concave edge of a surface the
-      // flux vanishes at the edge nodes, and the smallest value would
-      // refine the cells along it without end.
+      double k_own = 0, k_other = 0;
+      // 1. Compute flux of the cell: mean of the nodal values (not the minimum,
+      //    which vanishes at concave edges and would refine them forever).
       double value = 0;
       for (const auto i : dofs)
         value += flux[i];
       value /= dofs.size();
-      if (value >= kappa)
+      // 2. Compute local gap from the flux (GapModel, gap_model.h); infinite when
+      //    no other surface is near.
+      double gap;
+      if (curvature_correction)
+        {
+          const CellGeometry &own = geometry[cell->active_cell_index()];
+          // Facing cell: the nearest centre of another material.
+          const CellGeometry *other = nullptr;
+          double              distance = std::numeric_limits<double>::max();
+          for (const auto &g : geometry)
+            if (g.material != own.material)
+              {
+                const double d = own.centre.distance_square(g.centre);
+                if (d < distance)
+                  {
+                    distance = d;
+                    other    = &g;
+                  }
+              }
+          if (other != nullptr)
+            {
+              k_own   = curvature(own, other->centre);
+              k_other = curvature(*other, own.centre);
+            }
+          gap = GapModel::gap(value, kappa, k_own, k_other);
+        }
+      else
+        {
+          // Parallel walls: dphi_dn = kappa tanh(kappa g / 2).
+          if (value >= kappa)
+            continue;
+          gap = value <= 0 ? 0. : 2. / kappa * std::atanh(value / kappa);
+        }
+      if (!std::isfinite(gap))
         continue;
-      const double gap =
-        value <= 0 ? 0. : 2. / kappa * std::atanh(value / kappa);
-      smallest = std::min(smallest, gap);
+      if (gap < smallest)
+        {
+          smallest         = gap;
+          smallest_at      = cell->center();
+          smallest_k_own   = k_own;
+          smallest_k_other = k_other;
+        }
+      // 3. Refine if the cell is larger than ratio * gap (and minimum_size).
       const double diameter = cell->diameter();
       if (diameter > ratio * gap && diameter > minimum_size)
         {
@@ -5998,14 +6094,18 @@ BEMProblem<dim>::gap_refinement(
 
   pcout << "\n==================== Gap refinement ====================\n"
         << "  smallest estimated gap " << smallest << " (ratio " << ratio
-        << ", minimum size " << minimum_size << ")\n"
-        << "  " << marked << " of " << comp_dom.tria.n_active_cells()
+        << ", minimum size " << minimum_size << ")\n";
+  if (curvature_correction)
+    pcout << "  at " << smallest_at << ", curvatures k1 + k2 of the cell "
+          << smallest_k_own << " and of the facing one " << smallest_k_other
+          << "\n";
+  pcout << "  " << marked << " of " << comp_dom.tria.n_active_cells()
         << " cells marked" << std::endl;
   if (marked == 0)
     return 0;
 
-  // As the graded refinement: the panel-pair integrator handles a
-  // non-conforming edge across a single level only.
+  // At most one level between neighbours: the panel-pair integrator
+  // handles hanging edges of one level only.
   const auto previous_smoothing = comp_dom.tria.get_mesh_smoothing();
   comp_dom.tria.set_mesh_smoothing(
     Triangulation<dim - 1, dim>::limit_level_difference_at_vertices);
