@@ -258,6 +258,7 @@ subsection ComputationalDomain<3>
   set Cells per circle                                                         = 12
   set Input grid format                                                        = inp
   set Input grid name                                                          = ../grids/sphere_box_flipped_gap002
+  set Unbounded domain                                                         = false # true: no surface encloses the domain (body alone, bodies side by side) | false: domain inside a closed surface
   set Input path to CAD files                                                  = ./
   set Max aspect ratio                                                         = 3.5
   set Maximum number of curvature adaptive refinement cycles                   = 5
@@ -283,6 +284,11 @@ subsection Driver<3>
     set Moving material ids = 1
     set Direction           = 0,0,-1
     set Displacements       = 0, 0.005, 0.01, 0.019
+    set Gap refinement cycles               = 0     # gap refinement: 0 = off | n = up to n cycles of solve + refine at each position
+    set Gap refinement curvature correction = true  # true: gap from dphi_dn corrected for the curvature | false: parallel walls
+    set Gap refinement ratio                = 3     # refine cells larger than ratio x local gap
+    set Gap refinement minimum size         = 0.002 # cells this small are not refined
+    set Gap refinement material ids         = 1,3   # materials that may be refined; empty: all
   end
   set Set Global Refinement = true #if not conditional_refinement: true
 end

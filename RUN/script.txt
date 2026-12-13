@@ -1,5 +1,5 @@
 cd ../build
-make -j11
+make -j8
 cd -
 cp ../build/bem_fma_3d* .
-mpirun -np 11 ./bem_fma_3d
+mpirun -np 8 ./bem_fma_3d
