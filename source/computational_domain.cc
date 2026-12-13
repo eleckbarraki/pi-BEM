@@ -269,6 +269,10 @@ ComputationalDomain<dim>::declare_parameters(ParameterHandler &prm)
   }
   prm.leave_subsection();
 
+  // true when no surface encloses the domain (a body alone, bodies side by
+  // side): the jump coefficient of the collocation is then that of an
+  // exterior domain.
+  prm.declare_entry("Unbounded domain", "false", Patterns::Bool());
   prm.declare_entry("Use a spheroid", "false", Patterns::Bool());
 
   prm.declare_entry("Axis x dimension", "2.", Patterns::Double());
@@ -376,6 +380,7 @@ ComputationalDomain<dim>::parse_parameters(ParameterHandler &prm)
   cad_to_projectors_tolerance_ratio =
     prm.get_double("Cad tolerance to projectors tolerance ratio");
 
+  unbounded_domain = prm.get_bool("Unbounded domain");
   spheroid_bool   = prm.get_bool("Use a spheroid");
   spheroid_x_axis = prm.get_double("Axis x dimension");
   spheroid_y_axis = prm.get_double("Axis y dimension");
@@ -1632,6 +1637,18 @@ ComputationalDomain<dim>::refine_and_resize_by_level(
     }
   else
     {
+      if (is_unit_sphere_grid())
+        {
+          // A unit sphere at the origin (material 1), alone or with a block
+          // of planar faces (material 2): the new vertices of the refinement
+          // on the exact surfaces.
+          static const SphericalManifold<dim - 1, dim> sphere_manifold{
+            Point<dim>()};
+          static const FlatManifold<dim - 1, dim> flat_manifold;
+          tria.set_manifold(1, sphere_manifold);
+          tria.set_manifold(2, flat_manifold);
+          pcout << "Using an analytical unit sphere manifold" << std::endl;
+        }
       tria.refine_global(refinement_level);
     }
 
@@ -2297,6 +2314,16 @@ ComputationalDomain<dim>::is_sphere_box_grid() const
   const std::string name =
     input_grid_name.substr(input_grid_name.find_last_of('/') + 1);
   return name.rfind("sphere_box_flipped", 0) == 0;
+}
+
+template <int dim>
+bool
+ComputationalDomain<dim>::is_unit_sphere_grid() const
+{
+  const std::string name =
+    input_grid_name.substr(input_grid_name.find_last_of('/') + 1);
+  return name.rfind("sphere_flipped", 0) == 0 ||
+         name.rfind("sphere_block", 0) == 0;
 }
 
 template <int dim>

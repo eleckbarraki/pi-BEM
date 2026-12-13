@@ -3614,6 +3614,28 @@ BEMProblem<dim>::compute_alpha()
 
       collocation_fmm.vmult(alpha, ones, zeros);
     }
+  apply_domain_to_alpha();
+}
+
+
+template <int dim>
+void
+BEMProblem<dim>::apply_domain_to_alpha()
+{
+  if (comp_dom.unbounded_domain)
+    {
+      for (const auto i : alpha.locally_owned_elements())
+        alpha[i] += 1.;
+      alpha.compress(VectorOperation::insert);
+    }
+  const double mean = alpha.mean_value();
+  pcout << "  Jump coefficient alpha: mean " << mean << " ("
+        << (comp_dom.unbounded_domain ? "unbounded" : "bounded") << " domain)"
+        << std::endl;
+  if (std::abs(mean - 0.5) > 0.25)
+    pcout << "  WARNING: the mean of alpha is far from 0.5: check the "
+             "Unbounded domain parameter (ComputationalDomain)."
+          << std::endl;
 }
 
 
@@ -4429,6 +4451,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       // equation of the first kind on the Dirichlet part amplifies as the
       // mesh is refined.
       alpha = laplace_alpha;
+      apply_domain_to_alpha();
       pcout << "  Jump coefficient of the " << kernel_type
             << " kernel from the row sums of the Laplace double layer"
             << std::endl;
@@ -4816,7 +4839,10 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
   if (kernel_type == "laplace")
     compute_alpha();
   else
-    alpha = laplace_alpha;
+    {
+      alpha = laplace_alpha;
+      apply_domain_to_alpha();
+    }
   if (gradient_recovery == "hypersingular")
     compute_hypersingular_free_coeffs();
   compute_rhs(system_rhs_blocked.block(0),

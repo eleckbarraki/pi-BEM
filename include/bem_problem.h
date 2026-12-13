@@ -306,6 +306,13 @@ public:
   void
   compute_alpha();
 
+  /// The jump coefficient from minus the row sums of the double layer is
+  /// that of a bounded domain; for an unbounded one (ComputationalDomain's
+  /// Unbounded domain) this adds one. It warns when the mean of alpha does
+  /// not match the choice (about 0.5 expected).
+  void
+  apply_domain_to_alpha();
+
   /// This function computes the free coefficients for the Screened Poisson
   /// problem. The computation involves evaluating exp(-kappa/sqrt(3) * (x+y+z))
   /// and its normal derivative on the degrees of freedom.

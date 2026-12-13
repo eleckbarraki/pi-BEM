@@ -227,6 +227,10 @@ public:
   /// file, with or without a directory.
   bool
   is_sphere_box_grid() const;
+  /// A unit sphere at the origin, alone or with a block (sphere_flipped*,
+  /// sphere_block*): analytical manifolds for the global refinement.
+  bool
+  is_unit_sphere_grid() const;
 
   /// Translate the cells of the given material ids rigidly by shift. Their
   /// vertices move, and a spherical manifold attached to them is recentred,
@@ -508,6 +512,10 @@ public:
   Manifold<dim - 1, dim> *manifold;
 
   bool   spheroid_bool, used_spherical_manifold;
+  /// The domain is the unbounded exterior of the surfaces (no surface
+  /// encloses it): the jump coefficient of the collocation is then one plus
+  /// the row sum of the double layer instead of minus it.
+  bool unbounded_domain = false;
   double spheroid_x_axis, spheroid_y_axis, spheroid_z_axis;
 
   ConditionalOStream pcout;
