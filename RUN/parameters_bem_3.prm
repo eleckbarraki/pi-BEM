@@ -18,6 +18,7 @@ subsection BEMProblem<3>
   # ---- Main choices ----
   set Kernel type                   = laplace       # laplace | screened | helmholtz
   set Screened Kappa                = 12            # only for screened
+  set Jump coefficient              = mantic        # mantic (solid angle, Mantic's formula) | row_sums | screened_function
   set Boundary integral formulation = collocation   # collocation | galerkin
   set Solution method               = Direct        # Direct | FMA
   set Linear solver                 = GMRES         # GMRES | MUMPS | CG

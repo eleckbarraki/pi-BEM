@@ -313,9 +313,37 @@ public:
   void
   apply_domain_to_alpha();
 
-  /// This function computes the free coefficients for the Screened Poisson
-  /// problem. The computation involves evaluating exp(-kappa/sqrt(3) * (x+y+z))
-  /// and its normal derivative on the degrees of freedom.
+  /// Replaces alpha, which on entry holds the row sums of the double layer,
+  /// by the method chosen with the Jump coefficient parameter (collocation
+  /// only), and writes to the log how it was computed. With mantic it also
+  /// writes how far the row sums are from the solid angle.
+  void
+  apply_jump_coefficient_choice();
+
+  /// Sets alpha at every node to the solid angle of the domain there,
+  /// divided by 4 pi, with Mantic's formula:
+  ///   Omega = 2 pi - sum over the edges at the vertex of s_e * theta_e,
+  /// where theta_e is the angle between the normals of the two cells that
+  /// share edge e, and s_e = +1 if the edge is convex seen from the domain,
+  /// -1 if it is concave. The normals must point out of the domain. It
+  /// works for any element degree: at a node inside an edge the formula
+  /// gives the dihedral angle, inside a cell 0.5. The cells around a node
+  /// are those of the node and of its double nodes (double_nodes_set).
+  /// Hanging nodes take the value interpolated from their master nodes,
+  /// after all the other nodes have their value. Any other node whose cells
+  /// do not close around it (an edge with a single cell) keeps the value of
+  /// fallback. Returns the number of such degrees of freedom.
+  unsigned int
+  compute_mantic_alpha(const TrilinosWrappers::MPI::Vector &fallback);
+
+  /// Computes the jump coefficient alpha of the screened kernel for
+  /// collocation. It takes the exact solution u = prod_d cosh(a_d x_d) of
+  /// Delta u = kappa^2 u (sum_d a_d^2 = kappa^2, a_d scaled with the size
+  /// of the mesh), puts u and du/dn at the nodes into the discrete
+  /// equation alpha u + N u = D du/dn, and solves it for alpha at each node:
+  /// alpha = (D du/dn - N u) / u. The result is the alpha of a bounded
+  /// domain; the caller adds the +1 of an unbounded one through
+  /// apply_domain_to_alpha().
   void
   compute_alpha(const double kappa);
 
@@ -1120,6 +1148,8 @@ public:
 
 
   std::string kernel_type;
+  /// How collocation computes alpha: row_sums | mantic | screened_function.
+  std::string jump_coefficient = "row_sums";
 
   std::string dirichlet_rhs_treatment;
 

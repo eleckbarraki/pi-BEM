@@ -1341,6 +1341,18 @@ BEMProblem<dim>::declare_parameters(ParameterHandler &prm)
   prm.declare_entry("Enforce Laplace linear patch", "false", Patterns::Bool());
 
   prm.declare_entry("Screened Kappa", "1.0", Patterns::Double());
+  prm.declare_entry(
+    "Jump coefficient",
+    "row_sums",
+    Patterns::Selection("row_sums|mantic|screened_function"),
+    "How collocation computes the jump coefficient alpha (Galerkin does not "
+    "use it). row_sums: minus the row sums of the Laplace double layer, plus "
+    "one for an unbounded domain. mantic: the solid angle of the domain at "
+    "each vertex from the normals of the cells around it (Mantic's formula); "
+    "the log also reports how far the row sums are from it, a measure of the "
+    "error of the quadrature of the double layer. screened_function "
+    "(screened kernel only): alpha = (D du/dn - N u) / u with the exact "
+    "solution u = prod_d cosh(a_d x_d).");
   prm.declare_entry("Helmholtz wavenumber",
                     "1.0",
                     Patterns::Double(0.),
@@ -1669,6 +1681,7 @@ BEMProblem<dim>::parse_parameters(ParameterHandler &prm)
   enforce_laplace_linear_patch = prm.get_bool("Enforce Laplace linear patch");
 
   screened_kappa       = prm.get_double("Screened Kappa");
+  jump_coefficient = prm.get("Jump coefficient");
   helmholtz_wavenumber = prm.get_double("Helmholtz wavenumber");
 
   prm.enter_subsection("Quadrature rules");
@@ -3642,6 +3655,250 @@ BEMProblem<dim>::apply_domain_to_alpha()
 // Compute the free coefficients for the Screened Poisson problem
 template <int dim>
 void
+BEMProblem<dim>::apply_jump_coefficient_choice()
+{
+  // On entry alpha holds the row sums (plus one for an unbounded domain).
+  if (jump_coefficient == "row_sums")
+    {
+      pcout << "  Jump coefficient from the row sums of the "
+            << (kernel_type == "laplace" ? "" : "Laplace ")
+            << "double layer" << std::endl;
+      return;
+    }
+  if (jump_coefficient == "screened_function")
+    {
+      AssertThrow(kernel_type == "screened",
+                  ExcMessage("Jump coefficient = screened_function needs "
+                             "Kernel type = screened."));
+      compute_alpha(screened_kappa);
+      apply_domain_to_alpha();
+      pcout << "  Jump coefficient from the exact screened solution "
+               "prod_d cosh(a_d x_d)"
+            << std::endl;
+      return;
+    }
+
+  // Mantic's formula. The row sums are kept to measure the quadrature error
+  // of the double layer: on a constant the row sums would equal the solid
+  // angle if the integrals were exact.
+  const TrilinosWrappers::MPI::Vector row_sums(alpha);
+  const unsigned int                  fallbacks = compute_mantic_alpha(row_sums);
+  // The comparison skips the hanging nodes: their alpha is interpolated
+  // from the master nodes and their equation is replaced by the constraint,
+  // so neither value is used there.
+  AffineConstraints<double> hanging;
+  if (exact_geometry)
+    ExactGeometry::make_mapping_hanging_node_constraints(*mapping, dh, hanging);
+  else
+    DoFTools::make_hanging_node_constraints(dh, hanging);
+  hanging.close();
+  double       largest = 0, mean = 0;
+  unsigned int compared = 0;
+  for (const auto i : this_cpu_set)
+    if (!hanging.is_constrained(i))
+      {
+        const double d = std::abs(alpha[i] - row_sums[i]);
+        largest        = std::max(largest, d);
+        mean += d;
+        ++compared;
+      }
+  largest  = Utilities::MPI::max(largest, mpi_communicator);
+  compared = Utilities::MPI::sum(compared, mpi_communicator);
+  mean     = Utilities::MPI::sum(mean, mpi_communicator) / compared;
+  pcout << "  Jump coefficient from Mantic's formula: mean "
+        << alpha.mean_value() << std::endl
+        << "  Row sums minus Mantic (quadrature error of the double layer, "
+           "hanging nodes excluded): largest "
+        << largest << ", mean " << mean << std::endl;
+  if (largest > 0.5)
+    pcout << "  WARNING: a difference near 1 means that the Unbounded domain "
+             "parameter (ComputationalDomain) is wrong."
+          << std::endl;
+  if (fallbacks > 0)
+    pcout << "  WARNING: " << fallbacks
+          << " degrees of freedom that are not hanging nodes have cells that "
+             "do not close around them (open edges); they keep the row sums"
+          << std::endl;
+}
+
+
+template <int dim>
+unsigned int
+BEMProblem<dim>::compute_mantic_alpha(
+  const TrilinosWrappers::MPI::Vector &fallback)
+{
+  AssertThrow(dim == 3, ExcMessage("Mantic's formula is implemented in 3d."));
+  const Vector<double> fallback_all(fallback);
+
+  // At every support point of every cell: the point, the unit normal, and
+  // the directions along which the boundary of the cell leaves the point.
+  // In the reference cell these are: at a vertex, the two edges; at a point
+  // inside an edge, the two directions of that edge; inside the cell, none.
+  // The Jacobian maps them to the surface. The normals of the mesh point out
+  // of the domain, the same convention as the double layer.
+  const std::vector<Point<dim - 1>> &unit_points =
+    fe->get_unit_support_points();
+  const unsigned int     n_local = unit_points.size();
+  FEValues<dim - 1, dim> fe_v(*mapping,
+                              *fe,
+                              Quadrature<dim - 1>(unit_points),
+                              update_normal_vectors | update_quadrature_points |
+                                update_jacobians);
+  struct CellCorner
+  {
+    unsigned int                cell;
+    Point<dim>                  point;
+    Tensor<1, dim>              normal;
+    std::vector<Tensor<1, dim>> boundary_directions;
+  };
+  const unsigned int      n_cells = comp_dom.tria.n_active_cells();
+  std::vector<Point<dim>> centre(n_cells);
+  // For each degree of freedom, its corners in the cells that hold it.
+  std::vector<std::vector<CellCorner>> corners_of(dh.n_dofs());
+  std::vector<types::global_dof_index> local_dofs(fe->dofs_per_cell);
+  for (const auto &cell : dh.active_cell_iterators())
+    {
+      fe_v.reinit(cell);
+      cell->get_dof_indices(local_dofs);
+      const unsigned int c = cell->active_cell_index();
+      centre[c]            = cell->center();
+      for (unsigned int q = 0; q < n_local; ++q)
+        {
+          CellCorner corner;
+          corner.cell   = c;
+          corner.point  = fe_v.quadrature_point(q);
+          corner.normal = fe_v.normal_vector(q);
+          // The reference axes on which the point lies at 0 or at 1.
+          std::vector<unsigned int> bounded, free;
+          for (unsigned int d = 0; d < dim - 1; ++d)
+            (std::abs(unit_points[q][d]) < 1e-12 ||
+                 std::abs(unit_points[q][d] - 1.) < 1e-12 ?
+               bounded :
+               free)
+              .push_back(d);
+          std::vector<Tensor<1, dim - 1>> reference_directions;
+          if (bounded.size() == 2)
+            // a vertex: along each axis, towards the inside of the cell
+            for (const unsigned int d : bounded)
+              {
+                Tensor<1, dim - 1> t;
+                t[d] = unit_points[q][d] < 0.5 ? 1. : -1.;
+                reference_directions.push_back(t);
+              }
+          else if (bounded.size() == 1)
+            // inside an edge: both ways along the edge
+            for (const double sign : {1., -1.})
+              {
+                Tensor<1, dim - 1> t;
+                t[free[0]] = sign;
+                reference_directions.push_back(t);
+              }
+          const DerivativeForm<1, dim - 1, dim> &jacobian = fe_v.jacobian(q);
+          for (const auto &t : reference_directions)
+            {
+              Tensor<1, dim> direction;
+              for (unsigned int i = 0; i < dim; ++i)
+                for (unsigned int d = 0; d < dim - 1; ++d)
+                  direction[i] += jacobian[i][d] * t[d];
+              corner.boundary_directions.push_back(direction /
+                                                   direction.norm());
+            }
+          corners_of[local_dofs[q]].push_back(corner);
+        }
+    }
+
+  // Hanging nodes take the value interpolated from their master nodes, set
+  // below by the hanging-node constraints once all the other nodes have
+  // their value.
+  AffineConstraints<double> hanging;
+  if (exact_geometry)
+    ExactGeometry::make_mapping_hanging_node_constraints(*mapping, dh, hanging);
+  else
+    DoFTools::make_hanging_node_constraints(dh, hanging);
+  hanging.close();
+
+  unsigned int fallbacks = 0;
+  for (const auto i : this_cpu_set)
+    {
+      if (hanging.is_constrained(i))
+        continue;
+      // The corners of this node and of its double nodes (double_nodes_set
+      // holds the node itself and the nodes at the same position).
+      std::vector<const CellCorner *> corners;
+      for (const auto j : double_nodes_set[i])
+        for (const auto &corner : corners_of[j])
+          corners.push_back(&corner);
+      const Point<dim> x = corners.front()->point;
+
+      // Every boundary direction of every corner. On a closed surface each
+      // edge leaving the node is seen by two cells, along nearly the same
+      // direction.
+      struct Side
+      {
+        Tensor<1, dim>    direction;
+        const CellCorner *corner;
+      };
+      std::vector<Side> sides;
+      for (const auto *corner : corners)
+        for (const auto &t : corner->boundary_directions)
+          sides.push_back({t, corner});
+
+      // Pair the two sides of each edge and subtract its turning angle: the
+      // angle between the normals of the two cells, positive if the edge is
+      // convex seen from the domain, negative if it is concave. The edge is
+      // convex when each cell lies on the inner side of the plane of the
+      // other, the side opposite to its normal.
+      double            omega  = 2 * numbers::PI;
+      bool              closed = true;
+      std::vector<bool> used(sides.size(), false);
+      for (unsigned int a = 0; a < sides.size(); ++a)
+        {
+          if (used[a])
+            continue;
+          // The partner is the side of another cell along the most nearly
+          // equal direction. The directions need not agree exactly: next to
+          // a finer cell the edge of a coarse cell runs to its far vertex,
+          // the edge of the fine cell to the midpoint, which refinement may
+          // have moved onto a curved surface. Distinct edges at a node are
+          // much further apart than the 18 degrees allowed here.
+          unsigned int partner = numbers::invalid_unsigned_int;
+          double       best    = std::cos(18. * numbers::PI / 180.);
+          for (unsigned int b = a + 1; b < sides.size(); ++b)
+            if (!used[b] && sides[b].corner->cell != sides[a].corner->cell &&
+                sides[a].direction * sides[b].direction > best)
+              {
+                best    = sides[a].direction * sides[b].direction;
+                partner = b;
+              }
+          if (partner == numbers::invalid_unsigned_int)
+            {
+              closed = false; // an edge with a single cell
+              break;
+            }
+          used[a] = used[partner]     = true;
+          const Tensor<1, dim> &n_a   = sides[a].corner->normal;
+          const Tensor<1, dim> &n_b   = sides[partner].corner->normal;
+          const double          angle = std::acos(clamp_to_unit_interval(n_a * n_b));
+          const double side = (centre[sides[partner].corner->cell] - x) * n_a +
+                              (centre[sides[a].corner->cell] - x) * n_b;
+          omega -= (side <= 0 ? 1. : -1.) * angle;
+        }
+      if (closed)
+        alpha[i] = omega / (4 * numbers::PI);
+      else
+        {
+          alpha[i] = fallback_all[i];
+          ++fallbacks;
+        }
+    }
+  alpha.compress(VectorOperation::insert);
+  hanging.distribute(alpha);
+  return Utilities::MPI::sum(fallbacks, mpi_communicator);
+}
+
+
+template <int dim>
+void
 BEMProblem<dim>::compute_alpha(const double kappa)
 {
   // normalizers to the size of the mesh
@@ -3846,8 +4103,13 @@ BEMProblem<dim>::compute_alpha(const double kappa)
   else
     {
       AssertThrow(dim == 3, ExcMessage("FMA only works in 3D"));
-
-      collocation_fmm.vmult(alpha, ones, zeros);
+      // The FMM product is N u - D du/dn, so alpha = -(N u - D du/dn) / u,
+      // the same as the direct branch.
+      alpha.reinit(this_cpu_set, mpi_communicator);
+      collocation_fmm.vmult(alpha, function_coeff, normal_derivative_coeff);
+      for (const auto ii : this_cpu_set)
+        alpha[ii] = -alpha[ii] / function_coeff[ii];
+      alpha.compress(VectorOperation::insert);
     }
 
   // fill hanging node values by interpolating from master dofs
@@ -4380,6 +4642,8 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
   if (kernel_type == "laplace")
     {
       compute_alpha();
+      if (boundary_integral_formulation != "galerkin")
+        apply_jump_coefficient_choice();
 
       if (enforce_laplace_linear_patch && solution_method == "Direct")
         {
@@ -4445,16 +4709,17 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
     }
   else if (kernel_type == "screened" || kernel_type == "helmholtz")
     {
-      // The row sums of the double layer of the Laplace kernel, of the same
-      // singular part and integrated with the same rules: the geometric
-      // jump would leave the error of the rules on a constant, which the
-      // equation of the first kind on the Dirichlet part amplifies as the
-      // mesh is refined.
-      alpha = laplace_alpha;
-      apply_domain_to_alpha();
-      pcout << "  Jump coefficient of the " << kernel_type
-            << " kernel from the row sums of the Laplace double layer"
-            << std::endl;
+      // Galerkin does not use alpha: its identity term is 0.5 M.
+      if (boundary_integral_formulation != "galerkin")
+        {
+          // The row sums of the double layer of the Laplace kernel. The
+          // jump depends only on the 1/r singularity, which the Laplace
+          // kernel shares, and the row sums use the same quadrature rules
+          // as the matrix, so the errors of the rules on a constant cancel.
+          alpha = laplace_alpha;
+          apply_domain_to_alpha();
+          apply_jump_coefficient_choice();
+        }
     }
   else
     AssertThrow(false, ExcMessage("Unknown kernel type: " + kernel_type));
@@ -4841,7 +5106,12 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
   else
     {
       alpha = laplace_alpha;
-      apply_domain_to_alpha();
+      // Galerkin does not use alpha: its identity term is 0.5 M.
+      if (boundary_integral_formulation != "galerkin")
+        {
+          apply_domain_to_alpha();
+          apply_jump_coefficient_choice();
+        }
     }
   if (gradient_recovery == "hypersingular")
     compute_hypersingular_free_coeffs();
