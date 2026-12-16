@@ -224,7 +224,7 @@ into `neumann_matrix` and `dirichlet_matrix`. Its imaginary part
 `sin(k r) / (4 pi r)` is analytic, and the regular rule integrates it on
 every cell, into `neumann_matrix_imag` and `dirichlet_matrix_imag`. The
 complex products couple the two parts: `(N_r + i N_i) phi - (D_r + i D_i)
-dphi_dn`. The jump coefficient is, as for the screened kernel, minus the row
+dphi_dn`. The free coefficient is, as for the screened kernel, minus the row
 sums of the double layer of the Laplace kernel, integrated with the same
 rules (`laplace_alpha`): the row sums of the double layer of the kernel
 itself give the jump of the Laplace kernel only, and the geometric

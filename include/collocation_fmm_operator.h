@@ -63,7 +63,7 @@ using namespace dealii;
  * For the screened and the Helmholtz kernel the setup also sums the rows of
  * the double layer of the Laplace kernel with the same rules, the
  * corrections and one evaluation of the multipole method of the Laplace
- * kernel: minus these sums is the jump coefficient consistent with the
+ * kernel: minus these sums is the free coefficient consistent with the
  * rules, which the other kernels, of the same singular part, take.
  *
  * Every process evaluates the sources on all cells, as the multipole
@@ -194,7 +194,8 @@ private:
   TrilinosWrappers::MPI::Vector laplace_row_sums;
 
   unsigned long n_band_pairs = 0, n_corrected_pairs = 0;
-  double setup_geometry = 0, setup_tree = 0, setup_near = 0, setup_jump = 0;
+  double setup_geometry = 0, setup_tree = 0, setup_near = 0,
+         setup_free_coefficient = 0;
   mutable double       time_products = 0;
   mutable unsigned int n_products    = 0;
 };

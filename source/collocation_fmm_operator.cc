@@ -123,7 +123,7 @@ CollocationFMMOperator::reinit(const DoFHandler<2, 3>           &dh,
   // corrections of the near pairs are added below.
   const bool laplace_sums = fmm_data.kappa > 0. || fmm_data.wavenumber > 0.;
   laplace_row_sums.clear();
-  setup_jump = 0;
+  setup_free_coefficient = 0;
   if (laplace_sums)
     {
       start = std::chrono::steady_clock::now();
@@ -144,7 +144,7 @@ CollocationFMMOperator::reinit(const DoFHandler<2, 3>           &dh,
       for (const auto i : owned)
         laplace_row_sums(i) = potentials[0][n_sources + i];
       laplace_row_sums.compress(VectorOperation::insert);
-      setup_jump = seconds_since(start);
+      setup_free_coefficient = seconds_since(start);
     }
 
   start = std::chrono::steady_clock::now();
@@ -440,7 +440,8 @@ CollocationFMMOperator::print_statistics(std::ostream &out) const
     Utilities::MPI::sum(static_cast<double>(n_corrected_pairs),
                         mpi_communicator);
   const double near_time = Utilities::MPI::max(setup_near, mpi_communicator);
-  const double jump_time = Utilities::MPI::max(setup_jump, mpi_communicator);
+  const double free_coefficient_time =
+    Utilities::MPI::max(setup_free_coefficient, mpi_communicator);
   const double product_time =
     Utilities::MPI::max(time_products, mpi_communicator);
   fmm.print_statistics(out);
@@ -452,7 +453,8 @@ CollocationFMMOperator::print_statistics(std::ostream &out) const
         << " s, tree " << setup_tree << " s, near field " << near_time
         << " s (slowest process)"
         << (laplace_row_sums.size() > 0 ?
-              ", jump coefficient " + std::to_string(jump_time) + " s" :
+              ", free coefficient " +
+                std::to_string(free_coefficient_time) + " s" :
               std::string())
         << "; " << n_products << " products, "
         << (n_products > 0 ? product_time / n_products : 0.)

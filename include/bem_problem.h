@@ -252,7 +252,7 @@ public:
    * If laplace_neumann_sum is given, it is set to the sum over the degrees
    * of freedom of the cell of the row of the double layer of the Laplace
    * kernel, with the same rule at the order the kernel took: summed over
-   * the cells, minus the jump coefficient consistent with the rules. The
+   * the cells, minus the free coefficient consistent with the rules. The
    * other kernels share the singular part of the Laplace kernel, so that
    * this coefficient cancels the error of the rules on a constant, as the
    * row sums of the double layer do for the Laplace kernel.
@@ -306,19 +306,23 @@ public:
   void
   compute_alpha();
 
-  /// The jump coefficient from minus the row sums of the double layer is
+  /// The free coefficient from minus the row sums of the double layer is
   /// that of a bounded domain; for an unbounded one (ComputationalDomain's
   /// Unbounded domain) this adds one. It warns when the mean of alpha does
   /// not match the choice (about 0.5 expected).
   void
   apply_domain_to_alpha();
 
-  /// Replaces alpha, which on entry holds the row sums of the double layer,
-  /// by the method chosen with the Jump coefficient parameter (collocation
-  /// only), and writes to the log how it was computed. With mantic it also
-  /// writes how far the row sums are from the solid angle.
+  /// Sets the free coefficient alpha of collocation to Mantic's solid
+  /// angle (compute_mantic_alpha()). On entry alpha holds the row sums of
+  /// the Laplace double layer. It writes to the log the error, in the l1
+  /// and l2 norms and the largest, of the alpha that the integrals of the
+  /// kernel in use give against Mantic's: the Laplace row sums for the
+  /// Laplace kernel (and the Helmholtz one), compute_alpha(kappa) for the
+  /// screened kernel. That error measures the quadrature error of the
+  /// double layer.
   void
-  apply_jump_coefficient_choice();
+  set_free_coefficient();
 
   /// Sets alpha at every node to the solid angle of the domain there,
   /// divided by 4 pi, with Mantic's formula:
@@ -336,7 +340,7 @@ public:
   unsigned int
   compute_mantic_alpha(const TrilinosWrappers::MPI::Vector &fallback);
 
-  /// Computes the jump coefficient alpha of the screened kernel for
+  /// Computes the free coefficient alpha of the screened kernel for
   /// collocation. It takes the exact solution u = prod_d cosh(a_d x_d) of
   /// Delta u = kappa^2 u (sum_d a_d^2 = kappa^2, a_d scaled with the size
   /// of the mesh), puts u and du/dn at the nodes into the discrete
@@ -1104,7 +1108,7 @@ public:
   /// an alternatively computed alpha vector (obtained with geometric
   /// computations)
   TrilinosWrappers::MPI::Vector hyp_alpha;
-  /// The jump coefficient of the collocation for the kernels other than
+  /// The free coefficient of the collocation for the kernels other than
   /// Laplace's: minus the row sums of the double layer of the Laplace
   /// kernel, integrated with the rules of the assembly or of the multipole
   /// method (integrate_collocation_rows()). The geometric one leaves the
@@ -1175,8 +1179,6 @@ public:
 
 
   std::string kernel_type;
-  /// How collocation computes alpha: row_sums | mantic | screened_function.
-  std::string jump_coefficient = "row_sums";
 
   std::string dirichlet_rhs_treatment;
 

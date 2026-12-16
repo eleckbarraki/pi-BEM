@@ -270,7 +270,7 @@ ComputationalDomain<dim>::declare_parameters(ParameterHandler &prm)
   prm.leave_subsection();
 
   // true when no surface encloses the domain (a body alone, bodies side by
-  // side): the jump coefficient of the collocation is then that of an
+  // side): the free coefficient of the collocation is then that of an
   // exterior domain.
   prm.declare_entry("Unbounded domain", "false", Patterns::Bool());
   prm.declare_entry("Use a spheroid", "false", Patterns::Bool());

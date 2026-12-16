@@ -16,9 +16,8 @@ end
 
 subsection BEMProblem<3>
   # ---- Main choices ----
-  set Kernel type                   = laplace       # laplace | screened | helmholtz
+  set Kernel type                   = screened      # laplace | screened | helmholtz
   set Screened Kappa                = 12            # only for screened
-  set Jump coefficient              = mantic        # mantic (solid angle, Mantic's formula) | row_sums | screened_function
   set Boundary integral formulation = collocation   # collocation | galerkin
   set Solution method               = Direct        # Direct | FMA
   set Linear solver                 = GMRES         # GMRES | MUMPS | CG
@@ -258,38 +257,46 @@ subsection ComputationalDomain<3>
   set Cad tolerance to projectors tolerance ratio                              = 100
   set Cells per circle                                                         = 12
   set Input grid format                                                        = inp
-  set Input grid name                                                          = ../grids/sphere_box_flipped_gap002
-  set Unbounded domain                                                         = false # true: no surface encloses the domain (body alone, bodies side by side) | false: domain inside a closed surface
+  set Input grid name                                                          = ../grids/sphere_block
+  set Unbounded domain                                                         = true  # true: no surface encloses the domain (body alone, bodies side by side) | false: domain inside a closed surface
   set Input path to CAD files                                                  = ./
   set Max aspect ratio                                                         = 3.5
   set Maximum number of curvature adaptive refinement cycles                   = 5
-  set Number of cycles                                                         = 1
+  set Number of cycles                                                         = 0
   set Number of global refinement to be executed before local refinement cycle = 0
   set Surface curvature adaptive refinement                                    = false
   set Use a spheroid                                                           = false
-  set Use iges surfaces and curves                                             = true #default: false
+  set Use iges surfaces and curves                                             = false #default: false
 
 
   subsection Boundary Conditions ID Numbers
-    set Dirichlet boundary ids = 1,2,3,110,110  # if coarse sphere double nodes: 1,2,3
-    set Neumann boundary ids   = 110,110
+    set Dirichlet boundary ids = 1,2
+    set Neumann boundary ids   = 110
   end
 
 end
 
 
 subsection Driver<3>
-  # The old contact_run: the sphere (material 1) moved towards the bottom of
-  # the box in three positions, 0.005 apart (gap 0.02, 0.015, 0.01).
+  # Contact detection on sphere_block: the sphere (material 1, rigid) moves
+  # towards the block (material 2, deformable). The grid file has a gap of
+  # 0.02; the gap-refined mesh is built at the displacement 0.01, then the
+  # sphere is pushed by each approach and by the approach of each force.
   subsection Rigid motion
     set Moving material ids = 1
     set Direction           = 0,0,-1
-    set Displacements       = 0, 0.005, 0.01, 0.019
-    set Gap refinement cycles               = 0     # gap refinement: 0 = off | n = up to n cycles of solve + refine at each position
+    set Displacements       = 0.01
+    set Gap refinement cycles               = 10    # gap refinement: 0 = off | n = up to n cycles of solve + refine at each position
     set Gap refinement curvature correction = true  # true: gap from dphi_dn corrected for the curvature | false: parallel walls
     set Gap refinement ratio                = 3     # refine cells larger than ratio x local gap
     set Gap refinement minimum size         = 0.002 # cells this small are not refined
-    set Gap refinement material ids         = 1,3   # materials that may be refined; empty: all
+    set Gap refinement material ids         = 1,2   # materials that may be refined; empty: all
+  end
+  subsection Contact detection
+    set Deformable material ids = 2
+    set Approaches         = 0.008, 0.01, 0.0125, 0.015, 0.0175, 0.02, 0.0225, 0.025, 0.0275, 0.03, 0.0325, 0.035
+    set Forces             = 0.002
+    set Gap estimate       = 1d_approximation   # linear_extrapolation | 1d_approximation | curvature_correction
   end
   set Set Global Refinement = true #if not conditional_refinement: true
 end

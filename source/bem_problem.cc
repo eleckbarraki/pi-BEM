@@ -1341,18 +1341,6 @@ BEMProblem<dim>::declare_parameters(ParameterHandler &prm)
   prm.declare_entry("Enforce Laplace linear patch", "false", Patterns::Bool());
 
   prm.declare_entry("Screened Kappa", "1.0", Patterns::Double());
-  prm.declare_entry(
-    "Jump coefficient",
-    "row_sums",
-    Patterns::Selection("row_sums|mantic|screened_function"),
-    "How collocation computes the jump coefficient alpha (Galerkin does not "
-    "use it). row_sums: minus the row sums of the Laplace double layer, plus "
-    "one for an unbounded domain. mantic: the solid angle of the domain at "
-    "each vertex from the normals of the cells around it (Mantic's formula); "
-    "the log also reports how far the row sums are from it, a measure of the "
-    "error of the quadrature of the double layer. screened_function "
-    "(screened kernel only): alpha = (D du/dn - N u) / u with the exact "
-    "solution u = prod_d cosh(a_d x_d).");
   prm.declare_entry("Helmholtz wavenumber",
                     "1.0",
                     Patterns::Double(0.),
@@ -1681,7 +1669,6 @@ BEMProblem<dim>::parse_parameters(ParameterHandler &prm)
   enforce_laplace_linear_patch = prm.get_bool("Enforce Laplace linear patch");
 
   screened_kappa       = prm.get_double("Screened Kappa");
-  jump_coefficient = prm.get("Jump coefficient");
   helmholtz_wavenumber = prm.get_double("Helmholtz wavenumber");
 
   prm.enter_subsection("Quadrature rules");
@@ -2179,7 +2166,7 @@ BEMProblem<dim>::assemble_system()
     dirichlet_rows_imag(helmholtz ? rows.size() : 0,
                         Vector<double>(fe->dofs_per_cell));
   // The row sums of the double layer of the Laplace kernel with the same
-  // rules, for the jump coefficient of the other kernels.
+  // rules, for the free coefficient of the other kernels.
   const bool          laplace_sums = kernel_type != "laplace";
   std::vector<double> laplace_row_sums(laplace_sums ? rows.size() : 0, 0.);
 
@@ -3494,32 +3481,18 @@ BEMProblem<dim>::compute_hypersingular_free_coeffs()
 
   pcout << "Done computing C_ij tensor" << endl;
 
-  // The jump coefficient of the collocation is the consistent one, set
-  // before: the row sums of the double layer of the Laplace kernel.
+  // The free coefficient alpha of collocation is set before, by
+  // set_free_coefficient(), which also writes its errors; hyp_alpha, the
+  // geometric value computed here, enters only the C_ij tensor.
   if (boundary_integral_formulation == "collocation")
-    {
-      for (types::global_dof_index i = 0; i < dh.n_dofs(); ++i)
-        if (this_cpu_set.is_element(i))
-          {
-            AssertThrow(std::isfinite(alpha(i)),
-                        ExcMessage("Non-finite integral alpha."));
-            AssertThrow(std::isfinite(hyp_alpha(i)),
-                        ExcMessage("Non-finite geometric alpha."));
-          }
-
-      TrilinosWrappers::MPI::Vector error(hyp_alpha);
-      error.sadd(-1.0, alpha);
-
-      pcout << "Alpha abs error: " << error.l2_norm() << endl;
-      pcout << "Alpha rel error: " << error.l2_norm() / alpha.l2_norm() << endl;
-      pcout << "Alpha maximum error: " << error.linfty_norm() << endl;
-      if (fe->degree > 1)
-        pcout << "  (diagnostic geometric discrepancy; the consistent "
-                 "row-sum alpha is retained)"
-              << endl;
-    }
-  else
-    pcout << "Galerkin jump term uses the consistent 0.5 mass matrix" << endl;
+    for (types::global_dof_index i = 0; i < dh.n_dofs(); ++i)
+      if (this_cpu_set.is_element(i))
+        {
+          AssertThrow(std::isfinite(alpha(i)),
+                      ExcMessage("Non-finite free coefficient alpha."));
+          AssertThrow(std::isfinite(hyp_alpha(i)),
+                      ExcMessage("Non-finite geometric alpha."));
+        }
 
   // Calculating second free term as in Mantic et al. paper
   // Existence and evaluation of the two free terms in the hypersingular
@@ -3642,7 +3615,7 @@ BEMProblem<dim>::apply_domain_to_alpha()
       alpha.compress(VectorOperation::insert);
     }
   const double mean = alpha.mean_value();
-  pcout << "  Jump coefficient alpha: mean " << mean << " ("
+  pcout << "  Free coefficient alpha: mean " << mean << " ("
         << (comp_dom.unbounded_domain ? "unbounded" : "bounded") << " domain)"
         << std::endl;
   if (std::abs(mean - 0.5) > 0.25)
@@ -3652,72 +3625,74 @@ BEMProblem<dim>::apply_domain_to_alpha()
 }
 
 
-// Compute the free coefficients for the Screened Poisson problem
+// The free coefficient of collocation: Mantic's solid angle, compared with
+// the alpha that the integrals of the kernel give.
 template <int dim>
 void
-BEMProblem<dim>::apply_jump_coefficient_choice()
+BEMProblem<dim>::set_free_coefficient()
 {
-  // On entry alpha holds the row sums (plus one for an unbounded domain).
-  if (jump_coefficient == "row_sums")
+  // On entry alpha holds the row sums of the double layer of the Laplace
+  // kernel (plus one for an unbounded domain). The alpha of the integrals,
+  // which the comparison is made with, is that of the kernel in use: these
+  // row sums for the Laplace kernel, the alpha that makes the exact
+  // solution prod_d cosh(a_d x_d) satisfy the discrete equation for the
+  // screened one. The Helmholtz kernel keeps the Laplace row sums.
+  std::string integral_name = "row sums of the Laplace double layer";
+  if (kernel_type == "screened")
     {
-      pcout << "  Jump coefficient from the row sums of the "
-            << (kernel_type == "laplace" ? "" : "Laplace ")
-            << "double layer" << std::endl;
-      return;
-    }
-  if (jump_coefficient == "screened_function")
-    {
-      AssertThrow(kernel_type == "screened",
-                  ExcMessage("Jump coefficient = screened_function needs "
-                             "Kernel type = screened."));
       compute_alpha(screened_kappa);
       apply_domain_to_alpha();
-      pcout << "  Jump coefficient from the exact screened solution "
-               "prod_d cosh(a_d x_d)"
-            << std::endl;
-      return;
+      integral_name = "screened kernel on the exact solution prod_d "
+                      "cosh(a_d x_d)";
     }
+  const TrilinosWrappers::MPI::Vector integral(alpha);
+  const unsigned int fallbacks = compute_mantic_alpha(integral);
 
-  // Mantic's formula. The row sums are kept to measure the quadrature error
-  // of the double layer: on a constant the row sums would equal the solid
-  // angle if the integrals were exact.
-  const TrilinosWrappers::MPI::Vector row_sums(alpha);
-  const unsigned int                  fallbacks = compute_mantic_alpha(row_sums);
-  // The comparison skips the hanging nodes: their alpha is interpolated
-  // from the master nodes and their equation is replaced by the constraint,
-  // so neither value is used there.
+  // The errors of the alpha of the integrals against Mantic's, in the l1
+  // and l2 norms of the vector of the nodal values, absolute and relative
+  // to the same norm of Mantic's alpha, and the largest. The hanging nodes
+  // are skipped: their alpha is interpolated from the master nodes and
+  // their equation is replaced by the constraint, so neither value is used
+  // there.
   AffineConstraints<double> hanging;
   if (exact_geometry)
     ExactGeometry::make_mapping_hanging_node_constraints(*mapping, dh, hanging);
   else
     DoFTools::make_hanging_node_constraints(dh, hanging);
   hanging.close();
-  double       largest = 0, mean = 0;
-  unsigned int compared = 0;
+  double error_l1 = 0, error_l2 = 0, error_max = 0, alpha_l1 = 0,
+         alpha_l2 = 0;
   for (const auto i : this_cpu_set)
     if (!hanging.is_constrained(i))
       {
-        const double d = std::abs(alpha[i] - row_sums[i]);
-        largest        = std::max(largest, d);
-        mean += d;
-        ++compared;
+        const double e = std::abs(integral[i] - alpha[i]);
+        error_l1 += e;
+        error_l2 += e * e;
+        error_max = std::max(error_max, e);
+        alpha_l1 += std::abs(alpha[i]);
+        alpha_l2 += alpha[i] * alpha[i];
       }
-  largest  = Utilities::MPI::max(largest, mpi_communicator);
-  compared = Utilities::MPI::sum(compared, mpi_communicator);
-  mean     = Utilities::MPI::sum(mean, mpi_communicator) / compared;
-  pcout << "  Jump coefficient from Mantic's formula: mean "
+  error_l1  = Utilities::MPI::sum(error_l1, mpi_communicator);
+  error_l2  = std::sqrt(Utilities::MPI::sum(error_l2, mpi_communicator));
+  error_max = Utilities::MPI::max(error_max, mpi_communicator);
+  alpha_l1  = Utilities::MPI::sum(alpha_l1, mpi_communicator);
+  alpha_l2  = std::sqrt(Utilities::MPI::sum(alpha_l2, mpi_communicator));
+  pcout << "  Free coefficient from Mantic's formula: mean "
         << alpha.mean_value() << std::endl
-        << "  Row sums minus Mantic (quadrature error of the double layer, "
-           "hanging nodes excluded): largest "
-        << largest << ", mean " << mean << std::endl;
-  if (largest > 0.5)
+        << "  Error of the alpha of the integrals (" << integral_name
+        << ") against Mantic's, hanging nodes excluded:" << std::endl
+        << "    l1 norm " << error_l1 << " (relative " << error_l1 / alpha_l1
+        << "), l2 norm " << error_l2 << " (relative " << error_l2 / alpha_l2
+        << "), largest " << error_max << std::endl;
+  if (error_max > 0.5)
     pcout << "  WARNING: a difference near 1 means that the Unbounded domain "
              "parameter (ComputationalDomain) is wrong."
           << std::endl;
   if (fallbacks > 0)
     pcout << "  WARNING: " << fallbacks
           << " degrees of freedom that are not hanging nodes have cells that "
-             "do not close around them (open edges); they keep the row sums"
+             "do not close around them (open edges); they keep the alpha of "
+             "the integrals"
           << std::endl;
 }
 
@@ -4643,7 +4618,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
     {
       compute_alpha();
       if (boundary_integral_formulation != "galerkin")
-        apply_jump_coefficient_choice();
+        set_free_coefficient();
 
       if (enforce_laplace_linear_patch && solution_method == "Direct")
         {
@@ -4718,7 +4693,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
           // as the matrix, so the errors of the rules on a constant cancel.
           alpha = laplace_alpha;
           apply_domain_to_alpha();
-          apply_jump_coefficient_choice();
+          set_free_coefficient();
         }
     }
   else
@@ -5110,7 +5085,7 @@ BEMProblem<dim>::solve_system(TrilinosWrappers::MPI::Vector       &phi,
       if (boundary_integral_formulation != "galerkin")
         {
           apply_domain_to_alpha();
-          apply_jump_coefficient_choice();
+          set_free_coefficient();
         }
     }
   if (gradient_recovery == "hypersingular")
