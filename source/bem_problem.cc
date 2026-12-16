@@ -1341,6 +1341,19 @@ BEMProblem<dim>::declare_parameters(ParameterHandler &prm)
   prm.declare_entry("Enforce Laplace linear patch", "false", Patterns::Bool());
 
   prm.declare_entry("Screened Kappa", "1.0", Patterns::Double());
+  prm.declare_entry(
+    "Free coefficient",
+    "mantic",
+    Patterns::Selection("mantic|row_sums"),
+    "How collocation computes the free coefficient alpha (Galerkin does not "
+    "use it). mantic: the angle of the domain at each node from the normals "
+    "of the cells around it (Mantic's formula), exact for the geometry of "
+    "the mesh. row_sums: minus the row sums of the double layer of the "
+    "Laplace kernel, plus one for an unbounded domain; they carry the "
+    "error of the quadrature of the double layer on a constant, so that "
+    "the discrete equation reproduces a constant exactly, which can give "
+    "smaller errors than the exact alpha. The log reports, with either "
+    "choice, the error of the alpha of the integrals against Mantic's.");
   prm.declare_entry("Helmholtz wavenumber",
                     "1.0",
                     Patterns::Double(0.),
@@ -1669,6 +1682,7 @@ BEMProblem<dim>::parse_parameters(ParameterHandler &prm)
   enforce_laplace_linear_patch = prm.get_bool("Enforce Laplace linear patch");
 
   screened_kappa       = prm.get_double("Screened Kappa");
+  free_coefficient     = prm.get("Free coefficient");
   helmholtz_wavenumber = prm.get_double("Helmholtz wavenumber");
 
   prm.enter_subsection("Quadrature rules");
@@ -3625,8 +3639,8 @@ BEMProblem<dim>::apply_domain_to_alpha()
 }
 
 
-// The free coefficient of collocation: Mantic's solid angle, compared with
-// the alpha that the integrals of the kernel give.
+// The free coefficient of collocation, by Mantic's formula or from the row
+// sums, and the error of the alpha of the integrals against Mantic's.
 template <int dim>
 void
 BEMProblem<dim>::set_free_coefficient()
@@ -3637,6 +3651,7 @@ BEMProblem<dim>::set_free_coefficient()
   // row sums for the Laplace kernel, the alpha that makes the exact
   // solution prod_d cosh(a_d x_d) satisfy the discrete equation for the
   // screened one. The Helmholtz kernel keeps the Laplace row sums.
+  const TrilinosWrappers::MPI::Vector row_sums(alpha);
   std::string integral_name = "row sums of the Laplace double layer";
   if (kernel_type == "screened")
     {
@@ -3677,7 +3692,7 @@ BEMProblem<dim>::set_free_coefficient()
   error_max = Utilities::MPI::max(error_max, mpi_communicator);
   alpha_l1  = Utilities::MPI::sum(alpha_l1, mpi_communicator);
   alpha_l2  = std::sqrt(Utilities::MPI::sum(alpha_l2, mpi_communicator));
-  pcout << "  Free coefficient from Mantic's formula: mean "
+  pcout << "  Free coefficient by Mantic's formula: mean "
         << alpha.mean_value() << std::endl
         << "  Error of the alpha of the integrals (" << integral_name
         << ") against Mantic's, hanging nodes excluded:" << std::endl
@@ -3694,6 +3709,16 @@ BEMProblem<dim>::set_free_coefficient()
              "do not close around them (open edges); they keep the alpha of "
              "the integrals"
           << std::endl;
+
+  if (free_coefficient == "row_sums")
+    {
+      alpha = row_sums;
+      pcout << "  Free coefficient used: the row sums of the "
+            << (kernel_type == "laplace" ? "" : "Laplace ")
+            << "double layer (Free coefficient = row_sums)" << std::endl;
+    }
+  else
+    pcout << "  Free coefficient used: Mantic's formula" << std::endl;
 }
 
 
@@ -3702,13 +3727,16 @@ unsigned int
 BEMProblem<dim>::compute_mantic_alpha(
   const TrilinosWrappers::MPI::Vector &fallback)
 {
-  AssertThrow(dim == 3, ExcMessage("Mantic's formula is implemented in 3d."));
+  AssertThrow(dim == 2 || dim == 3,
+              ExcMessage("Mantic's formula is implemented in 2d and 3d."));
   const Vector<double> fallback_all(fallback);
 
   // At every support point of every cell: the point, the unit normal, and
   // the directions along which the boundary of the cell leaves the point.
-  // In the reference cell these are: at a vertex, the two edges; at a point
-  // inside an edge, the two directions of that edge; inside the cell, none.
+  // In the reference cell these are: at a vertex, the edges that meet there
+  // (two in 3d; in 2d, where the cells are segments, the segment itself);
+  // in 3d at a point inside an edge, the two directions of that edge;
+  // inside the cell, none.
   // The Jacobian maps them to the surface. The normals of the mesh point out
   // of the domain, the same convention as the double layer.
   const std::vector<Point<dim - 1>> &unit_points =
@@ -3752,7 +3780,7 @@ BEMProblem<dim>::compute_mantic_alpha(
                free)
               .push_back(d);
           std::vector<Tensor<1, dim - 1>> reference_directions;
-          if (bounded.size() == 2)
+          if (bounded.size() == dim - 1)
             // a vertex: along each axis, towards the inside of the cell
             for (const unsigned int d : bounded)
               {
@@ -3760,7 +3788,7 @@ BEMProblem<dim>::compute_mantic_alpha(
                 t[d] = unit_points[q][d] < 0.5 ? 1. : -1.;
                 reference_directions.push_back(t);
               }
-          else if (bounded.size() == 1)
+          else if (dim == 3 && bounded.size() == 1)
             // inside an edge: both ways along the edge
             for (const double sign : {1., -1.})
               {
@@ -3804,6 +3832,42 @@ BEMProblem<dim>::compute_mantic_alpha(
         for (const auto &corner : corners_of[j])
           corners.push_back(&corner);
       const Point<dim> x = corners.front()->point;
+
+      // In 2d the boundary is a curve. Inside a cell alpha is 1/2; at a
+      // vertex two segments meet, and the angle of the domain is
+      // theta = pi - s phi, where phi is the angle between the normals of
+      // the two segments and s = +1 if the vertex is convex seen from the
+      // domain, -1 if it is concave; alpha = theta / (2 pi). A vertex with
+      // one segment (an open end) or more than two keeps the fallback.
+      if (dim == 2)
+        {
+          std::vector<const CellCorner *> at_vertex;
+          for (const auto *corner : corners)
+            if (!corner->boundary_directions.empty())
+              at_vertex.push_back(corner);
+          if (at_vertex.empty())
+            alpha[i] = 0.5;
+          else if (at_vertex.size() == 2)
+            {
+              const CellCorner &a     = *at_vertex[0];
+              const CellCorner &b     = *at_vertex[1];
+              const double      angle =
+                std::acos(clamp_to_unit_interval(a.normal * b.normal));
+              // The vertex is convex when each segment lies on the inner
+              // side of the line of the other, opposite to its normal.
+              const double side =
+                (centre[b.cell] - x) * a.normal + (centre[a.cell] - x) * b.normal;
+              const double theta =
+                numbers::PI - (side <= 0 ? 1. : -1.) * angle;
+              alpha[i] = theta / (2 * numbers::PI);
+            }
+          else
+            {
+              alpha[i] = fallback_all[i];
+              ++fallbacks;
+            }
+          continue;
+        }
 
       // Every boundary direction of every corner. On a closed surface each
       // edge leaving the node is seen by two cells, along nearly the same

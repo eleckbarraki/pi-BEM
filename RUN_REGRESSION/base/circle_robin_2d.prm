@@ -4,6 +4,7 @@
 # refinements. The Robin coefficients a; b; g have three entries in 2D too.
 
 subsection BEMProblem<2>
+  set Free coefficient = row_sums  # mantic (default) | row_sums: the row sums reproduce a constant exactly and give smaller errors here
   set Solution method = Direct
 end
 

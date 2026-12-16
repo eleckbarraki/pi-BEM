@@ -313,30 +313,36 @@ public:
   void
   apply_domain_to_alpha();
 
-  /// Sets the free coefficient alpha of collocation to Mantic's solid
-  /// angle (compute_mantic_alpha()). On entry alpha holds the row sums of
-  /// the Laplace double layer. It writes to the log the error, in the l1
-  /// and l2 norms and the largest, of the alpha that the integrals of the
-  /// kernel in use give against Mantic's: the Laplace row sums for the
-  /// Laplace kernel (and the Helmholtz one), compute_alpha(kappa) for the
-  /// screened kernel. That error measures the quadrature error of the
-  /// double layer.
+  /// Sets the free coefficient alpha of collocation as chosen by the Free
+  /// coefficient parameter: Mantic's angle of the domain
+  /// (compute_mantic_alpha(), the default) or the row sums of the Laplace
+  /// double layer, which alpha holds on entry. With either choice it writes
+  /// to the log the error, in the l1 and l2 norms and the largest, of the
+  /// alpha that the integrals of the kernel in use give against Mantic's:
+  /// the Laplace row sums for the Laplace kernel (and the Helmholtz one),
+  /// compute_alpha(kappa) for the screened kernel. That error measures the
+  /// quadrature error of the double layer.
   void
   set_free_coefficient();
 
-  /// Sets alpha at every node to the solid angle of the domain there,
-  /// divided by 4 pi, with Mantic's formula:
+  /// Sets alpha at every node to the angle of the domain there divided by
+  /// the full angle, with Mantic's formula. In 3d, the solid angle divided
+  /// by 4 pi:
   ///   Omega = 2 pi - sum over the edges at the vertex of s_e * theta_e,
   /// where theta_e is the angle between the normals of the two cells that
   /// share edge e, and s_e = +1 if the edge is convex seen from the domain,
-  /// -1 if it is concave. The normals must point out of the domain. It
-  /// works for any element degree: at a node inside an edge the formula
-  /// gives the dihedral angle, inside a cell 0.5. The cells around a node
-  /// are those of the node and of its double nodes (double_nodes_set).
-  /// Hanging nodes take the value interpolated from their master nodes,
-  /// after all the other nodes have their value. Any other node whose cells
-  /// do not close around it (an edge with a single cell) keeps the value of
-  /// fallback. Returns the number of such degrees of freedom.
+  /// -1 if it is concave. In 2d, the plane angle divided by 2 pi:
+  ///   theta = pi - s * phi,
+  /// where phi is the angle between the normals of the two segments that
+  /// meet at the vertex, with the same sign s. The normals must point out
+  /// of the domain. It works for any element degree: at a node inside an
+  /// edge (3d) the formula gives the dihedral angle, inside a cell 0.5. The
+  /// cells around a node are those of the node and of its double nodes
+  /// (double_nodes_set). Hanging nodes take the value interpolated from
+  /// their master nodes, after all the other nodes have their value. Any
+  /// other node whose cells do not close around it (an edge with a single
+  /// cell in 3d, a vertex without exactly two segments in 2d) keeps the
+  /// value of fallback. Returns the number of such degrees of freedom.
   unsigned int
   compute_mantic_alpha(const TrilinosWrappers::MPI::Vector &fallback);
 
@@ -1179,6 +1185,9 @@ public:
 
 
   std::string kernel_type;
+  /// How collocation computes the free coefficient alpha: mantic |
+  /// row_sums.
+  std::string free_coefficient = "mantic";
 
   std::string dirichlet_rhs_treatment;
 

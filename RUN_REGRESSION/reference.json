@@ -3,7 +3,7 @@
   "cavity_bem_error": "7.44625e-06",
   "cavity_normalised_error": "0.00487338",
   "kelvin_peak": "0.00209667",
-  "kelvin_peak_normalised": "-0.00461168",
+  "kelvin_peak_normalised": "-0.00461179",
   "matched_error": "0.00395961"
  },
  "collocation_q1": {
@@ -60,8 +60,8 @@
   "best_ratio": "1.05373",
   "flux": "0.00333152",
   "gradient": "0.0189805",
-  "iterations": "53",
-  "rhs_norm": "0.9950078641281711"
+  "iterations": "54",
+  "rhs_norm": "0.995007864141971"
  },
  "dg_laplace_p1": {
   "V_frobenius": "26.02570230850356",
@@ -77,8 +77,8 @@
   "best_ratio": "1.08392",
   "flux": "0.0135441",
   "gradient": "0.0801258",
-  "iterations": "70",
-  "rhs_norm": "0.8876459784747458"
+  "iterations": "71",
+  "rhs_norm": "0.8876459784891672"
  },
  "dg_screened_p2": {
   "V_frobenius": "13.3532413831403",
@@ -91,7 +91,7 @@
   "flux": "0.00242545",
   "gradient": "0.0125099",
   "iterations": "46",
-  "rhs_norm": "0.2879097330881725"
+  "rhs_norm": "0.287909733090319"
  },
  "dg_screened_p2_fmm_manufactured": {
   "flux": "0.00241083",

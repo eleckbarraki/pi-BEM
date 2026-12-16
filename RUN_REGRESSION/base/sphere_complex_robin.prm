@@ -18,6 +18,7 @@ end
 
 
 subsection BEMProblem<3>
+  set Free coefficient = row_sums  # mantic (default) | row_sums: the row sums reproduce a constant exactly and give smaller errors here
   set Continuos gradient across edges = true
   set Mapping Q Degree                = 1
   set Mapping Type                    = FE
