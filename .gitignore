@@ -13,10 +13,38 @@ amesos-failure.dat
 __pycache__/
 *.pyc
 
-# Run folders hold data and results, not code. The regression suite is
-# the exception: its script, frozen input files and reference values are
-# tracked, what a run writes is not.
+# Run folders hold data and results, not code. Of RUN, RUN_contact_detection,
+# RUN_sphere and RUN_sphere_block_gap git keeps only the parameter files and
+# the scripts that run the studies and draw the plots, not what the
+# simulations write; the other run folders are not kept. The regression
+# suite is the exception: its script, frozen input files and reference
+# values are tracked, what a run writes is not.
 /RUN*/
+!/RUN/
+!/RUN_contact_detection/
+!/RUN_sphere/
+!/RUN_sphere_block_gap/
+/RUN/**
+/RUN_contact_detection/**
+/RUN_sphere/**
+/RUN_sphere_block_gap/**
+!/RUN/**/
+!/RUN_contact_detection/**/
+!/RUN_sphere/**/
+!/RUN_sphere_block_gap/**/
+!/RUN/**/*.prm
+!/RUN_contact_detection/**/*.prm
+!/RUN_sphere/**/*.prm
+!/RUN_sphere_block_gap/**/*.prm
+!/RUN/**/*.py
+!/RUN_contact_detection/**/*.py
+!/RUN_sphere/**/*.py
+!/RUN_sphere_block_gap/**/*.py
+!/RUN/**/*.sh
+!/RUN_contact_detection/**/*.sh
+!/RUN_sphere/**/*.sh
+!/RUN_sphere_block_gap/**/*.sh
+used_parameters_bem_[23].prm
 !/RUN_REGRESSION/
 /RUN_REGRESSION/*.log
 /RUN_REGRESSION/logs/
