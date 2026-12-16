@@ -147,6 +147,36 @@ public:
   void
   rigid_motion_sweep();
 
+  /// Contact detection after the rigid motion sweep, between the moving
+  /// body (rigid) and the cells of contact_deformable_material_ids (an
+  /// elastic half-space). The touch approach of every cell of both bodies,
+  /// the further approach at which it touches the other body, comes from
+  /// dphi_dn as chosen by contact_gap_estimate: by default dphi_dn at the
+  /// last position and, after a second solve on the same mesh, with the
+  /// moving body moved back by the probe step 0.1 / kappa, the line through
+  /// the two values extrapolated to zero; or the gap of one solve by the
+  /// parallel-wall formula, with or without the curvature correction
+  /// (BEMProblem::estimate_cell_gaps()). The moving body is then pushed
+  /// further along motion_direction, by each of contact_approaches or by the
+  /// approach that gives each of contact_forces. Detection treats both
+  /// bodies in the same way: every cell whose touch approach is below the
+  /// approach is flagged. The pressure on the flagged deformable cells
+  /// solves the Signorini conditions with the Boussinesq compliance
+  /// (solve_signorini()), the gap being the touch approach minus the
+  /// approach; each flagged rigid cell takes the pressure of the deformable
+  /// cell under its centre, as the reaction. The results are compared with
+  /// Hertz for the sphere fitted to the moving body. At the last case the
+  /// deformable surface is deformed by the computed displacement and the
+  /// moving body is moved by the approach. Files: <Output file name>
+  /// _contact_detection.txt (one line per case); for every case k,
+  /// _contact_detection_<k>.csv (the cells of both bodies near the contact)
+  /// and _contact_detection_<k>.vtu (the geometry of the case, with
+  /// dphi_dn, the touch approach, the pressure and the contact flag on both
+  /// bodies); and _contact_detection.pvd, which lists the .vtu files with
+  /// the approach as time, for an animation.
+  void
+  contact_detection_study();
+
   /// The distance from a body to a rigid obstacle through the screened
   /// equation (Driver<dim>/Obstacle distance): the cells of
   /// body_material_ids are kept apart (ComputationalDomain::body_material_ids),
@@ -239,6 +269,13 @@ protected:
   double                       gap_refinement_minimum = 0;
   bool                         gap_refinement_curvature = true;
   std::set<types::material_id> gap_refinement_material_ids;
+
+  /// contact detection (contact_detection_study()): off without plane
+  /// material ids
+  std::set<types::material_id> contact_deformable_material_ids;
+  std::vector<double>          contact_approaches;
+  std::vector<double>          contact_forces;
+  std::string                  contact_gap_estimate = "linear_extrapolation";
 
   /// obstacle distance study (obstacle_distance_study()): off without
   /// body material ids

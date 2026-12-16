@@ -202,6 +202,54 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
   }
   prm.leave_subsection();
 
+  // Contact of the moving body of the rigid motion sweep with an elastic
+  // body: the gap from dphi_dn, the pressure by the Signorini conditions.
+  prm.enter_subsection("Contact detection");
+  {
+    prm.declare_entry(
+      "Deformable material ids",
+      "",
+      Patterns::List(Patterns::Integer(0)),
+      "The material ids of the elastic body that the moving body of the "
+      "Rigid motion touches. Empty: no contact detection. The contact is "
+      "computed after the last position of the Rigid motion, from "
+      "dphi_dn reaching zero on the cells of both bodies (phi = 1 on every "
+      "surface, Kernel type = screened): the contact cells are flagged in "
+      "the same way on both. For the pressure the moving body is rigid and "
+      "this one is an elastic half-space normal to the motion, with the "
+      "Young modulus and the Poisson ratio of the Contact subsection.");
+    prm.declare_entry(
+      "Approaches",
+      "",
+      Patterns::List(Patterns::Double(0)),
+      "Imposed displacements of the moving body along the Direction of the "
+      "Rigid motion, measured from its last position. The body touches the "
+      "plane once the approach exceeds the smallest gap.");
+    prm.declare_entry(
+      "Gap estimate",
+      "linear_extrapolation",
+      Patterns::Selection(
+        "linear_extrapolation|1d_approximation|curvature_correction"),
+      "How the distance at which every cell touches the other body is "
+      "obtained from dphi_dn. linear_extrapolation: a second solve with the "
+      "moving body moved back by 0.1 / kappa, and the line through the two "
+      "values of dphi_dn extrapolated to zero (the distance along the "
+      "motion). 1d_approximation: the gap of the one-dimensional solution "
+      "between parallel walls, g = (2 / kappa) artanh(dphi_dn / kappa), from "
+      "one solve (GapModel, gap_model.h). curvature_correction: the same with "
+      "the correction for the curvatures of the cell and of the facing cell "
+      "(GapModel, gap_model.h). The two "
+      "formulas give the gap normal to the surfaces. Cells farther than "
+      "1 / kappa are taken never to touch.");
+    prm.declare_entry("Forces",
+                      "",
+                      Patterns::List(Patterns::Double(0)),
+                      "Imposed forces on the moving body: for each one, the "
+                      "approach that gives this contact force is found by "
+                      "bisection. These cases follow the Approaches.");
+  }
+  prm.leave_subsection();
+
   // Frictionless contact of the spherical body with the obstacle, against
   // Hertz: the body an elastic half-space near the contact, or the finite
   // elastic sphere by Kelvin's boundary elements.
@@ -365,6 +413,20 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
   }
   prm.leave_subsection();
 
+  prm.enter_subsection("Contact detection");
+  {
+    contact_deformable_material_ids.clear();
+    for (const auto &id :
+         Utilities::split_string_list(prm.get("Deformable material ids")))
+      contact_deformable_material_ids.insert(Utilities::string_to_int(id));
+    contact_approaches = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Approaches")));
+    contact_forces = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Forces")));
+    contact_gap_estimate = prm.get("Gap estimate");
+  }
+  prm.leave_subsection();
+
   prm.enter_subsection("Contact");
   {
     contact_indentations = Utilities::string_to_double(
@@ -470,7 +532,11 @@ Driver<dim>::run()
     if (!body_material_ids.empty())
       obstacle_distance_study();
     else if (!motion_displacements.empty())
-      rigid_motion_sweep();
+      {
+        rigid_motion_sweep();
+        if (!contact_deformable_material_ids.empty())
+          contact_detection_study();
+      }
     else
       {
         // Adaptive refinement keeps the near-field blocks of the pairs of cells
@@ -717,6 +783,685 @@ Driver<dim>::rigid_motion_sweep()
             table << " nan nan nan nan nan";
           table << ' ' << steps << std::endl;
         }
+    }
+}
+
+template <int dim>
+void
+Driver<dim>::contact_detection_study()
+{
+  if constexpr (dim != 3)
+    AssertThrow(false, ExcMessage("The contact detection is 3d only."));
+  else
+    {
+      AssertThrow(!contact_approaches.empty() || !contact_forces.empty(),
+                  ExcMessage("Contact detection: give Approaches or Forces."));
+      AssertThrow(young_modulus > 0 && poisson_ratio < 0.5,
+                  ExcMessage("Contact detection: the Young modulus must be "
+                             "positive and the Poisson ratio below 0.5."));
+      const std::string &name = boundary_conditions.output_file_name;
+      auto              &tria = computational_domain.tria;
+      constexpr double   infinity = std::numeric_limits<double>::infinity();
+      const auto        &rigid      = moving_material_ids;
+      const auto        &deformable = contact_deformable_material_ids;
+      std::set<types::material_id> both(rigid);
+      both.insert(deformable.begin(), deformable.end());
+
+      // The normal of the deformable surface points against the motion of
+      // the rigid body. The two tangents are its coordinates, in which the
+      // half-space model works.
+      const Tensor<1, 3> direction = motion_direction / motion_direction.norm();
+      const Tensor<1, 3> normal    = -direction;
+      Tensor<1, 3>       first;
+      first[std::abs(normal[0]) < 0.9 ? 0 : 1] = 1;
+      first -= (first * normal) * normal;
+      first /= first.norm();
+      const Tensor<1, 3> second = cross_product_3d(normal, first);
+
+      // 1. dphi_dn at the centre of every cell at the last position, and
+      //    the touch approach of every cell (the further approach at which
+      //    the cell touches the other body) by one of three estimates:
+      //    - linear_extrapolation: a second solve on the same mesh with the
+      //      rigid body moved back by the probe step; the line through the
+      //      two values of dphi_dn gives the approach at which dphi_dn
+      //      reaches zero. The step is a tenth of the screening length
+      //      1 / kappa: dphi_dn = kappa tanh(kappa g / 2) is then close to
+      //      linear between the two positions, and the difference of the
+      //      two values is still large against the errors of the solution.
+      //      This is the distance along the motion.
+      //    - 1d_approximation: the gap of the one-dimensional solution
+      //      between parallel walls, g = (2 / kappa) artanh(dphi_dn / kappa),
+      //      from the one solve.
+      //    - curvature_correction: g from GapModel with the curvatures of the
+      //      cell and of the facing cell (BEMProblem::estimate_cell_gaps()).
+      //    The two formulas give the gap normal to the surfaces, which is
+      //    taken as the distance along the motion.
+      const double contact_probe_step = 0.1 / bem_problem.screened_kappa;
+      const bool   extrapolate        = contact_gap_estimate == "linear_extrapolation";
+      const std::vector<double> flux_here =
+        bem_problem.cell_centre_values(boundary_conditions.get_dphi_dn(0));
+      std::vector<double> flux_back(flux_here.size(),
+                                    std::numeric_limits<double>::quiet_NaN());
+      std::vector<double> touch_by_formula;
+      if (extrapolate)
+        {
+          pcout << "\n  Contact detection: the rigid body moves back by "
+                << contact_probe_step << " for a second solve on the same mesh"
+                << std::endl;
+          computational_domain.translate_cells(rigid,
+                                               -contact_probe_step * direction);
+          bem_problem.geometry_changed();
+          {
+            Teuchos::TimeMonitor LocalTimer(*SolveTime);
+            bem_problem.reinit();
+            MPI_Barrier(MPI_COMM_WORLD);
+            solve_components();
+          }
+          flux_back =
+            bem_problem.cell_centre_values(boundary_conditions.get_dphi_dn(0));
+          computational_domain.translate_cells(rigid,
+                                               contact_probe_step * direction);
+          bem_problem.geometry_changed();
+        }
+      else
+        {
+          const auto gaps = bem_problem.estimate_cell_gaps(
+            boundary_conditions.get_dphi_dn(0),
+            both,
+            contact_gap_estimate == "curvature_correction");
+          touch_by_formula.resize(gaps.size());
+          for (unsigned int i = 0; i < gaps.size(); ++i)
+            touch_by_formula[i] = gaps[i].gap;
+        }
+
+      // 2. The cells of both bodies, described in the same way. With the
+      //    linear extrapolation, a cell whose dphi_dn does not decrease as
+      //    the body approaches never touches.
+      struct ContactCell
+      {
+        unsigned int index;  // active cell index
+        bool         is_deformable;
+        Point<3>     centre;
+        double       flux, flux_back;  // dphi_dn here and moved back
+        double       touch;            // approach at which dphi_dn = 0
+        double       area;
+        double       projected_area;  // on the plane normal to the motion
+        // The bounding rectangle and the centre in the coordinates of the
+        // deformable surface, for its compliance.
+        double x1, x2, y1, y2, x, y;
+        bool   normal_to_motion;
+      };
+      std::vector<ContactCell> cells;
+      for (const auto &cell : tria.active_cell_iterators())
+        {
+          if (both.count(cell->material_id()) == 0)
+            continue;
+          ContactCell c;
+          c.index         = cell->active_cell_index();
+          c.is_deformable = deformable.count(cell->material_id()) > 0;
+          c.centre        = cell->center();
+          c.flux          = flux_here[c.index];
+          c.flux_back     = flux_back[c.index];
+          if (extrapolate)
+            c.touch = c.flux_back > c.flux ? c.flux * contact_probe_step /
+                                               (c.flux_back - c.flux) :
+                                             infinity;
+          else
+            c.touch = touch_by_formula[c.index];
+          // Beyond the screening length 1 / kappa dphi_dn is close to kappa
+          // and hardly changes: the extrapolated line is not reliable there
+          // (and far cells, where the change is at the level of the errors
+          // of the solution, get arbitrary values). Such cells are taken
+          // never to touch, with every estimate.
+          if (c.touch > 1 / bem_problem.screened_kappa)
+            c.touch = infinity;
+          c.area          = cell->measure();
+          // Half the cross product of the diagonals is the vector area of a
+          // flat quadrilateral.
+          c.projected_area =
+            std::abs(cross_product_3d(cell->vertex(3) - cell->vertex(0),
+                                      cell->vertex(2) - cell->vertex(1)) *
+                     direction) /
+            2;
+          c.x1 = c.y1 = infinity;
+          c.x2 = c.y2        = -infinity;
+          c.normal_to_motion = true;
+          for (const unsigned int v : cell->vertex_indices())
+            {
+              const Tensor<1, 3> r = cell->vertex(v) - Point<3>();
+              c.x1                 = std::min(c.x1, r * first);
+              c.x2                 = std::max(c.x2, r * first);
+              c.y1                 = std::min(c.y1, r * second);
+              c.y2                 = std::max(c.y2, r * second);
+              c.normal_to_motion =
+                c.normal_to_motion &&
+                std::abs((cell->vertex(v) - c.centre) * normal) <
+                  1e-8 * cell->diameter();
+            }
+          c.x = (c.centre - Point<3>()) * first;
+          c.y = (c.centre - Point<3>()) * second;
+          cells.push_back(c);
+        }
+
+      // The first touch: the smallest touch approach, over both bodies.
+      double       first_touch = infinity;
+      unsigned int first_cell  = 0;
+      for (unsigned int i = 0; i < cells.size(); ++i)
+        if (cells[i].touch < first_touch)
+          {
+            first_touch = cells[i].touch;
+            first_cell  = i;
+          }
+      AssertThrow(std::isfinite(first_touch),
+                  ExcMessage("Contact detection: dphi_dn decreases nowhere "
+                             "as the bodies approach."));
+
+      // The rigid body as a sphere, from the vertices of its cells, and the
+      // deformable surface as the plane through its cell that touches first:
+      // the exact touch approaches that the detection is compared with.
+      // The least-squares fit of |x|^2 = 2 c . x + (R^2 - |c|^2) is linear in
+      // c and in the last term, and does not depend on how the vertices are
+      // distributed.
+      Point<3> body_centre;
+      double   body_radius = 0;
+      {
+        FullMatrix<double> normal_matrix(4, 4);
+        Vector<double>     right_hand_side(4), solution(4);
+        std::vector<char>  seen(tria.n_vertices(), 0);
+        for (const auto &cell : tria.cell_iterators())
+          if (rigid.count(cell->material_id()))
+            for (const unsigned int v : cell->vertex_indices())
+              if (!seen[cell->vertex_index(v)])
+                {
+                  seen[cell->vertex_index(v)] = 1;
+                  const Point<3>               &x = cell->vertex(v);
+                  const std::array<double, 4> row{
+                    {2 * x[0], 2 * x[1], 2 * x[2], 1.}};
+                  for (unsigned int i = 0; i < 4; ++i)
+                    {
+                      for (unsigned int j = 0; j < 4; ++j)
+                        normal_matrix(i, j) += row[i] * row[j];
+                      right_hand_side(i) += row[i] * x.norm_square();
+                    }
+                }
+        normal_matrix.gauss_jordan();
+        normal_matrix.vmult(solution, right_hand_side);
+        body_centre = Point<3>(solution(0), solution(1), solution(2));
+        body_radius =
+          std::sqrt(solution(3) + (body_centre - Point<3>()).norm_square());
+      }
+      double level = 0, level_touch = infinity;
+      for (const auto &c : cells)
+        if (c.is_deformable && c.normal_to_motion && c.touch < level_touch)
+          {
+            level_touch = c.touch;
+            level       = (c.centre - Point<3>()) * normal;
+          }
+      AssertThrow(level_touch < infinity,
+                  ExcMessage("Contact detection: no cell of the deformable "
+                             "body normal to the motion comes closer."));
+      // The exact touch approach of a cell, along the motion: from a
+      // deformable cell the distance to the sphere, from a rigid cell the
+      // distance to the plane.
+      const auto exact_touch = [&](const ContactCell &c) {
+        if (!c.is_deformable)
+          return (c.centre - Point<3>()) * normal - level;
+        const Tensor<1, 3> r       = body_centre - c.centre;
+        const double       along   = r * normal;
+        const double       lateral = (r - along * normal).norm_square();
+        return lateral < body_radius * body_radius ?
+                 along - std::sqrt(body_radius * body_radius - lateral) :
+                 infinity;
+      };
+
+      // Hertz: a rigid sphere of radius R on an elastic half-space, pushed
+      // by the indentation d beyond the first touch:
+      // F = 4/3 E* sqrt(R) d^(3/2), a = sqrt(R d), p0 = 3 F / (2 pi a^2).
+      // R is the radius of the fitted sphere.
+      const double modulus = young_modulus / (1 - poisson_ratio * poisson_ratio);
+      const double hertz_R = body_radius;
+      const auto   hertz_indentation = [&](const double force) {
+        return std::pow(3 * force / (4 * modulus * std::sqrt(hertz_R)), 2. / 3);
+      };
+
+      unsigned int n_rigid = 0;
+      for (const auto &c : cells)
+        n_rigid += !c.is_deformable;
+      pcout << "\n==================== Contact detection ===================="
+            << "\n  " << cells.size() << " cells: " << n_rigid
+            << " of the rigid body, " << cells.size() - n_rigid
+            << " of the deformable one"
+            << "\n  gap estimate: " << contact_gap_estimate
+            << "\n  first touch at the approach " << first_touch << ", at "
+            << cells[first_cell].centre << " (on the "
+            << (cells[first_cell].is_deformable ? "deformable" : "rigid")
+            << " body, dphi_dn " << cells[first_cell].flux << " here and "
+            << cells[first_cell].flux_back << " moved back); exact "
+            << exact_touch(cells[first_cell])
+            << "\n  the vertices of the rigid body fit a sphere of radius "
+            << body_radius << " centred at " << body_centre
+            << "\n  effective modulus E / (1 - nu^2) = " << modulus
+            << std::endl;
+
+      // 3. The Boussinesq compliance of the deformable body: the
+      //    displacement into it at (x, y) under a unit pressure on cell j is
+      //    the integral of 1 / r over the cell divided by pi E*.
+      const auto compliance =
+        [&](const double x, const double y, const ContactCell &j) {
+          return HalfSpaceContact::rectangle_integral(j.x1 - x,
+                                                      j.x2 - x,
+                                                      j.y1 - y,
+                                                      j.y2 - y) /
+                 (numbers::PI * modulus);
+        };
+      struct Contact
+      {
+        // Positions in cells of the flagged deformable cells, the unknowns
+        // of the Signorini problem; the pressure of every cell of cells.
+        std::vector<unsigned int>  candidates;
+        std::vector<double>        pressure;
+        HalfSpaceContact::Solution solution;
+        unsigned int               flagged_rigid = 0, flagged_deformable = 0;
+        unsigned int               tilted        = 0;
+      };
+      // Detection, the same on both bodies: at the approach delta, every
+      // cell whose touch approach is below delta is flagged. The pressure
+      // on the flagged deformable cells solves the Signorini conditions,
+      // with the gap touch - delta along the motion; each flagged rigid
+      // cell takes the pressure of the deformable cell under its centre, as
+      // the reaction.
+      const auto solve_contact = [&](const double approach) {
+        Contact contact;
+        contact.pressure.assign(cells.size(), 0.);
+        for (unsigned int i = 0; i < cells.size(); ++i)
+          if (cells[i].touch < approach)
+            {
+              if (!cells[i].is_deformable)
+                ++contact.flagged_rigid;
+              else
+                {
+                  ++contact.flagged_deformable;
+                  if (cells[i].normal_to_motion)
+                    contact.candidates.push_back(i);
+                  else
+                    ++contact.tilted;
+                }
+            }
+        const unsigned int  n = contact.candidates.size();
+        std::vector<double> gap0(n), area(n);
+        for (unsigned int a = 0; a < n; ++a)
+          {
+            const ContactCell &c = cells[contact.candidates[a]];
+            gap0[a]              = c.touch - approach;
+            area[a]              = (c.x2 - c.x1) * (c.y2 - c.y1);
+          }
+        if (n > 0)
+          contact.solution = solve_signorini(
+            [&](const unsigned int a, const unsigned int b) {
+              const ContactCell &i = cells[contact.candidates[a]];
+              return compliance(i.x, i.y, cells[contact.candidates[b]]);
+            },
+            gap0,
+            area,
+            false);
+        else
+          contact.solution.converged = true;
+        for (unsigned int a = 0; a < n; ++a)
+          contact.pressure[contact.candidates[a]] =
+            contact.solution.pressure[a];
+        for (unsigned int i = 0; i < cells.size(); ++i)
+          if (!cells[i].is_deformable && cells[i].touch < approach)
+            for (const unsigned int j : contact.candidates)
+              if (cells[j].x1 <= cells[i].x && cells[i].x <= cells[j].x2 &&
+                  cells[j].y1 <= cells[i].y && cells[i].y <= cells[j].y2)
+                {
+                  contact.pressure[i] = contact.pressure[j];
+                  break;
+                }
+        return contact;
+      };
+      // The displacement into the deformable body at (x, y).
+      const auto displacement =
+        [&](const Contact &contact, const double x, const double y) {
+          double u = 0;
+          for (const unsigned int i : contact.candidates)
+            if (contact.pressure[i] > 0)
+              u += contact.pressure[i] * compliance(x, y, cells[i]);
+          return u;
+        };
+
+      // 4. The cases: the imposed approaches, then the approaches that give
+      //    the imposed forces, found by bisection.
+      std::vector<std::pair<double, double>> cases;  // approach, target force
+      for (const double a : contact_approaches)
+        cases.emplace_back(a, std::numeric_limits<double>::quiet_NaN());
+      for (const double force : contact_forces)
+        {
+          double low  = first_touch;
+          double high = first_touch + 2 * hertz_indentation(force);
+          while (solve_contact(high).solution.force < force)
+            high = first_touch + 2 * (high - first_touch);
+          for (unsigned int i = 0;
+               i < 100 && high - low > 1e-12 * (high + low);
+               ++i)
+            {
+              const double middle = (low + high) / 2;
+              (solve_contact(middle).solution.force < force ? low : high) =
+                middle;
+            }
+          cases.emplace_back((low + high) / 2, force);
+        }
+
+      std::ofstream table;
+      if (this_mpi_process == 0)
+        {
+          table.open(name + "_contact_detection.txt");
+          table << "# gap estimate " << contact_gap_estimate
+                << ", first touch approach " << first_touch
+                << ", probe step " << contact_probe_step << ", Hertz radius "
+                << hertz_R << ", E* " << modulus
+                << "\n# case approach indentation target_force force "
+                   "hertz_force contact_radius hertz_contact_radius "
+                   "peak_pressure hertz_peak_pressure flagged_rigid "
+                   "flagged_deformable contact_rigid contact_deformable "
+                   "force_on_rigid converged max_touch_error_in_contact\n"
+                << std::setprecision(10);
+        }
+      // The vertices of the undeformed configuration, and which of them
+      // move in a case: those of the rigid body, rigidly, and those of the
+      // deformable surface normal to the motion, by the displacement of the
+      // half-space.
+      const std::vector<Point<3>> undeformed = tria.get_vertices();
+      std::vector<char> rigid_vertex(tria.n_vertices(), 0),
+        surface_vertex(tria.n_vertices(), 0);
+      for (const auto &cell : tria.cell_iterators())
+        for (const unsigned int v : cell->vertex_indices())
+          {
+            const unsigned int index = cell->vertex_index(v);
+            if (rigid.count(cell->material_id()))
+              rigid_vertex[index] = 1;
+            else if (deformable.count(cell->material_id()) &&
+                     std::abs((cell->vertex(v) - Point<3>()) * normal -
+                              level) < 1e-8 * (1 + std::abs(level)))
+              surface_vertex[index] = 1;
+          }
+      // The displacement of every vertex in a case, from the undeformed
+      // configuration: the deformable surface displaced by the pressure of
+      // the case and, if move_rigid, the rigid body moved by the approach;
+      // zero elsewhere.
+      const auto vertex_displacements = [&](const Contact &contact,
+                                            const double   approach,
+                                            const bool     move_rigid) {
+        std::vector<Tensor<1, 3>> u(tria.n_vertices());
+        for (unsigned int index = 0; index < tria.n_vertices(); ++index)
+          if (rigid_vertex[index] && move_rigid)
+            u[index] = approach * direction;
+          else if (surface_vertex[index])
+            {
+              const Point<3> &p = undeformed[index];
+              u[index]          = -displacement(contact,
+                                       (p - Point<3>()) * first,
+                                       (p - Point<3>()) * second) *
+                         normal;
+            }
+        return u;
+      };
+      // Put the vertices where they are in a case, starting from the
+      // undeformed configuration. Returns the largest displacement of the
+      // deformable surface.
+      const auto place_vertices = [&](const Contact &contact,
+                                      const double   approach,
+                                      const bool     move_rigid) {
+        const std::vector<Tensor<1, 3>> u =
+          vertex_displacements(contact, approach, move_rigid);
+        double            largest = 0;
+        std::vector<char> done(tria.n_vertices(), 0);
+        for (const auto &cell : tria.cell_iterators())
+          for (const unsigned int v : cell->vertex_indices())
+            {
+              const unsigned int index = cell->vertex_index(v);
+              if (done[index])
+                continue;
+              done[index]     = 1;
+              cell->vertex(v) = undeformed[index] + u[index];
+              if (surface_vertex[index])
+                largest = std::max(largest, u[index].norm());
+            }
+        return largest;
+      };
+      // One file per case, on the undeformed geometry. Cell data, on both
+      // bodies: dphi_dn of the undeformed configuration, the estimated distance
+      // (the touch approach: the distance from the other body along the
+      // motion, estimated from dphi_dn; -1 where the cell never touches), the pressure and the contact flag
+      // of the case (0: touch approach above the approach; 1: below, a
+      // candidate; 2: also p > 0) and the material id. Point data: the
+      // displacement of every vertex in the case (the rigid motion of the
+      // rigid body, the Boussinesq displacement of the deformable surface),
+      // for the Warp By Vector filter of ParaView, and the contact force on
+      // every vertex, a quarter of the force p A of each cell in contact
+      // around it (on the deformable body along the motion, on the rigid
+      // body the reaction). The .pvd file lists them with the approach as
+      // time, for an animation in ParaView.
+      std::vector<std::pair<double, std::string>> frames;
+      const auto write_frame = [&](const unsigned int k,
+                                   const Contact     &contact,
+                                   const double       approach) {
+        if (this_mpi_process != 0)
+          return;
+        const unsigned int n = tria.n_active_cells();
+        Vector<float>      pressure(n), flux(n), touch(n), flag(n);
+        // The material id of every cell, so that ParaView can show one body
+        // at a time with a Threshold filter.
+        Vector<float> material(n);
+        for (const auto &cell : tria.active_cell_iterators())
+          material[cell->active_cell_index()] = cell->material_id();
+        for (unsigned int i = 0; i < cells.size(); ++i)
+          {
+            const ContactCell &c = cells[i];
+            flux[c.index]        = c.flux;
+            touch[c.index]    = std::isfinite(c.touch) ? c.touch : -1.f;
+            pressure[c.index] = contact.pressure[i];
+            flag[c.index] =
+              c.touch < approach ? (contact.pressure[i] > 0 ? 2 : 1) : 0;
+          }
+        // The point data live on a vector-valued Q1 field, whose degrees of
+        // freedom are the vertices.
+        const FESystem<2, 3> fe(FE_Q<2, 3>(1), 3);
+        DoFHandler<2, 3>     dof_handler(tria);
+        dof_handler.distribute_dofs(fe);
+        Vector<double> vertex_displacement(dof_handler.n_dofs()),
+          vertex_force(dof_handler.n_dofs());
+        const std::vector<Tensor<1, 3>> u =
+          vertex_displacements(contact, approach, true);
+        std::vector<int> position(n, -1);
+        for (unsigned int i = 0; i < cells.size(); ++i)
+          position[cells[i].index] = i;
+        std::vector<char> done(dof_handler.n_dofs(), 0);
+        for (const auto &cell : dof_handler.active_cell_iterators())
+          {
+            const int    i = position[cell->active_cell_index()];
+            Tensor<1, 3> force;
+            if (i >= 0 && contact.pressure[i] > 0)
+              {
+                const ContactCell &c = cells[i];
+                force = c.is_deformable ?
+                          contact.pressure[i] * c.area * direction :
+                          contact.pressure[i] * c.projected_area * normal;
+              }
+            for (const unsigned int v : cell->vertex_indices())
+              for (unsigned int d = 0; d < 3; ++d)
+                {
+                  const types::global_dof_index dof =
+                    cell->vertex_dof_index(v, d);
+                  vertex_force[dof] += force[d] / cell->n_vertices();
+                  if (!done[dof])
+                    {
+                      done[dof]                = 1;
+                      vertex_displacement[dof] = u[cell->vertex_index(v)][d];
+                    }
+                }
+          }
+        const std::vector<DataComponentInterpretation::DataComponentInterpretation>
+          vector_field(3,
+                       DataComponentInterpretation::component_is_part_of_vector);
+        DataOut<2, 3> data_out;
+        data_out.attach_dof_handler(dof_handler);
+        data_out.add_data_vector(vertex_displacement,
+                                 std::vector<std::string>(3, "displacement"),
+                                 DataOut<2, 3>::type_dof_data,
+                                 vector_field);
+        data_out.add_data_vector(vertex_force,
+                                 std::vector<std::string>(3, "contact_force"),
+                                 DataOut<2, 3>::type_dof_data,
+                                 vector_field);
+        data_out.add_data_vector(flux, "dphi_dn", DataOut<2, 3>::type_cell_data);
+        data_out.add_data_vector(touch,
+                                 "estimated_distance",
+                                 DataOut<2, 3>::type_cell_data);
+        data_out.add_data_vector(pressure,
+                                 "pressure",
+                                 DataOut<2, 3>::type_cell_data);
+        data_out.add_data_vector(flag,
+                                 "contact_flag",
+                                 DataOut<2, 3>::type_cell_data);
+        data_out.add_data_vector(material,
+                                 "material_id",
+                                 DataOut<2, 3>::type_cell_data);
+        data_out.build_patches();
+        const std::string file =
+          name + "_contact_detection_" + Utilities::int_to_string(k, 2) +
+          ".vtu";
+        std::ofstream vtu(file);
+        data_out.write_vtu(vtu);
+        frames.emplace_back(approach, file);
+      };
+
+      Contact last;
+      for (unsigned int k = 0; k < cases.size(); ++k)
+        {
+          const auto [approach, target] = cases[k];
+          Contact      contact          = solve_contact(approach);
+          const auto  &solution         = contact.solution;
+          const double indentation      = approach - first_touch;
+          const double hertz_force =
+            indentation > 0 ? 4. / 3 * modulus * std::sqrt(hertz_R) *
+                                std::pow(indentation, 1.5) :
+                              0.;
+          const double hertz_a =
+            indentation > 0 ? std::sqrt(hertz_R * indentation) : 0.;
+          const double radius = std::sqrt(solution.contact_area / numbers::PI);
+          const double hertz_peak =
+            hertz_a > 0 ? 1.5 * hertz_force / (numbers::PI * hertz_a * hertz_a) :
+                          0.;
+          // On both bodies: the cells in contact and the error of their
+          // touch approach; on the rigid one, the reaction along the motion.
+          unsigned int contact_rigid = 0, contact_deformable = 0;
+          double       touch_error = 0, force_on_rigid = 0;
+          for (unsigned int i = 0; i < cells.size(); ++i)
+            if (contact.pressure[i] > 0)
+              {
+                const ContactCell &c = cells[i];
+                (c.is_deformable ? contact_deformable : contact_rigid) += 1;
+                touch_error =
+                  std::max(touch_error, std::abs(c.touch - exact_touch(c)));
+                if (!c.is_deformable)
+                  force_on_rigid += contact.pressure[i] * c.projected_area;
+              }
+          pcout << "\n  --- case " << k << ": approach " << approach
+                << ", indentation beyond the first touch " << indentation;
+          if (!std::isnan(target))
+            pcout << ", imposed force " << target;
+          pcout << " ---"
+                << "\n    flagged cells (touch approach < approach): "
+                << contact.flagged_rigid << " of the rigid body, "
+                << contact.flagged_deformable << " of the deformable one"
+                << "\n    in contact (p > 0): " << contact_rigid
+                << " of the rigid body, " << contact_deformable
+                << " of the deformable one; Signorini "
+                << (solution.converged ? "converged" : "NOT converged")
+                << " in " << solution.iterations << " iterations"
+                << "\n    force on the deformable body " << solution.force
+                << ", reaction on the rigid body " << force_on_rigid
+                << ", Hertz " << hertz_force
+                << "\n    contact radius sqrt(area / pi) " << radius
+                << ", Hertz " << hertz_a << "\n    peak pressure "
+                << solution.peak_pressure << ", Hertz " << hertz_peak
+                << "\n    largest error of the touch approach on the cells in "
+                   "contact "
+                << touch_error << std::endl;
+          if (contact.tilted > 0)
+            pcout << "    Warning: " << contact.tilted
+                  << " flagged deformable cells are not normal to the "
+                     "motion and carry no pressure."
+                  << std::endl;
+          if (this_mpi_process == 0)
+            {
+              table << k << ' ' << approach << ' ' << indentation << ' '
+                    << target << ' ' << solution.force << ' ' << hertz_force
+                    << ' ' << radius << ' ' << hertz_a << ' '
+                    << solution.peak_pressure << ' ' << hertz_peak << ' '
+                    << contact.flagged_rigid << ' '
+                    << contact.flagged_deformable << ' ' << contact_rigid
+                    << ' ' << contact_deformable << ' ' << force_on_rigid
+                    << ' ' << solution.converged << ' ' << touch_error
+                    << std::endl;
+              // The cells of both bodies near the contact.
+              std::ofstream csv(name + "_contact_detection_" +
+                                Utilities::int_to_string(k, 2) + ".csv");
+              csv << "x,y,z,deformable,dphi_dn,dphi_dn_moved_back,"
+                     "estimated_distance,exact_distance,pressure,"
+                     "displacement\n"
+                  << std::setprecision(12);
+              for (unsigned int i = 0; i < cells.size(); ++i)
+                if (cells[i].touch <
+                    first_touch + 4 * std::max(indentation, 0.))
+                  {
+                    const ContactCell &c = cells[i];
+                    csv << c.centre[0] << ',' << c.centre[1] << ','
+                        << c.centre[2] << ',' << c.is_deformable << ','
+                        << c.flux << ',' << c.flux_back << ',' << c.touch
+                        << ',' << exact_touch(c) << ',' << contact.pressure[i]
+                        << ','
+                        << (c.is_deformable ?
+                              displacement(contact, c.x, c.y) :
+                              0.)
+                        << '\n';
+                  }
+            }
+          write_frame(k, contact, approach);
+          last = std::move(contact);
+        }
+      if (this_mpi_process == 0)
+        {
+          std::ofstream pvd(name + "_contact_detection.pvd");
+          DataOutBase::write_pvd_record(pvd, frames);
+        }
+
+      // 5. Leave the mesh deformed as in the last case: the deformable
+      //    surface displaced by its pressure, and the rigid body moved by
+      //    the approach together with its manifold.
+      const double approach = cases.back().first;
+      const double largest  = place_vertices(last, approach, false);
+      computational_domain.translate_cells(rigid, approach * direction);
+      body_centre += approach * direction;
+      // The check: the deformed surface against the moved sphere. In the
+      // contact its vertices should lie on the sphere; elsewhere outside.
+      double deepest = infinity;
+      for (const auto &cell : tria.active_cell_iterators())
+        if (deformable.count(cell->material_id()))
+          for (const unsigned int v : cell->vertex_indices())
+            deepest = std::min(deepest,
+                               cell->vertex(v).distance(body_centre) -
+                                 body_radius);
+      pcout << "\n  The deformable body is deformed by the last case: "
+               "largest displacement "
+            << largest
+            << "; distance of its vertices from the moved rigid body at "
+               "least "
+            << deepest
+            << " (negative: penetration, from the error of the touch approach"
+               " and of the piecewise constant pressure)"
+            << std::endl;
     }
 }
 

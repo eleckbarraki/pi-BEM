@@ -622,6 +622,33 @@ public:
   void
   adaptive_refinement(const TrilinosWrappers::MPI::Vector &error_vector);
 
+  /// The value of a field of dh (such as dphi_dn) at the centre of every
+  /// active cell, indexed by active_cell_index(). The field is evaluated by
+  /// the finite element at the reference midpoint, so for any degree. Call
+  /// collectively: every process gets all the values.
+  std::vector<double>
+  cell_centre_values(const TrilinosWrappers::MPI::Vector &field);
+
+  /// The gap estimated on one cell from dphi_dn, and the curvatures k1 + k2
+  /// of the cell and of the facing cell used by the estimate. The gap is
+  /// infinite when no other surface is near or the cell was not estimated.
+  struct CellGap
+  {
+    double gap     = std::numeric_limits<double>::infinity();
+    double k_own   = 0;
+    double k_other = 0;
+  };
+
+  /// The gap to the nearest other surface at every active cell, indexed by
+  /// active_cell_index(), from the solution with phi = 1 on every surface
+  /// (screened kernel). Only the cells of the given material ids (all if
+  /// empty) are estimated. Steps 1 and 2 of gap_refinement() below describe
+  /// the estimate. Call collectively after a solve.
+  std::vector<CellGap>
+  estimate_cell_gaps(const TrilinosWrappers::MPI::Vector  &dphi_dn,
+                     const std::set<types::material_id> &material_ids,
+                     const bool curvature_correction = true);
+
   /// Refinement towards nearby surfaces (screened kernel, phi = 1 on every
   /// surface). For each cell of the given material ids (all if empty):
   ///  1. dphi_dn of the cell: the mean of its nodal values;

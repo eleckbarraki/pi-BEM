@@ -6252,18 +6252,34 @@ BEMProblem<dim>::adaptive_refinement(
 }
 
 template <int dim>
-unsigned int
-BEMProblem<dim>::gap_refinement(
+std::vector<double>
+BEMProblem<dim>::cell_centre_values(const TrilinosWrappers::MPI::Vector &field)
+{
+  // The whole field on every process.
+  const Vector<double>   values(field);
+  FEValues<dim - 1, dim> fe_v(*mapping, *fe, QMidpoint<dim - 1>(), update_values);
+  std::vector<double>    at_centre(1);
+  std::vector<double>    result(comp_dom.tria.n_active_cells(), 0.);
+  for (const auto &cell : dh.active_cell_iterators())
+    {
+      fe_v.reinit(cell);
+      fe_v.get_function_values(values, at_centre);
+      result[cell->active_cell_index()] = at_centre[0];
+    }
+  return result;
+}
+
+template <int dim>
+std::vector<typename BEMProblem<dim>::CellGap>
+BEMProblem<dim>::estimate_cell_gaps(
   const TrilinosWrappers::MPI::Vector  &dphi_dn,
   const std::set<types::material_id> &material_ids,
-  const double                        ratio,
-  const double                        minimum_size,
   const bool                          curvature_correction)
 {
   AssertThrow(kernel_type == "screened",
-              ExcMessage("Gap refinement needs Kernel type = screened."));
+              ExcMessage("The gap estimate needs Kernel type = screened."));
   const double kappa = screened_kappa;
-  // Whole flux on every process: all processes flag the same cells.
+  // Whole flux on every process: all processes get the same gaps.
   const Vector<double> flux(dphi_dn);
 
   // Compute the curvature of every cell: the mean of
@@ -6319,18 +6335,14 @@ BEMProblem<dim>::gap_refinement(
     return (((p - a.centre) * a.normal) >= 0 ? 1. : -1.) * a.divergence;
   };
 
+  std::vector<CellGap> gaps(comp_dom.tria.n_active_cells());
   std::vector<types::global_dof_index> dofs(fe->n_dofs_per_cell());
-  unsigned int                         marked   = 0;
-  double                               smallest = std::numeric_limits<double>::max();
-  // Cell with the smallest gap, for the log.
-  Point<dim> smallest_at;
-  double     smallest_k_own = 0, smallest_k_other = 0;
   for (const auto &cell : dh.active_cell_iterators())
     {
       if (!material_ids.empty() && material_ids.count(cell->material_id()) == 0)
         continue;
       cell->get_dof_indices(dofs);
-      double k_own = 0, k_other = 0;
+      CellGap &result = gaps[cell->active_cell_index()];
       // 1. Compute flux of the cell: mean of the nodal values (not the minimum,
       //    which vanishes at concave edges and would refine them forever).
       double value = 0;
@@ -6339,7 +6351,6 @@ BEMProblem<dim>::gap_refinement(
       value /= dofs.size();
       // 2. Compute local gap from the flux (GapModel, gap_model.h); infinite when
       //    no other surface is near.
-      double gap;
       if (curvature_correction)
         {
           const CellGeometry &own = geometry[cell->active_cell_index()];
@@ -6358,26 +6369,46 @@ BEMProblem<dim>::gap_refinement(
               }
           if (other != nullptr)
             {
-              k_own   = curvature(own, other->centre);
-              k_other = curvature(*other, own.centre);
+              result.k_own   = curvature(own, other->centre);
+              result.k_other = curvature(*other, own.centre);
             }
-          gap = GapModel::gap(value, kappa, k_own, k_other);
+          result.gap = GapModel::gap(value, kappa, result.k_own, result.k_other);
         }
-      else
-        {
-          // Parallel walls: dphi_dn = kappa tanh(kappa g / 2).
-          if (value >= kappa)
-            continue;
-          gap = value <= 0 ? 0. : 2. / kappa * std::atanh(value / kappa);
-        }
+      else if (value < kappa)
+        // Parallel walls: dphi_dn = kappa tanh(kappa g / 2).
+        result.gap = value <= 0 ? 0. : 2. / kappa * std::atanh(value / kappa);
+    }
+  return gaps;
+}
+
+template <int dim>
+unsigned int
+BEMProblem<dim>::gap_refinement(
+  const TrilinosWrappers::MPI::Vector  &dphi_dn,
+  const std::set<types::material_id> &material_ids,
+  const double                        ratio,
+  const double                        minimum_size,
+  const bool                          curvature_correction)
+{
+  const std::vector<CellGap> gaps =
+    estimate_cell_gaps(dphi_dn, material_ids, curvature_correction);
+  unsigned int marked   = 0;
+  double       smallest = std::numeric_limits<double>::max();
+  // Cell with the smallest gap, for the log.
+  Point<dim> smallest_at;
+  double     smallest_k_own = 0, smallest_k_other = 0;
+  for (const auto &cell : dh.active_cell_iterators())
+    {
+      const CellGap &estimate = gaps[cell->active_cell_index()];
+      const double   gap      = estimate.gap;
       if (!std::isfinite(gap))
         continue;
       if (gap < smallest)
         {
           smallest         = gap;
           smallest_at      = cell->center();
-          smallest_k_own   = k_own;
-          smallest_k_other = k_other;
+          smallest_k_own   = estimate.k_own;
+          smallest_k_other = estimate.k_other;
         }
       // 3. Refine if the cell is larger than ratio * gap (and minimum_size).
       const double diameter = cell->diameter();
