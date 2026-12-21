@@ -66,46 +66,75 @@ The contact is handled by:
 
 <!-- TODO: check this list against the final layout of source/ and include/. -->
 
-## Install procedure
+## Install Procedure using CANDI
 
-contact-BEM needs the same libraries as pi-BEM: deal.II, compiled with MPI,
-TBB, METIS, Trilinos and OpenCASCADE. The
-[pi-BEM README](https://github.com/mathLab/pi-BEM#readme) describes in detail
-how to install them from scratch; here we summarise the options.
+To install from scratch all the needed library you can look to the automatic installation procedure provided by [CANDI](https://github.com/koecher/candi) developed Uwe Köcher.
 
-### Using CANDI
+## Install Procedure using spack
 
-[CANDI](https://github.com/koecher/candi), developed by Uwe Köcher, installs
-deal.II and all the needed libraries automatically.
+Just follow the [instructions](https://github.com/dealii/dealii/wiki/deal.II-in-Spack) to install dealii@develop using spack.
 
-### Using spack
+## Install Procedure using Docker
 
-Follow the [instructions](https://github.com/dealii/dealii/wiki/deal.II-in-Spack)
-to install `dealii@develop` with spack.
-
-### Using Docker
-
-Install Docker following its [instructions](https://docs.docker.com/engine/installation/),
-then run
+We provide the possibility of using Docker as a tool to provide a fully operational environment for our library. To use such tool you need to install Docker following the [instructions](https://docs.docker.com/engine/installation/) provided by its authors. Then you can execute the following command line instruction
 
 ```
 docker run -v `pwd`:/pwd_to_your_own_directory/ -i -t dealii/dealii:v9.8.0-resolute-r1-arm64 bash
 ```
 
-to obtain a shell with deal.II and all its dependencies, where you can compile
-contact-BEM as described below.
+to retrieve the environment. In such a shell you can easily compile the contact-BEM library following its own instructions.
 
-### From scratch
+## Install Procedure from scratch
 
-Install MPI, TBB, METIS, Trilinos and OpenCASCADE, then deal.II with all of
-them enabled, following the deal.II
-[instructions](https://www.dealii.org/developer/readme.html). The
-[pi-BEM README](https://github.com/mathLab/pi-BEM#readme) gives an example of
-configuration for Trilinos.
+In order to successfully compile the code you need
 
-### Compiling contact-BEM
+- to install the Trilinos and Metis wrappers of the library, see the official [instructions](https://www.dealii.org/developer/readme.html)
+- to install the [deal.II](https://github.com/dealii/dealii) library allowing both for multiprocessors and multithreaded environment.
 
-Clone the repository and compile it:
+### deal.II Installation procedure
+
+Follow the detailed [instruction](https://www.dealii.org/developer/readme.html) to install deal with METIS and Trilinos wrappers. We highlight that in order to fully exploit contact-BEM you need to properly install the following additional packages: MPI, TBB, METIS, TRILINOS ans OPENCASCADE. For more detailed instruction you can look to the the deal.ii install procedures. In the following we provide an example of the installation of all the proper packages.
+
+### OpenCASCADE Installation procedure
+
+- Download the latest version at [OpenCASCADE](https://github.com/tpaviot/oce)
+- Follow the instructions
+
+### METIS-PARMETIS Installation procedure
+
+- Download the latest version at [METIS](http://glaros.dtc.umn.edu/gkhome/metis/metis/download)
+- Follow the [instructions](http://glaros.dtc.umn.edu/gkhome/metis/metis/download) for the correct installation of the package
+
+### Trilinos Installation procedure
+
+- Download the latest version at [Trilinos](https://trilinos.github.io/download.html)
+- This is a possible configuration file
+
+   ```
+  cmake -D Trilinos_ENABLE_OPTIONAL_PACKAGES:BOOL=ON \
+  -D Trilinos_ENABLE_ALL_PACKAGES:BOOL=ON \
+  -D CMAKE_CXX_FLAGS:STRING="-O3" \
+  -D CMAKE_C_FLAGS:STRING="-O3" \
+  -D CMAKE_VERBOSE_MAKEFILE:BOOL=FALSE \
+  -D Trilinos_VERBOSE_CONFIGURE:BOOL=FALSE \
+  -D TPL_ENABLE_MPI:BOOL=ON \
+  -D CMAKE_BUILD_TYPE:STRING=RELEASE \
+  -D Trilinos_ENABLE_Fortran:BOOL=ON \
+  -D BLAS_LIBRARY_NAMES:STRING="blas" \
+  -D BLAS_LIBRARY_DIRS:PATH=/usr/lib/libblas/ \
+  -D TPL_BLAS_LIBRARIES:PATH=/usr/lib/libblas/ \
+  -D Trilinos_WARNINGS_AS_ERRORS_FLAGS:STRING="" \
+  -D CMAKE_INSTALL_PREFIX:PATH=/usr/local/ \
+  -D BUILD_SHARED_LIBS:BOOL=ON ../
+  
+  make install
+   ```
+
+- If some packages create conflicts, they can be disabled as seen on the Trilinos webpage.
+
+### contact-BEM Installation procedure
+
+Then you can clone the repository and compile it
 
 ```
 git clone https://github.com/eleckbarraki/contact-BEM.git
@@ -116,10 +145,37 @@ cmake ../
 make -j4
 ```
 
-This builds the executables `bem_fma_2d` and `bem_fma_3d`, for two and three
-dimensional problems, and their debug versions `bem_fma_2d.g` and
-`bem_fma_3d.g`. If deal.II is not found automatically, pass its path to cmake
-with `-DDEAL_II_DIR=/path/to/deal.II`.
+After you have compiled your application, you can run
+
+```
+make test
+```
+
+or
+
+```
+ctest
+```
+
+to start the testsuite.
+
+Take a look at
+<https://www.dealii.org/developer/developers/testsuite.html> for more
+information on how to create tests and add categories of tests.
+
+If you want you can run a preliminary execution in the build library typing
+
+```
+mpirun -np 1 bem_fma_2d
+```
+
+this will automatically generate the parameter file for the bi-dimensional run while
+
+```
+mpirun -np 1 bem_fma_3d
+```
+
+will create a proper parameter file for a 3 dimensional simulation.
 
 ## Running a simulation
 
