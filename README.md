@@ -42,10 +42,6 @@ integration.
 - Free coefficient of the collocation method from the geometric solid angle (Mantic's formula) or from the row sums of the double layer matrix, in 2D and 3D.
 - Quadrature of singular and nearly singular integrals (Telles and adaptive near-field quadrature).
 - Lagrangian finite elements of arbitrary order, continuous or discontinuous.
-- Integration of CAD geometries through OpenCASCADE.
-- Distributed (MPI) and shared memory (Intel Threading Building Blocks) parallelisation.
-- Recovery of the potential, of its normal derivative and of the full gradient of the potential.
-- Extensive tuning through a parameter file.
 
 ## Code structure
 
@@ -270,5 +266,5 @@ contact-BEM is based on pi-BEM. If you use this software, please cite:
 
 # Licence
 
-contact-BEM, like pi-BEM, is distributed under the GNU Lesser General Public
+pi-BEM is distributed under the GNU Lesser General Public
 License, version 2.1. Please see the file [LICENSE](LICENSE) for details.
