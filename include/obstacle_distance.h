@@ -120,6 +120,19 @@ public:
   std::vector<double>
   boundary_slopes(const std::vector<Point<3>> &points) const;
 
+  /// The point of the obstacle mesh closest to x, with the normal of the
+  /// mesh turned into the region of phi, away from the obstacle. Not
+  /// collective; from several threads at once.
+  SurfacePotentialEvaluator::ClosestPoint
+  closest_point(const Point<3> &x) const;
+
+  /// The number of cells of the obstacle mesh.
+  unsigned int
+  n_cells() const
+  {
+    return cell_iterators.size();
+  }
+
   /// The orientation sigma of the mesh normals: +1 out of the region of phi.
   double
   orientation() const

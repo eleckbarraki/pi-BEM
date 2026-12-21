@@ -15,6 +15,7 @@
 
 #include <array>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -150,6 +151,20 @@ public:
   /// Geometry of a cell at a reference point.
   Geometry
   geometry(const CellIterator &cell, const Point<2> &reference) const;
+
+  /// The point of the surface closest to x: its cell (in the order of the
+  /// active cells of the dof handler), its reference coordinates there, the
+  /// mesh normal and the distance from x.
+  struct ClosestPoint
+  {
+    unsigned int cell = numbers::invalid_unsigned_int;
+    Point<2>     reference;
+    Point<3>     point;
+    Tensor<1, 3> normal;
+    double       distance = std::numeric_limits<double>::max();
+  };
+  ClosestPoint
+  closest_point(const Point<3> &x) const;
 
   /// Largest distance between the reconstructed map and FEValues at the
   /// far-field points, relative to the cell diameter.

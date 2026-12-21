@@ -352,3 +352,12 @@ ObstacleDistance::boundary_slopes(const std::vector<Point<3>> &points) const
     }
   return slopes;
 }
+
+
+SurfacePotentialEvaluator::ClosestPoint
+ObstacleDistance::closest_point(const Point<3> &x) const
+{
+  auto result = evaluator->closest_point(x);
+  result.normal *= -sigma;
+  return result;
+}

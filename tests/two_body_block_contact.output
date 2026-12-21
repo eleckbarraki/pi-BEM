@@ -1,0 +1,13 @@
+
+DEAL::Sphere 444 cells, 194 candidates; block 792 cells, 564 in the contact, largest ratio of the cells 1.286
+DEAL::closest point: errors below 1e-4, of the gap 1, of the normal 1
+DEAL::  closest point, indentation 0.002000: force 8.612e-05 (Hertz ratio 1.004), radius 0.04682 (ratio 1.046), peak pressure 0.02039 (ratio 0.9943), L2 error of the pressure 0.05500, 47 cells
+DEAL::  resultant along the normal to 1e-3 1
+DEAL::  closest point, indentation 0.004000: force 0.0002431 (Hertz ratio 1.002), radius 0.06440 (ratio 1.018), peak pressure 0.02887 (ratio 0.9961), L2 error of the pressure 0.03266, 89 cells
+DEAL::  resultant along the normal to 1e-3 1
+DEAL::screened field: errors below 1e-4, of the gap 1, of the normal 1
+DEAL::  they are 2.465e-08 and 2.726e-07
+DEAL::  screened field, indentation 0.002000: force 8.612e-05 (Hertz ratio 1.004), radius 0.04682 (ratio 1.046), peak pressure 0.02039 (ratio 0.9943), L2 error of the pressure 0.05500, 47 cells
+DEAL::  resultant along the normal to 1e-3 1
+DEAL::  screened field, indentation 0.004000: force 0.0002431 (Hertz ratio 1.002), radius 0.06440 (ratio 1.018), peak pressure 0.02887 (ratio 0.9961), L2 error of the pressure 0.03266, 89 cells
+DEAL::  resultant along the normal to 1e-3 1

@@ -779,6 +779,43 @@ SurfacePotentialEvaluator::closest_point(Scratch        &scratch,
 }
 
 
+SurfacePotentialEvaluator::ClosestPoint
+SurfacePotentialEvaluator::closest_point(const Point<3> &x) const
+{
+  Scratch &scratch = thread_scratch();
+  // No point of a cell is closer to x than its centre less its radius. The
+  // cell of the closest centre first, to rule out most of the others.
+  const auto bound = [&](const CellData &data) {
+    return x.distance(data.centre) - data.radius;
+  };
+  unsigned int first = 0;
+  for (unsigned int c = 1; c < cells.size(); ++c)
+    if (x.distance(cells[c].centre) < x.distance(cells[first].centre))
+      first = c;
+  ClosestPoint result;
+  unsigned int closest = first;
+  const auto   visit = [&](const unsigned int c) {
+    const auto [reference, distance] = closest_point(scratch, cells[c], x);
+    if (distance < result.distance)
+      {
+        closest          = c;
+        result.reference = reference;
+        result.distance  = distance;
+      }
+  };
+  visit(first);
+  for (unsigned int c = 0; c < cells.size(); ++c)
+    if (c != first && bound(cells[c]) < result.distance)
+      visit(c);
+  const Geometry g =
+    geometry(scratch, cells[closest], result.reference, false);
+  result.cell   = cells[closest].cell->active_cell_index();
+  result.point  = g.point;
+  result.normal = g.normal;
+  return result;
+}
+
+
 void
 SurfacePotentialEvaluator::integrate_near(Scratch            &scratch,
                                           const CellData     &data,

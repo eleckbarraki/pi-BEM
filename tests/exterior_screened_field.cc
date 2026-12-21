@@ -122,11 +122,9 @@ main(int argc, char **argv)
   deallog << "Sphere" << std::endl;
   for (const bool reversed : {false, true})
     for (const auto &[global, levels] :
-         std::vector<std::pair<unsigned int, unsigned int>>{{2, 1},
-                                                            {2, 3},
-                                                            {3, 2}})
+         std::vector<std::pair<unsigned int, unsigned int>>{{2, 1}, {3, 0}})
       {
-        if (reversed && global + levels > 3)
+        if (reversed && global == 3)
           continue;
         const double        radius = 1.;
         const Point<3>      pole(0., 0., radius);

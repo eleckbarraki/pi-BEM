@@ -80,6 +80,13 @@ public:
     return areas[i];
   }
 
+  /// Whether the displacement of the cell is prescribed (factorize()).
+  bool
+  is_dirichlet(const unsigned int i) const
+  {
+    return dirichlet[i];
+  }
+
   /// The surface gradient of a function at the centre of a cell from its
   /// values at the centres: sum_k weights[k] (f(cells[k]) - f(cell)),
   /// least squares in the tangent plane over the cells around it.
