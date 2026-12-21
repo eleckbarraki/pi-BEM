@@ -2822,7 +2822,13 @@ GalerkinPanelPairIntegrator<spacedim>::
                                           pair_start)
               .count();
           if (constraints.n_constraints() == 0)
-            matrix.add(test_indices, trial_indices, local_matrix);
+            // Row by row: a FullMatrix has no add() for a block of indices.
+            for (unsigned int i = 0; i < dpc; ++i)
+              matrix.add(test_indices[i],
+                         dpc,
+                         trial_indices.data(),
+                         &local_matrix(i, 0),
+                         false);
           else
             constraints.distribute_local_to_global(local_matrix,
                                                    test_indices,

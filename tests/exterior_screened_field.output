@@ -1,0 +1,18 @@
+
+DEAL::Sphere
+DEAL::  normals outwards, 132 cells: relative error of the flux outside 0.00736 (largest) 0.000514 (L2), inside 0.0112 0.000791
+DEAL::    direct: error of d_kappa 3.78e-05, of its gradient 0.000395, of the matched gap 1.15e-05
+DEAL::    fmm: error of d_kappa 3.79e-05, of its gradient 0.000395, of the matched gap 1.15e-05
+DEAL::  normals outwards, 216 cells: relative error of the flux outside 0.00736 (largest) 0.000518 (L2), inside 0.0112 0.000798
+DEAL::    direct: error of d_kappa 3.78e-05, of its gradient 0.000395, of the matched gap 1.15e-05
+DEAL::    fmm: error of d_kappa 3.79e-05, of its gradient 0.000395, of the matched gap 1.15e-05
+DEAL::  normals outwards, 612 cells: relative error of the flux outside 0.00194 (largest) 7.84e-05 (L2), inside 0.00295 0.000120
+DEAL::    direct: error of d_kappa 2.47e-06, of its gradient 2.25e-05, of the matched gap 1.05e-06
+DEAL::    fmm: error of d_kappa 3.03e-06, of its gradient 0.000117, of the matched gap 1.05e-06
+DEAL::  normals inwards, 132 cells: relative error of the flux outside 0.00736 (largest) 0.000514 (L2), inside 0.0112 0.000791
+DEAL::    direct: error of d_kappa 3.78e-05, of its gradient 0.000395, of the matched gap 1.15e-05
+DEAL::    fmm: error of d_kappa 3.79e-05, of its gradient 0.000395, of the matched gap 1.15e-05
+DEAL::Cube
+DEAL::  normals outwards, 96 cells: relative error of the flux 0.162 (largest) 0.0871 (L2), of phi 0.0575
+DEAL::  normals outwards, 384 cells: relative error of the flux 0.0452 (largest) 0.0214 (L2), of phi 0.0193
+DEAL::  normals inwards, 96 cells: relative error of the flux 0.162 (largest) 0.0871 (L2), of phi 0.0575

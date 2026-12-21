@@ -35,7 +35,8 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
                          "dof handler."));
 
   // int_Gamma n . x = 3 |Omega| for the normals out of the enclosed region:
-  // its sign is the orientation of the mesh. Every process holds all cells.
+  // its sign is the orientation of the mesh, opposite with respect to the
+  // region outside. Every process holds all cells.
   // The same pass collects the sources of the multipole way.
   const QGauss<2>     rule(6);
   FEValues<2, 3>      values(mapping,
@@ -70,7 +71,7 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
       radii.push_back(radius);
     }
   first_source.push_back(sources.size());
-  sigma = position_flux > 0 ? 1. : -1.;
+  sigma = (position_flux > 0) == data.exterior ? -1. : 1.;
 
   SurfacePotentialEvaluator::Densities densities;
   densities.flux_coefficients  = &this->flux;

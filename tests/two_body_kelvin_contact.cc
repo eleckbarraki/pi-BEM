@@ -34,9 +34,10 @@
 // an error of some percent that refinement does not reduce. The same comes
 // from too few points for W, which loads B unevenly.
 //
-// The gap h comes from the exact distance to the undeformed B, or from its
-// screened field outside it, d_kappa divided by the boundary slope. The
-// flux of the field is the closed one of a sphere, kappa + 1/R.
+// The gap h comes from the exact distance to the undeformed B, or from the
+// screened field outside it, d_kappa divided by the boundary slope at the
+// closest point, with the flux of the field computed on the mesh of B
+// (screened_dirichlet_flux).
 //
 // Checks: B nearly rigid gives the one-body contact; two equal spheres on
 // mirrored meshes are one sphere on a rigid plane at half the indentation;
@@ -63,6 +64,7 @@
 #include "half_space_contact.h"
 #include "kelvin_collocation.h"
 #include "obstacle_distance.h"
+#include "screened_dirichlet_flux.h"
 #include "tests.h"
 
 namespace
@@ -404,23 +406,28 @@ namespace
   };
 
 
-  // The gap of the points outside B from its screened field,
-  // d_kappa / a with a the boundary slope. ObstacleDistance represents the
-  // field of the region its mesh encloses; outside, the representation
-  // formula has the other sign, so the trace and the flux are passed with
-  // it: -1, and -dphi/dn = kappa + 1/R.
+  // The gap of the points outside B, whose directions from B are normals,
+  // from the screened field outside B: d_kappa / a, a the boundary slope at
+  // the closest point.
   std::vector<double>
-  screened_gap(const Body                  &B,
-               const std::vector<Point<3>> &points,
-               const double                 kappa)
+  screened_gap(const Body                      &B,
+               const std::vector<Point<3>>     &points,
+               const std::vector<Tensor<1, 3>> &normals,
+               const double                     kappa)
   {
-    const FE_DGQ<2, 3> fe(0);
+    const FE_DGQ<2, 3> fe(1);
     DoFHandler<2, 3>   dof_handler(B.tria);
     dof_handler.distribute_dofs(fe);
-    const double   slope = 1 + 1 / (kappa * B.material.radius);
-    Vector<double> trace(dof_handler.n_dofs()), flux(dof_handler.n_dofs());
-    trace = -1;
-    flux  = kappa * slope;
+    Vector<double> trace(dof_handler.n_dofs());
+    trace = 1;
+    const Vector<double> flux =
+      screened_dirichlet_flux(B.mapping,
+                              dof_handler,
+                              Functions::ConstantFunction<3>(1.),
+                              kappa,
+                              true);
+    ObstacleDistance::AdditionalData data;
+    data.exterior = true;
     const ObstacleDistance distance(B.mapping,
                                     dof_handler,
                                     2,
@@ -428,11 +435,26 @@ namespace
                                     flux,
                                     kappa,
                                     MPI_COMM_WORLD,
-                                    ObstacleDistance::AdditionalData());
-    const auto             values = distance.evaluate(points);
-    std::vector<double>    gap;
-    for (const auto &value : values)
-      gap.push_back(value.distance / slope);
+                                    data);
+    const auto             values = distance.evaluate(points, true);
+    std::vector<Point<3>>  feet;
+    for (const auto &n : normals)
+      feet.push_back(B.centre + B.material.radius * n);
+    const auto          slopes = distance.boundary_slopes(feet);
+    std::vector<double> gap;
+    const double        exact       = 1 + 1 / (kappa * B.material.radius);
+    double              slope_error = 0, normal_error = 0;
+    for (unsigned int i = 0; i < points.size(); ++i)
+      {
+        gap.push_back(values[i].distance / slopes[i]);
+        slope_error = std::max(slope_error, std::abs(slopes[i] / exact - 1));
+        const Tensor<1, 3> &g = values[i].distance_gradient;
+        normal_error =
+          std::max(normal_error, (g / g.norm() - normals[i]).norm());
+      }
+    deallog << "  screened field of B: largest relative error of the slope "
+            << slope_error << ", error of the normal " << normal_error
+            << std::endl;
     return gap;
   }
 } // namespace
@@ -493,7 +515,8 @@ main(int argc, char **argv)
       deallog << (exchanged ? " pressures on the other sphere" :
                               " pressures on the first sphere")
               << std::endl;
-      const auto screened = screened_gap(B, contact.points, 10.);
+      const auto screened =
+        screened_gap(B, contact.points, contact.normals, 10.);
       double     error    = 0;
       for (unsigned int i = 0; i < screened.size(); ++i)
         error = std::max(error, std::abs(screened[i] - contact.gap[i]));

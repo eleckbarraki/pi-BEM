@@ -23,7 +23,8 @@ using namespace dealii;
  * The distance to a rigid obstacle through the screened Poisson equation.
  *
  * With phi the solution of (-Delta + kappa^2) phi = 0 in the region bounded
- * by the obstacle mesh and phi = 1 on the mesh, the approximate distance is
+ * by the obstacle mesh, or in the one outside of it, and phi = 1 on the
+ * mesh, the approximate distance is
  *
  *   d_kappa(x) = -log(phi(x)) / kappa,
  *
@@ -41,9 +42,12 @@ using namespace dealii;
  *   phi(x) = sigma (V q (x) - D phi (x)),
  *
  * V and D the single and double layer of the screened kernel and sigma the
- * orientation of the mesh normals, +1 when they point out of the region
- * they enclose. The points must lie in that region (inside the box of the
- * sphere-box grids). The layers are integrated either
+ * orientation of the mesh normals, +1 when they point out of the region of
+ * phi. That region is the one the mesh encloses (the inside of the box of
+ * the sphere-box grids), or with AdditionalData::exterior the unbounded one
+ * around it (the obstacle is the enclosed body); the points must lie in it.
+ * The flux is that of the same region (BEMProblem, or
+ * screened_dirichlet_flux()). The layers are integrated either
  *
  * - directly, every cell for every point, by SurfacePotentialEvaluator:
  *   tensor Gauss rules on far panels, and on near panels Duffy rules about
@@ -77,6 +81,8 @@ public:
     bool use_fmm = false;
     /// Truncation order of the multipole expansions.
     unsigned int fmm_order = 10;
+    /// phi lives outside of the closed mesh instead of inside.
+    bool exterior = false;
   };
 
   /// The trace and the flux are coefficients on dof_handler, every entry
@@ -114,7 +120,7 @@ public:
   std::vector<double>
   boundary_slopes(const std::vector<Point<3>> &points) const;
 
-  /// The orientation sigma of the mesh normals.
+  /// The orientation sigma of the mesh normals: +1 out of the region of phi.
   double
   orientation() const
   {
