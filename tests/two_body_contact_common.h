@@ -114,6 +114,41 @@ struct Body
 };
 
 
+// The image of a manifold about the origin under x -> L x + centre: of a
+// sphere, an ellipsoid; of a cylinder, an elliptic one.
+class AffineManifold : public Manifold<2, 3>
+{
+public:
+  AffineManifold(const Tensor<2, 3>   &L,
+                 const Point<3>       &centre,
+                 const Manifold<2, 3> &base)
+    : L(L)
+    , inverse(invert(L))
+    , centre(centre)
+    , base(base.clone())
+  {}
+  std::unique_ptr<Manifold<2, 3>>
+  clone() const override
+  {
+    return std::make_unique<AffineManifold>(L, centre, *base);
+  }
+  Point<3>
+  get_new_point(const ArrayView<const Point<3>> &points,
+                const ArrayView<const double>   &weights) const override
+  {
+    std::vector<Point<3>> images;
+    for (const auto &x : points)
+      images.push_back(Point<3>(inverse * (x - centre)));
+    return centre + L * base->get_new_point(make_array_view(images), weights);
+  }
+
+private:
+  const Tensor<2, 3>                    L, inverse;
+  const Point<3>                        centre;
+  const std::unique_ptr<Manifold<2, 3>> base;
+};
+
+
 // A sphere whose centre lies from the contact point along direction, its
 // mesh tilted about the first two axes.
 inline std::unique_ptr<Body>
@@ -138,6 +173,30 @@ make_sphere(const Material     &material,
   tria.refine_global(2);
   body->refine(levels, 0.35 * material.radius, 0.1);
   body->assemble(direction, 1.5 * material.radius);
+  return body;
+}
+
+
+// The block [-1, 1]^2 x [-2, 0] rotated about the origin, the centre of the
+// face in contact, its opposite face held.
+inline std::unique_ptr<Body>
+make_block(const double        young,
+           const double        poisson,
+           const Tensor<2, 3> &rotation,
+           const unsigned int  levels,
+           const double        zone = 0.1)
+{
+  auto body = std::make_unique<Body>(
+    Material{std::numeric_limits<double>::infinity(), young, poisson},
+    Point<3>());
+  Triangulation<3> volume;
+  GridGenerator::hyper_rectangle(volume, {-1., -1., -2.}, {1., 1., 0.});
+  GridGenerator::extract_boundary_mesh(volume, body->tria);
+  GridTools::transform(
+    [&](const Point<3> &x) { return Point<3>(rotation * x); }, body->tria);
+  body->tria.refine_global(2);
+  body->refine(levels, 0.6, zone);
+  body->assemble(rotation * Tensor<1, 3>({0., 0., 1.}), 1.99);
   return body;
 }
 

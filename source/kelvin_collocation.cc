@@ -136,27 +136,42 @@ KelvinCollocation::gradient_stencils() const
               return t / t.norm();
             }();
           const Tensor<1, 3> e2 = cross_product_3d(normals[j], e1);
-          // On a uniform mesh of squares the eight cells around j.
+          // On a uniform mesh of squares the eight cells around j. Where the
+          // cells next to j are too few for a gradient (long cells, or few
+          // on a narrow face), farther ones as well. None beyond an edge of
+          // the body: across a right angle the product of the normals is
+          // zero up to rounding, which must not decide.
           Tensor<2, 2>              moments;
           std::vector<Tensor<1, 2>> offsets;
           std::vector<double>       squares;
-          for (unsigned int k = 0; k < N; ++k)
+          for (double reach = 0.55; reach < 5; reach *= 1.4)
             {
-              const Tensor<1, 3> d = centres[k] - centres[j];
-              if (k == j || normals[k] * normals[j] <= 0 ||
-                  d.norm() > 0.55 * (diameters[j] + diameters[k]))
-                continue;
-              const Tensor<1, 2> s({d * e1, d * e2});
-              const double       w = 1. / s.norm_square();
-              moments += w * outer_product(s, s);
-              stencil.cells.push_back(k);
-              offsets.push_back(s);
-              squares.push_back(w);
+              moments = 0;
+              offsets.clear();
+              squares.clear();
+              stencil.cells.clear();
+              for (unsigned int k = 0; k < N; ++k)
+                {
+                  const Tensor<1, 3> d = centres[k] - centres[j];
+                  if (k == j || normals[k] * normals[j] < 1e-3 ||
+                      d.norm() > reach * (diameters[j] + diameters[k]))
+                    continue;
+                  const Tensor<1, 2> s({d * e1, d * e2});
+                  const double       w = 1. / s.norm_square();
+                  moments += w * outer_product(s, s);
+                  stencil.cells.push_back(k);
+                  offsets.push_back(s);
+                  squares.push_back(w);
+                }
+              if (stencil.cells.size() >= 2 &&
+                  determinant(moments) >
+                    1e-6 * trace(moments) * trace(moments))
+                break;
+              stencil.cells.clear();
             }
-          AssertThrow(stencil.cells.size() >= 2 &&
-                        determinant(moments) > 1e-6 * trace(moments) *
-                                                 trace(moments),
-                      ExcMessage("Too few cells around one for a gradient."));
+          // An exception thrown in a thread would be lost: checked below.
+          if (stencil.cells.empty())
+            continue;
           const Tensor<2, 2> inverse = invert(moments);
           for (unsigned int k = 0; k < offsets.size(); ++k)
             {
@@ -166,6 +181,9 @@ KelvinCollocation::gradient_stencils() const
         }
     },
     8);
+  for (const auto &stencil : stencils)
+    AssertThrow(!stencil.cells.empty(),
+                ExcMessage("Too few cells around one for a gradient."));
   return stencils;
 }
 

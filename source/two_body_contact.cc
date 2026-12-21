@@ -261,11 +261,13 @@ TwoBodyContact::solve(const Tensor<1, 3> &approach) const
     area,
     false);
   AssertThrow(solution.converged, ExcMessage("No active set found."));
+  // A contact that ends where the candidates do is cut by the band; the gap
+  // the bodies start from does not count.
+  const double smallest = *std::min_element(h.begin(), h.end());
   for (unsigned int i = 0; i < gap0.size(); ++i)
     if (solution.pressure[i] > 0)
       {
-        // A contact that ends where the candidates do is cut by the band.
-        AssertThrow(h[i] < 0.95 * band,
+        AssertThrow(h[i] - smallest < 0.95 * (band - smallest),
                     ExcMessage("The contact reaches the end of the band."));
         solution.resultant += solution.pressure[i] * area[i] * n[i];
       }

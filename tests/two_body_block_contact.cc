@@ -35,18 +35,8 @@ main(int argc, char **argv)
     Physics::Transformations::Rotations::rotation_matrix_3d(x_axis, alpha);
   const Tensor<1, 3> up = rotation * Tensor<1, 3>({0., 0., 1.});
 
-  // The block [-1, 1]^2 x [-2, 0], its lower face held.
-  Body block({std::numeric_limits<double>::infinity(), 2., 0.2}, Point<3>());
-  {
-    Triangulation<3> volume;
-    GridGenerator::hyper_rectangle(volume, {-1., -1., -2.}, {1., 1., 0.});
-    GridGenerator::extract_boundary_mesh(volume, block.tria);
-    GridTools::transform(
-      [&](const Point<3> &x) { return Point<3>(rotation * x); }, block.tria);
-    block.tria.refine_global(2);
-    block.refine(levels_B, 0.6, 0.1);
-    block.assemble(up, 1.99);
-  }
+  const auto  body_B = make_block(2., 0.2, rotation, levels_B);
+  const Body &block  = *body_B;
   const auto sphere =
     make_sphere({1., 1., 0.3}, Point<3>(reference * up), up, levels_A, 0.2);
   const Hertz hertz(sphere->material, block.material);
