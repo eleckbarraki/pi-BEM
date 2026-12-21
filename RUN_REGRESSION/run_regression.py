@@ -475,7 +475,7 @@ CASES = {
     'half_space_contact': ('sphere_box_half_space_contact.prm', {},
                            ['contact_force_exact', 'contact_force_screened']),
     # The same contact with the finite sphere by Kelvin's boundary elements
-    # (Elastic model = kelvin, 688 constant cells refined to the contact):
+    # (Elastic model = kelvin, 688 cells refined to the contact):
     # the check on a uniform stress, and contact radius and peak pressure
     # against Hertz at the computed force, indentation 0.004.
     'kelvin_contact': ('sphere_box_kelvin_contact.prm', {},

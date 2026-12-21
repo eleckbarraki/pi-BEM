@@ -80,9 +80,28 @@ public:
     return areas[i];
   }
 
+  /// The surface gradient of a function at the centre of a cell from its
+  /// values at the centres: sum_k weights[k] (f(cells[k]) - f(cell)),
+  /// least squares in the tangent plane over the cells around it.
+  struct GradientStencil
+  {
+    std::vector<unsigned int> cells;
+    std::vector<Tensor<1, 3>> weights;
+  };
+  std::vector<GradientStencil>
+  gradient_stencils() const;
+
   /// Assemble H and G, rows in parallel threads.
+  ///
+  /// With linear_displacements the displacement under T varies linearly on
+  /// each cell, u_j + grad u_j . (y - x_j), the surface gradient by least
+  /// squares from the centres of the surrounding cells; the unknowns stay
+  /// the values at the centres. The terms of T with 1 - 2 nu couple the
+  /// normal displacement to the tangential one with a kernel 1/r^2, for
+  /// which constant displacements are only first order in the cell size:
+  /// they dominate the error of a contact (none at nu = 1/2).
   void
-  assemble();
+  assemble(const bool linear_displacements = false);
 
   /// Factorise for the cells whose displacement is prescribed (the others
   /// have their traction prescribed).

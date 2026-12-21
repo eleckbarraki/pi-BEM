@@ -282,6 +282,14 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "obstacle, have their displacement prescribed: the "
                       "rigid approach towards the obstacle.");
     prm.declare_entry(
+      "Linear displacements",
+      "true",
+      Patterns::Bool(),
+      "kelvin: the displacement under the kernel T varies linearly on each "
+      "cell, its gradient recovered from the surrounding cells, for second "
+      "order in the cell size with the same unknowns; false: constant on "
+      "each cell, first order (KelvinCollocation::assemble).");
+    prm.declare_entry(
       "Write fields",
       "false",
       Patterns::Bool(),
@@ -409,6 +417,7 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     contact_refinement_levels = prm.get_integer("Contact refinement levels");
     contact_refinement_radius = prm.get_double("Contact refinement radius");
     cap_height                = prm.get_double("Cap height");
+    linear_displacements      = prm.get_bool("Linear displacements");
     write_contact_fields      = prm.get_bool("Write fields");
     linearisation_iterations  = prm.get_integer("Linearisation iterations");
     linearisation_tolerance   = prm.get_double("Linearisation tolerance");
@@ -1694,7 +1703,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         return;
 
       Timer timer;
-      kelvin.assemble();
+      kelvin.assemble(linear_displacements);
       const double assembly_time = timer.wall_time();
       kelvin.factorize(dirichlet);
       pcout << "Kelvin contact: assembled in " << assembly_time

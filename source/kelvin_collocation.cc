@@ -116,10 +116,66 @@ KelvinCollocation::KelvinCollocation(const Triangulation<2, 3> &triangulation,
 }
 
 
-void
-KelvinCollocation::assemble()
+std::vector<KelvinCollocation::GradientStencil>
+KelvinCollocation::gradient_stencils() const
 {
-  const unsigned int N = n_cells();
+  const unsigned int           N = n_cells();
+  std::vector<GradientStencil> stencils(N);
+  parallel::apply_to_subranges(
+    0u,
+    N,
+    [&](const unsigned int begin, const unsigned int end) {
+      for (unsigned int j = begin; j < end; ++j)
+        {
+          GradientStencil   &stencil = stencils[j];
+          const Tensor<1, 3> e1 =
+            [&]() {
+              Tensor<1, 3> axis;
+              axis[std::abs(normals[j][0]) < 0.6 ? 0 : 1] = 1;
+              const Tensor<1, 3> t = cross_product_3d(normals[j], axis);
+              return t / t.norm();
+            }();
+          const Tensor<1, 3> e2 = cross_product_3d(normals[j], e1);
+          // On a uniform mesh of squares the eight cells around j.
+          Tensor<2, 2>              moments;
+          std::vector<Tensor<1, 2>> offsets;
+          std::vector<double>       squares;
+          for (unsigned int k = 0; k < N; ++k)
+            {
+              const Tensor<1, 3> d = centres[k] - centres[j];
+              if (k == j || normals[k] * normals[j] <= 0 ||
+                  d.norm() > 0.55 * (diameters[j] + diameters[k]))
+                continue;
+              const Tensor<1, 2> s({d * e1, d * e2});
+              const double       w = 1. / s.norm_square();
+              moments += w * outer_product(s, s);
+              stencil.cells.push_back(k);
+              offsets.push_back(s);
+              squares.push_back(w);
+            }
+          AssertThrow(stencil.cells.size() >= 2 &&
+                        determinant(moments) > 1e-6 * trace(moments) *
+                                                 trace(moments),
+                      ExcMessage("Too few cells around one for a gradient."));
+          const Tensor<2, 2> inverse = invert(moments);
+          for (unsigned int k = 0; k < offsets.size(); ++k)
+            {
+              const Tensor<1, 2> g = squares[k] * (inverse * offsets[k]);
+              stencil.weights.push_back(g[0] * e1 + g[1] * e2);
+            }
+        }
+    },
+    8);
+  return stencils;
+}
+
+
+void
+KelvinCollocation::assemble(const bool linear_displacements)
+{
+  const unsigned int                 N = n_cells();
+  const std::vector<GradientStencil> stencils =
+    linear_displacements ? gradient_stencils() : std::vector<GradientStencil>();
   H.reinit(3 * N, 3 * N);
   G.reinit(3 * N, 3 * N);
 
@@ -139,6 +195,8 @@ KelvinCollocation::assemble()
                                                        2;
             const Rule        &rule    = rules[j][r];
             double             h[3][3] = {}, g[3][3] = {};
+            // int T_ab (y - x_j), with linear displacements.
+            Tensor<1, 3> moment[3][3];
             for (unsigned int q = 0; q < rule.weights.size(); ++q)
               {
                 const Tensor<1, 3>  d      = rule.points[q] - x;
@@ -153,19 +211,34 @@ KelvinCollocation::assemble()
                       const double delta = a == b ? 1. : 0.;
                       g[a][b] +=
                         w * cu / length * ((3 - 4 * nu) * delta + e[a] * e[b]);
+                      const double t =
+                        -w * ct / (length * length) *
+                        (drdn * ((1 - 2 * nu) * delta + 3 * e[a] * e[b]) -
+                         (1 - 2 * nu) * (e[a] * n[b] - e[b] * n[a]));
                       if (j != i)
-                        h[a][b] +=
-                          -w * ct / (length * length) *
-                          (drdn * ((1 - 2 * nu) * delta + 3 * e[a] * e[b]) -
-                           (1 - 2 * nu) * (e[a] * n[b] - e[b] * n[a]));
+                        h[a][b] += t;
+                      // On the cell itself the factor y - x_i leaves a
+                      // singularity 1/r, which the Duffy rule takes.
+                      if (linear_displacements)
+                        moment[a][b] += t * (rule.points[q] - centres[j]);
                     }
               }
             for (unsigned int a = 0; a < 3; ++a)
               for (unsigned int b = 0; b < 3; ++b)
                 {
                   G(3 * i + a, 3 * j + b) = g[a][b];
-                  H(3 * i + a, 3 * j + b) = h[a][b];
+                  H(3 * i + a, 3 * j + b) += h[a][b];
                 }
+            // The gradient of a constant is zero: the rows keep their sums.
+            if (linear_displacements)
+              for (unsigned int k = 0; k < stencils[j].cells.size(); ++k)
+                for (unsigned int a = 0; a < 3; ++a)
+                  for (unsigned int b = 0; b < 3; ++b)
+                    {
+                      const double c = moment[a][b] * stencils[j].weights[k];
+                      H(3 * i + a, 3 * stencils[j].cells[k] + b) += c;
+                      H(3 * i + a, 3 * j + b) -= c;
+                    }
           }
         // A rigid translation: the rows of H sum to zero.
         for (unsigned int a = 0; a < 3; ++a)

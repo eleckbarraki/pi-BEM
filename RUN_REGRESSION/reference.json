@@ -2,8 +2,8 @@
  "cavity_kelvin_contact": {
   "cavity_bem_error": "7.44625e-06",
   "cavity_normalised_error": "0.00487338",
-  "kelvin_peak": "0.00209667",
-  "kelvin_peak_normalised": "-0.00461168",
+  "kelvin_peak": "-0.00171613",
+  "kelvin_peak_normalised": "-0.0087592",
   "matched_error": "0.00395961"
  },
  "collocation_q1": {
@@ -108,8 +108,8 @@
  },
  "edge_kelvin_contact": {
   "contacts": "2",
-  "kelvin_peak_normalised": "0.0365172",
-  "kelvin_radius": "0.0550086",
+  "kelvin_peak_normalised": "0.00585214",
+  "kelvin_radius": "0.0620793",
   "matched_error": "0.0827377"
  },
  "half_space_contact": {
@@ -145,10 +145,10 @@
   "mixed_robin_flux": "0.154855"
  },
  "kelvin_contact": {
-  "kelvin_check": "0.0121202",
-  "kelvin_peak": "0.00161195",
-  "kelvin_peak_strategy_b": "0.00161212",
-  "kelvin_radius": "-0.000389509"
+  "kelvin_check": "0.00470107",
+  "kelvin_peak": "-0.0020711",
+  "kelvin_peak_strategy_b": "-0.00207092",
+  "kelvin_radius": "0.00372135"
  },
  "naca_mixed_adaptive_p1_fmm": {
   "iterations": "36",
