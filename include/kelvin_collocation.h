@@ -10,8 +10,13 @@
 
 #include <deal.II/lac/full_matrix.h>
 #include <deal.II/lac/lapack_full_matrix.h>
+#include <deal.II/lac/vector.h>
 
+#include <array>
+#include <memory>
 #include <vector>
+
+#include "laplace_fmm.h"
 
 using namespace dealii;
 
@@ -45,16 +50,41 @@ using namespace dealii;
  * prescribed. The matrix of the unknowns, H on the traction cells and -G on
  * the Dirichlet ones, is factorised once by LU, then any number of loads is
  * solved. The matrices are dense: 3 n_cells squared entries, three times.
+ *
+ * For large meshes assemble_multipole() replaces them by the fast multipole
+ * method, and the LU by GMRES. With d = y - x, V[q, m] the Laplace potential
+ * of the charges q and the dipoles m, sum q / r - m . d / r^3, and
+ * S = (n u^T + u n^T) / 2, both layers have the same form,
+ *
+ *   int U t = cu [(3 - 4 nu) V_i + d_i V_4 - x_j d_i V_j],
+ *     V_j = V[t_j, 0],       V_4 = V[y . t, 0],
+ *   int T u = ct [(3 - 4 nu) V_i + d_i V_4 - x_j d_i V_j],
+ *     V_j = V[0, S_j],       V_4 = V[(1 - 2 nu) n . u, S y],
+ *
+ * cu, ct the factors of U and T above, d_i the derivatives in x: G t - H u
+ * takes four potentials with their gradients in one evaluation. All cells
+ * enter with the far quadrature rule; the difference of the near ones is
+ * a sparse matrix, so that the operator is the dense one up to the
+ * truncation of the expansions.
+ *
+ * Every process holds the mesh and the vectors by cell, and all calls that
+ * assemble, factorise or solve are collective. The rows, the near
+ * corrections, the blocks of the preconditioner and the loads of
+ * responses() are dealt out to the processes, by compact groups of cells;
+ * the multipole method splits its own work. Of the dense matrices every
+ * process holds its rows; their LU is on process 0 alone, for small meshes.
  */
 class KelvinCollocation
 {
 public:
   /// Geometry of the cells from the mapping; the normals are oriented out
-  /// of the closed surface.
+  /// of the closed surface. The triangulation and the mapping must live as
+  /// long as the object.
   KelvinCollocation(const Triangulation<2, 3> &triangulation,
                     const Mapping<2, 3>       &mapping,
                     const double               young_modulus,
-                    const double               poisson_ratio);
+                    const double               poisson_ratio,
+                    const MPI_Comm             comm = MPI_COMM_WORLD);
 
   unsigned int
   n_cells() const
@@ -78,6 +108,20 @@ public:
   area(const unsigned int i) const
   {
     return areas[i];
+  }
+
+  MPI_Comm
+  communicator() const
+  {
+    return comm;
+  }
+
+  /// c of the normal displacement c int p / |x - y| dy of a half-space of
+  /// the material under a pressure p, (1 - nu^2) / (pi E).
+  double
+  half_space_compliance() const
+  {
+    return (1 - nu) / (2 * numbers::PI * mu);
   }
 
   /// Whether the displacement of the cell is prescribed (factorize()).
@@ -110,6 +154,42 @@ public:
   void
   assemble(const bool linear_displacements = false);
 
+  struct MultipoleData
+  {
+    /// Of the expansions of LaplaceFMM.
+    unsigned int order               = 10;
+    double       theta               = 0.5;
+    unsigned int max_points_per_leaf = 64;
+    /// Reduction of the residual by GMRES.
+    double tolerance = 1e-8;
+  };
+
+  /// In place of assemble(), for large meshes: memory and time of an
+  /// application proportional to the number of cells. The same class then
+  /// solves by iterations; responses() takes one solve per source.
+  void
+  assemble_multipole(const bool           linear_displacements,
+                     const MultipoleData &data);
+
+  /// Whether assemble_multipole() was used.
+  bool
+  is_multipole() const
+  {
+    return fmm != nullptr;
+  }
+
+  /// G t - H u for displacements and tractions by cell.
+  std::vector<Tensor<1, 3>>
+  residual(const std::vector<Tensor<1, 3>> &u,
+           const std::vector<Tensor<1, 3>> &t) const;
+
+  /// The iterations of the last solve() with the multipole method.
+  unsigned int
+  last_iterations() const
+  {
+    return iterations;
+  }
+
   /// Factorise for the cells whose displacement is prescribed (the others
   /// have their traction prescribed).
   void
@@ -121,6 +201,12 @@ public:
   std::vector<Tensor<1, 3>>
   solve(const std::vector<Tensor<1, 3>> &prescribed) const;
 
+  /// The same from an initial guess of the unknowns, which only the
+  /// multipole method uses.
+  std::vector<Tensor<1, 3>>
+  solve(const std::vector<Tensor<1, 3>> &prescribed,
+        const std::vector<Tensor<1, 3>> &guess) const;
+
   /// The displacements of the traction cells listed in targets under a unit
   /// traction direction on each of the cells listed in sources (all other
   /// data zero): result[s][k] is the displacement of targets[k] for
@@ -131,7 +217,15 @@ public:
             const std::vector<unsigned int> &targets) const;
 
 private:
-  double mu, nu;
+  /// The largest number of cells of a block of the preconditioner.
+  static constexpr unsigned int block_size = 48;
+
+  const Triangulation<2, 3> &triangulation;
+  const Mapping<2, 3>       &mapping;
+  const MPI_Comm             comm;
+  double                     mu, nu;
+  /// Whether the normals of the mapping point inside.
+  bool inward = false;
 
   std::vector<Point<3>>     centres;
   std::vector<Tensor<1, 3>> normals;
@@ -148,8 +242,71 @@ private:
   };
   std::vector<std::array<Rule, 4>> rules;
 
+  /// The integrals over cell j from the centre of cell i with one of its
+  /// rules: h of T, g of U, moment of T (y - x_j).
+  struct PairIntegrals
+  {
+    Tensor<2, 3>                h, g;
+    std::array<Tensor<2, 3>, 3> moment;
+  };
+  PairIntegrals
+  integrate(const unsigned int i,
+            const unsigned int j,
+            const unsigned int rule) const;
+
+  /// The rule for cell j from the centre of cell i, 0 for a far one.
+  unsigned int
+  rule_of(const unsigned int i, const unsigned int j) const;
+
+  /// Compute the rules 1 to 3 of the near cells of the rows of this process.
+  void
+  compute_near_rules();
+
+  /// Deal the cells out in compact blocks (blocks, my_blocks, my_rows).
+  void
+  distribute_cells();
+
+  /// Sum a field by cell over the processes.
+  void
+  sum(std::vector<Tensor<1, 3>> &values) const;
+
+  /// The inverses of the diagonal blocks of the multipole system.
+  void
+  build_preconditioner();
+
+  void
+  precondition(Vector<double> &dst, const Vector<double> &src) const;
+
+  /// The multipole method: the quadrature points of the far rule, four per
+  /// cell, then the centres, the targets.
+  std::unique_ptr<LaplaceFMM>  fmm;
+  MultipoleData                multipole;
+  Point<3>                     origin;
+  std::vector<GradientStencil> stencils;
+  /// The near corrections of H and G by rows, blocks of three; the diagonal
+  /// of H is apart.
+  struct SparseBlocks
+  {
+    std::vector<std::vector<std::pair<unsigned int, Tensor<2, 3>>>> rows;
+  };
+  SparseBlocks              near_H, near_G;
+  std::vector<Tensor<2, 3>> diagonal_H;
+  /// Compact blocks of cells, all of them, the range of this process and the
+  /// cells in it; the inverses are those of this process.
+  std::vector<std::vector<unsigned int>> blocks;
+  std::pair<unsigned int, unsigned int>  my_blocks;
+  std::vector<unsigned int>              my_rows;
+  std::vector<LAPACKFullMatrix<double>>  block_inverses;
+  mutable unsigned int                   iterations = 0;
+
+  /// The rows of the cells of a process, three for each.
+  std::vector<unsigned int>
+  rows_of(const unsigned int process) const;
+
+  /// The rows of my_rows, in their order.
   FullMatrix<double>       H, G;
   std::vector<bool>        dirichlet;
+  /// On process 0.
   LAPACKFullMatrix<double> system;
 };
 

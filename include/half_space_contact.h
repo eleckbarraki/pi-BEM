@@ -101,13 +101,15 @@ private:
  * on j), by the active set of HalfSpaceContact::solve(). A symmetric C is
  * factorised by Cholesky, any other by LU (a collocation compliance is close
  * to symmetric but not exactly). The force and the contact area sum the
- * pressures and the areas of the cells.
+ * pressures and the areas of the cells. The iteration starts from the cells
+ * of start, by default those with a negative gap0.
  */
 HalfSpaceContact::Solution
 solve_signorini(
   const std::function<double(unsigned int, unsigned int)> &coefficient,
   const std::vector<double>                               &gap0,
   const std::vector<double>                               &area,
-  const bool                                               symmetric);
+  const bool                                               symmetric,
+  const std::vector<bool>                                 &start = {});
 
 #endif

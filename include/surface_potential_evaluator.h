@@ -13,6 +13,8 @@
 
 #include <deal.II/lac/vector.h>
 
+#include <deal.II/numerics/rtree.h>
+
 #include <array>
 #include <atomic>
 #include <limits>
@@ -381,6 +383,10 @@ private:
   std::vector<std::array<unsigned int, 2>> shape_tensor_index;
   std::vector<CellData>                    cells;
   std::vector<unsigned int>                cell_position;
+  /// The centres of the cells and the boxes about their balls, with their
+  /// positions in cells, for closest_point().
+  RTree<std::pair<Point<3>, unsigned int>>       centre_tree;
+  RTree<std::pair<BoundingBox<3>, unsigned int>> box_tree;
 
   double maximum_geometry_deviation = 0.0;
 

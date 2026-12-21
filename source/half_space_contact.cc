@@ -99,7 +99,8 @@ solve_signorini(
   const std::function<double(unsigned int, unsigned int)> &coefficient,
   const std::vector<double>                               &gap0,
   const std::vector<double>                               &area,
-  const bool                                               symmetric)
+  const bool                                               symmetric,
+  const std::vector<bool>                                 &start)
 {
   const unsigned int N = gap0.size();
   AssertThrow(area.size() == N, ExcMessage("One area per cell."));
@@ -110,7 +111,7 @@ solve_signorini(
 
   std::vector<bool> active(N, false);
   for (unsigned int i = 0; i < N; ++i)
-    active[i] = gap0[i] < 0;
+    active[i] = start.empty() ? gap0[i] < 0 : start[i];
 
   // Gaps are compared with a tolerance relative to the largest overlap.
   double scale = 0;

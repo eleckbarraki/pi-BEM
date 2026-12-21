@@ -378,6 +378,21 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
       cell_position[cell->active_cell_index()] = cells.size();
       cells.push_back(std::move(data));
     }
+
+  std::vector<std::pair<Point<3>, unsigned int>>       centres;
+  std::vector<std::pair<BoundingBox<3>, unsigned int>> boxes;
+  for (unsigned int c = 0; c < cells.size(); ++c)
+    {
+      const Point<3> &centre = cells[c].centre;
+      Tensor<1, 3>    radius;
+      for (unsigned int d = 0; d < 3; ++d)
+        radius[d] = cells[c].radius;
+      centres.emplace_back(centre, c);
+      boxes.emplace_back(BoundingBox<3>({centre - radius, centre + radius}),
+                         c);
+    }
+  centre_tree = pack_rtree(centres);
+  box_tree    = pack_rtree(boxes);
 }
 
 
@@ -788,10 +803,9 @@ SurfacePotentialEvaluator::closest_point(const Point<3> &x) const
   const auto bound = [&](const CellData &data) {
     return x.distance(data.centre) - data.radius;
   };
-  unsigned int first = 0;
-  for (unsigned int c = 1; c < cells.size(); ++c)
-    if (x.distance(cells[c].centre) < x.distance(cells[first].centre))
-      first = c;
+  namespace bgi = boost::geometry::index;
+  const unsigned int first =
+    centre_tree.qbegin(bgi::nearest(x, 1))->second;
   ClosestPoint result;
   unsigned int closest = first;
   const auto   visit = [&](const unsigned int c) {
@@ -804,8 +818,20 @@ SurfacePotentialEvaluator::closest_point(const Point<3> &x) const
       }
   };
   visit(first);
-  for (unsigned int c = 0; c < cells.size(); ++c)
-    if (c != first && bound(cells[c]) < result.distance)
+  // The cells whose balls may reach closer than the first.
+  Tensor<1, 3> reach;
+  for (unsigned int d = 0; d < 3; ++d)
+    reach[d] = result.distance;
+  const BoundingBox<3>      around({x - reach, x + reach});
+  std::vector<unsigned int> others;
+  for (auto it = box_tree.qbegin(bgi::intersects(around));
+       it != box_tree.qend();
+       ++it)
+    if (it->second != first && bound(cells[it->second]) < result.distance)
+      others.push_back(it->second);
+  std::sort(others.begin(), others.end());
+  for (const unsigned int c : others)
+    if (bound(cells[c]) < result.distance)
       visit(c);
   const Geometry g =
     geometry(scratch, cells[closest], result.reference, false);

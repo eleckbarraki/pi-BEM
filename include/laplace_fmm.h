@@ -199,6 +199,19 @@ public:
     std::vector<std::vector<double>>                     &potentials) const;
 
   /**
+   * As evaluate_combined_sets(), Laplace kernel, with the gradients of the
+   * potentials with respect to the evaluation point: the set s has the
+   * charges[s] and the dipoles[s]. At most four sets. The expansions of the
+   * sets and the direct interactions run in the threads of deal.II.
+   */
+  void
+  evaluate_combined_sets_with_gradient(
+    const std::vector<std::vector<double>>               &charges,
+    const std::vector<std::vector<dealii::Tensor<1, 3>>> &dipoles,
+    std::vector<std::vector<double>>                     &potentials,
+    std::vector<std::vector<dealii::Tensor<1, 3>>>       &gradients) const;
+
+  /**
    * The Helmholtz kernel (AdditionalData::wavenumber): the potentials at all
    * points, on every process, of several sets of complex charges and
    * dipoles, first those of the sets of charges, then those of the sets of
@@ -356,6 +369,17 @@ private:
                              const double      *d,
                              double            *u,
                              double            *g) const;
+
+  /// Direct interaction of k sets of charges and dipoles of the source leaf
+  /// b with the points of the target leaf a, Laplace kernel: sources and
+  /// results, in sorted numbering, hold four arrays of the points per set,
+  /// the charge and the dipole, the potential and the gradient.
+  void
+  particle_to_particle_sets_gradient(const unsigned int a,
+                                     const unsigned int b,
+                                     const unsigned int k,
+                                     const double      *sources,
+                                     double            *results) const;
 
   /// Direct interaction of the charges of the source leaf b with the points
   /// of the target leaf a, potentials u and gradients g (three arrays, one

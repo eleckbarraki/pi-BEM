@@ -5,24 +5,24 @@ DEAL::  indentation 0.002000: forces agree to 1e-6 1
 DEAL::  indentation 0.004000: forces agree to 1e-6 1
 DEAL::Equal spheres, mirrored meshes: against one sphere on a rigid plane at half the indentation
 DEAL::  A 420 cells, 96 candidates; B 420 cells, 148 in the contact, largest ratio of the cells 1.000
-DEAL::  two bodies, indentation 0.002000: force 4.637e-05 (Hertz ratio 1.001), radius 0.03394 (ratio 1.073), peak pressure 0.02147 (ratio 0.9704), L2 error of the pressure 0.03041, 24 cells
-DEAL::  force over that on the plane 0.9973
-DEAL::  two bodies, indentation 0.004000: force 0.0001308 (Hertz ratio 0.9983), radius 0.04597 (ratio 1.028), peak pressure 0.03089 (ratio 0.9878), L2 error of the pressure 0.03810, 44 cells
+DEAL::  two bodies, indentation 0.002000: force 4.638e-05 (Hertz ratio 1.001), radius 0.03394 (ratio 1.073), peak pressure 0.02138 (ratio 0.9660), L2 error of the pressure 0.03380, 24 cells
+DEAL::  force over that on the plane 0.9974
+DEAL::  two bodies, indentation 0.004000: force 0.0001308 (Hertz ratio 0.9983), radius 0.04597 (ratio 1.028), peak pressure 0.03074 (ratio 0.9832), L2 error of the pressure 0.03722, 44 cells
 DEAL::  force over that on the plane 0.9971
 DEAL::Different spheres, meshes that do not match
 DEAL:: pressures on the first sphere
-DEAL::  A 420 cells, 120 candidates; B 564 cells, 304 in the contact, largest ratio of the cells 1.499
+DEAL::  A 420 cells, 120 candidates; B 564 cells, 305 in the contact, largest ratio of the cells 1.499
 DEAL::  closest point: largest error of the gap 8.230e-12, of the normal 8.786e-09
-DEAL::  closest point, indentation 0.002000: force 6.678e-05 (Hertz ratio 1.005), radius 0.03394 (ratio 0.9782), peak pressure 0.02589 (ratio 0.9775), L2 error of the pressure 0.06520, 24 cells
-DEAL::  closest point, indentation 0.004000: force 0.0001891 (Hertz ratio 1.006), radius 0.04997 (ratio 1.018), peak pressure 0.03704 (ratio 0.9885), L2 error of the pressure 0.06056, 52 cells
-DEAL::  A 420 cells, 120 candidates; B 564 cells, 304 in the contact, largest ratio of the cells 1.499
+DEAL::  closest point, indentation 0.002000: force 6.678e-05 (Hertz ratio 1.005), radius 0.03394 (ratio 0.9782), peak pressure 0.02588 (ratio 0.9771), L2 error of the pressure 0.06488, 24 cells
+DEAL::  closest point, indentation 0.004000: force 0.0001891 (Hertz ratio 1.006), radius 0.04997 (ratio 1.018), peak pressure 0.03702 (ratio 0.9881), L2 error of the pressure 0.06054, 52 cells
+DEAL::  A 420 cells, 120 candidates; B 564 cells, 305 in the contact, largest ratio of the cells 1.499
 DEAL::  screened field: largest error of the gap 1.920e-06, of the normal 1.676e-07
-DEAL::  screened field, indentation 0.002000: force 6.681e-05 (Hertz ratio 1.005), radius 0.03394 (ratio 0.9781), peak pressure 0.02589 (ratio 0.9774), L2 error of the pressure 0.06506, 24 cells
-DEAL::  screened field, indentation 0.004000: force 0.0001892 (Hertz ratio 1.006), radius 0.04997 (ratio 1.018), peak pressure 0.03704 (ratio 0.9883), L2 error of the pressure 0.06032, 52 cells
+DEAL::  screened field, indentation 0.002000: force 6.681e-05 (Hertz ratio 1.005), radius 0.03394 (ratio 0.9781), peak pressure 0.02588 (ratio 0.9770), L2 error of the pressure 0.06474, 24 cells
+DEAL::  screened field, indentation 0.004000: force 0.0001892 (Hertz ratio 1.006), radius 0.04997 (ratio 1.018), peak pressure 0.03702 (ratio 0.9879), L2 error of the pressure 0.06029, 52 cells
 DEAL:: pressures on the other sphere
 DEAL::  A 288 cells, 52 candidates; B 1080 cells, 615 in the contact, largest ratio of the cells 0.6660
 DEAL::  closest point: largest error of the gap 5.415e-12, of the normal 8.964e-09
-DEAL::  closest point, indentation 0.002000: force 6.887e-05 (Hertz ratio 1.036), radius 0.03599 (ratio 1.027), peak pressure 0.02628 (ratio 0.9821), L2 error of the pressure 0.1221, 12 cells
-DEAL::  closest point, indentation 0.004000: force 0.0001889 (Hertz ratio 1.005), radius 0.05091 (ratio 1.038), peak pressure 0.03620 (ratio 0.9664), L2 error of the pressure 0.07895, 24 cells
+DEAL::  closest point, indentation 0.002000: force 6.886e-05 (Hertz ratio 1.036), radius 0.03599 (ratio 1.027), peak pressure 0.02633 (ratio 0.9840), L2 error of the pressure 0.1227, 12 cells
+DEAL::  closest point, indentation 0.004000: force 0.0001889 (Hertz ratio 1.005), radius 0.05091 (ratio 1.038), peak pressure 0.03619 (ratio 0.9660), L2 error of the pressure 0.07854, 24 cells
 DEAL::Force with the roles exchanged, indentation 0.002000: ratio 1.031
-DEAL::Force with the roles exchanged, indentation 0.004000: ratio 0.9987
+DEAL::Force with the roles exchanged, indentation 0.004000: ratio 0.9988

@@ -32,7 +32,9 @@ using namespace dealii;
  *
  * The matrix is dense: n_dofs^2 doubles, and an assembly that grows with
  * the square of the cells. It is meant for the few thousand cells of a body
- * in contact, outside of the solver of BEMProblem. Not collective.
+ * in contact, outside of the solver of BEMProblem. The assembly and the
+ * products are split over the processes, each of which holds the matrix and
+ * gets the whole flux. Collective.
  */
 Vector<double>
 screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
@@ -40,6 +42,7 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
                         const Function<3>      &trace,
                         const double            kappa,
                         const bool              exterior         = false,
-                        const unsigned int      quadrature_order = 4);
+                        const unsigned int      quadrature_order = 4,
+                        const MPI_Comm          comm = MPI_COMM_WORLD);
 
 #endif

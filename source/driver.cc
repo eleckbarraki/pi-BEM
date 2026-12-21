@@ -1699,8 +1699,14 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             << "grad d_kappa to the exact one " << largest_angle << " degrees"
             << std::endl;
 
-      if (this_mpi_process != 0)
-        return;
+      // Every process follows the contact, whose assembly and solutions are
+      // collective, and holds its results; the first one writes the files.
+      const auto open = [&](const std::string &file) {
+        std::ofstream out;
+        if (this_mpi_process == 0)
+          out.open(file);
+        return out;
+      };
 
       Timer timer;
       kelvin.assemble(linear_displacements);
@@ -1816,7 +1822,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       pcout << "Kelvin contact: compliance of the candidate cells in "
             << timer.wall_time() << " s" << std::endl;
 
-      std::ofstream table(name + "_kelvin_contact.txt");
+      std::ofstream table = open(name + "_kelvin_contact.txt");
       table << "# E " << young_modulus << ", nu " << poisson_ratio << ", E* "
             << modulus << ", R " << hertz << ", sphere radius " << radius
             << ", " << n_cells << " cells, " << n_candidates << " candidates, "
@@ -1840,7 +1846,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         candidate_of[candidates[k]] = k;
       if (write_contact_fields)
         {
-          std::ofstream mesh(name + "_kelvin_mesh.csv");
+          std::ofstream mesh = open(name + "_kelvin_mesh.csv");
           mesh << "cell,x0,y0,z0,x1,y1,z1,x2,y2,z2,x3,y3,z3,cx,cy,cz,nx,ny,nz,"
                   "area,cap,candidate\n"
                << std::setprecision(12);
@@ -1859,7 +1865,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                    << candidate_of[i] << '\n';
               ++i;
             }
-          std::ofstream summary(name + "_kelvin_fields.txt");
+          std::ofstream summary = open(name + "_kelvin_fields.txt");
           summary << "# centre " << centre << "\n# radius " << radius
                   << "\n# push " << push << "\n# normal " << normal
                   << "\n# reference_gap " << reference << "\n# hertz_radius "
@@ -1975,8 +1981,9 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                     prescribed[i] = state_pressures[0][candidate_of[i]] *
                                     exact_normal[candidate_of[i]];
                 const auto    unknowns = kelvin.solve(prescribed);
-                std::ofstream out(name + "_kelvin_state_" +
-                                  Utilities::int_to_string(state, 3) + ".csv");
+                std::ofstream out =
+                  open(name + "_kelvin_state_" +
+                       Utilities::int_to_string(state, 3) + ".csv");
                 out << "cell,ux,uy,uz,p_exact,p_screened,p_screened_normal,"
                        "p_normalised,p_matched"
                     << (n_variants > 5 ? ",p_hessian,p_ray\n" : "\n")
@@ -2000,7 +2007,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       // The pressures at the largest indentation, with Hertz's profile at
       // the force of the exact gap, each cell measured from the contact
       // point of its contact in its tangent plane.
-      std::ofstream csv(name + "_kelvin_contact_pressure.csv");
+      std::ofstream csv = open(name + "_kelvin_contact_pressure.csv");
       csv << "contact,r,area,pressure_exact_gap,pressure_screened_gap,"
              "pressure_screened_gap_and_normal,"
              "pressure_normalised_gap_and_normal,"
@@ -2047,11 +2054,6 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       // to the same solution, the one with the exact gap (theorem
       // "Fixed points are exact"), at a rate which does not depend on the
       // gap for the consistent ones (theorem "Local convergence").
-      AssertThrow(n_mpi_processes == 1,
-                  ExcMessage("The iterated linearisation evaluates the "
-                             "screened field, a collective call, on the "
-                             "first process only: run on one process."));
-
       // Cumulative wall times of the iteration, by part: the exact distance,
       // the screened field (index 0 in the steps, 1 in the analysis of the
       // converged states) with the number of points evaluated, the active
@@ -2377,8 +2379,8 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         // every active cell.
         if (std::getenv("SCA_DUMP") != nullptr)
           {
-            std::ofstream dump(name + "_dump_" + std::to_string(variant) +
-                               ".csv");
+            std::ofstream dump =
+              open(name + "_dump_" + std::to_string(variant) + ".csv");
             dump << "cell,x,y,z,nx,ny,nz,p,slope_defect,normal_defect,"
                     "v_plus_minus_max,n_jump_max\n"
                  << std::setprecision(15);
@@ -2424,7 +2426,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                                       hessian_scale}};
       };
 
-      std::ofstream iterations(name + "_kelvin_iterations.txt");
+      std::ofstream iterations = open(name + "_kelvin_iterations.txt");
       iterations << "# the consistent linearisation iterated, kappa "
                  << bem_problem.screened_kappa << ", offset " << offset
                  << "\n# indentation gap step contact force "

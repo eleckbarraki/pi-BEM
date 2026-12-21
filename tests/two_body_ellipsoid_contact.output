@@ -1,11 +1,11 @@
 
 DEAL::Semi-axes 1.000 1.000 1.000: radii of curvature 1.000 1.000, ratio of the axes of the contact 1.000
-DEAL::  508 cells, 200 candidates; block 792 cells, 568 in the contact, largest ratio of the cells 1.292
+DEAL::  508 cells, 200 candidates; block 792 cells, 572 in the contact, largest ratio of the cells 1.292
 DEAL::  errors of the gap and of the normal below 1e-5: 1 1
-DEAL::  indentation 0.002000: force 0.4989 (Hertz ratio 1.021), semi-axes 0.04461 0.04461 (ratios 0.9907 0.9907), peak pressure 116.1 (ratio 0.9883), L2 error of the pressure 0.06067, 44 cells
-DEAL::  indentation 0.004000: force 1.419 (Hertz ratio 1.026), semi-axes 0.06353 0.06353 (ratios 0.9958 0.9958), peak pressure 165.2 (ratio 0.9920), L2 error of the pressure 0.04450, 88 cells
+DEAL::  indentation 0.002000: force 0.4990 (Hertz ratio 1.021), semi-axes 0.04460 0.04460 (ratios 0.9905 0.9905), peak pressure 116.2 (ratio 0.9884), L2 error of the pressure 0.06243, 44 cells
+DEAL::  indentation 0.004000: force 1.420 (Hertz ratio 1.027), semi-axes 0.06354 0.06354 (ratios 0.9958 0.9958), peak pressure 165.2 (ratio 0.9922), L2 error of the pressure 0.04402, 88 cells
 DEAL::Semi-axes 1.000 0.6000 0.8000: radii of curvature 1.250 0.4500, ratio of the axes of the contact 0.5077
 DEAL::  712 cells, 244 candidates; block 792 cells, 476 in the contact, largest ratio of the cells 1.567
 DEAL::  errors of the gap and of the normal below 1e-5: 1 1
-DEAL::  indentation 0.002000: force 0.4406 (Hertz ratio 1.019), semi-axes 0.05337 0.02739 (ratios 0.9826 0.9932), peak pressure 139.3 (ratio 0.9919), L2 error of the pressure 0.06000, 56 cells
-DEAL::  indentation 0.004000: force 1.254 (Hertz ratio 1.025), semi-axes 0.07667 0.03874 (ratios 0.9961 0.9913), peak pressure 198.1 (ratio 0.9949), L2 error of the pressure 0.03863, 108 cells
+DEAL::  indentation 0.002000: force 0.4407 (Hertz ratio 1.019), semi-axes 0.05337 0.02740 (ratios 0.9825 0.9936), peak pressure 139.4 (ratio 0.9925), L2 error of the pressure 0.05968, 56 cells
+DEAL::  indentation 0.004000: force 1.254 (Hertz ratio 1.025), semi-axes 0.07668 0.03873 (ratios 0.9962 0.9912), peak pressure 198.2 (ratio 0.9955), L2 error of the pressure 0.03843, 108 cells

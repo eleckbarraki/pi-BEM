@@ -16,6 +16,7 @@
 
 #include <deal.II/base/exceptions.h>
 #include <deal.II/base/mpi.h>
+#include <deal.II/base/parallel.h>
 
 #include "../include/helmholtz_expansions.h"
 
@@ -2205,6 +2206,278 @@ LaplaceFMM::evaluate_with_gradient(const std::vector<double> &charges,
       for (unsigned int c = 0; c < 3; ++c)
         gradients[k][c] = all[4 * k + 1 + c];
     }
+  phase_time[5] += seconds_since(start);
+  ++n_evaluations;
+  if (n_evaluations == 1 && n_mpi_processes > 1)
+    {
+      std::array<double, 6> times;
+      for (unsigned int i = 0; i < times.size(); ++i)
+        times[i] = phase_time[i] - times_before[i];
+      rebalance(times);
+    }
+}
+
+
+
+void
+LaplaceFMM::particle_to_particle_sets_gradient(const unsigned int a,
+                                               const unsigned int b,
+                                               const unsigned int k,
+                                               const double      *sources,
+                                               double            *results) const
+{
+  const Box         &A = boxes[a];
+  const Box         &B = boxes[b];
+  const double      *x = sorted_coordinates[0].data();
+  const double      *y = sorted_coordinates[1].data();
+  const double      *z = sorted_coordinates[2].data();
+  const unsigned int n = points.size();
+  for (unsigned int i = A.begin; i < A.target_end; ++i)
+    {
+      const double xi = x[i], yi = y[i], zi = z[i];
+      unsigned int j = B.begin;
+#if defined(__AVX2__) && defined(__FMA__)
+      const __m256d vx = _mm256_set1_pd(xi), vy = _mm256_set1_pd(yi),
+                    vz = _mm256_set1_pd(zi), three = _mm256_set1_pd(3.);
+      __m256d sums[16];
+      for (unsigned int c = 0; c < 4 * k; ++c)
+        sums[c] = _mm256_setzero_pd();
+      for (; j < B.end; j += 4)
+        {
+          const __m256i mask =
+            _mm256_cmpgt_epi64(_mm256_set1_epi64x(
+                                 static_cast<long long>(B.end) - j),
+                               _mm256_set_epi64x(3, 2, 1, 0));
+          const __m256d rx =
+            _mm256_sub_pd(vx, _mm256_maskload_pd(x + j, mask));
+          const __m256d ry =
+            _mm256_sub_pd(vy, _mm256_maskload_pd(y + j, mask));
+          const __m256d rz =
+            _mm256_sub_pd(vz, _mm256_maskload_pd(z + j, mask));
+          const __m256d r2 =
+            _mm256_fmadd_pd(rx,
+                            rx,
+                            _mm256_fmadd_pd(ry, ry, _mm256_mul_pd(rz, rz)));
+          // Zero for the point itself. The lanes beyond the leaf have no
+          // sources.
+          const __m256d inverse = inverse_sqrt(r2);
+          const __m256d square  = _mm256_mul_pd(inverse, inverse);
+          const __m256d cube    = _mm256_mul_pd(square, inverse);
+          for (unsigned int s = 0; s < k; ++s)
+            {
+              const double *source = sources + 4 * s * n + j;
+              const __m256d q      = _mm256_maskload_pd(source, mask);
+              const __m256d dx     = _mm256_maskload_pd(source + n, mask);
+              const __m256d dy     = _mm256_maskload_pd(source + 2 * n, mask);
+              const __m256d dz     = _mm256_maskload_pd(source + 3 * n, mask);
+              // u = q / r + d.r / r^3,
+              // grad u = d / r^3 - (q / r^3 + 3 d.r / r^5) r
+              const __m256d m = _mm256_mul_pd(
+                cube,
+                _mm256_fmadd_pd(dx,
+                                rx,
+                                _mm256_fmadd_pd(dy,
+                                                ry,
+                                                _mm256_mul_pd(dz, rz))));
+              const __m256d f =
+                _mm256_fmadd_pd(q,
+                                cube,
+                                _mm256_mul_pd(three, _mm256_mul_pd(m, square)));
+              __m256d *sum = sums + 4 * s;
+              sum[0] =
+                _mm256_add_pd(sum[0], _mm256_fmadd_pd(q, inverse, m));
+              sum[1] = _mm256_add_pd(
+                sum[1],
+                _mm256_fmsub_pd(dx, cube, _mm256_mul_pd(f, rx)));
+              sum[2] = _mm256_add_pd(
+                sum[2],
+                _mm256_fmsub_pd(dy, cube, _mm256_mul_pd(f, ry)));
+              sum[3] = _mm256_add_pd(
+                sum[3],
+                _mm256_fmsub_pd(dz, cube, _mm256_mul_pd(f, rz)));
+            }
+        }
+      for (unsigned int c = 0; c < 4 * k; ++c)
+        results[c * n + i] += horizontal_sum(sums[c]);
+#else
+      for (; j < B.end; ++j)
+        {
+          const double rx = xi - x[j], ry = yi - y[j], rz = zi - z[j];
+          const double r2       = rx * rx + ry * ry + rz * rz;
+          const bool   distinct = r2 > 0.;
+          const double inverse =
+            (distinct ? 1. : 0.) / std::sqrt(distinct ? r2 : 1.);
+          const double square = inverse * inverse, cube = square * inverse;
+          for (unsigned int s = 0; s < k; ++s)
+            {
+              const double *source = sources + 4 * s * n + j;
+              const double  q = source[0], dx = source[n], dy = source[2 * n],
+                           dz  = source[3 * n];
+              const double m   = cube * (dx * rx + dy * ry + dz * rz);
+              const double f   = q * cube + 3 * m * square;
+              double      *sum = results + 4 * s * n + i;
+              sum[0] += q * inverse + m;
+              sum[n] += dx * cube - f * rx;
+              sum[2 * n] += dy * cube - f * ry;
+              sum[3 * n] += dz * cube - f * rz;
+            }
+        }
+#endif
+    }
+}
+
+
+
+void
+LaplaceFMM::evaluate_combined_sets_with_gradient(
+  const std::vector<std::vector<double>>         &charges,
+  const std::vector<std::vector<Tensor<1, 3>>>   &dipoles,
+  std::vector<std::vector<double>>               &potentials,
+  std::vector<std::vector<Tensor<1, 3>>>         &gradients) const
+{
+  AssertThrow(data.kappa == 0. && data.wavenumber == 0.,
+              ExcMessage("Gradients of combined sets are implemented for the "
+                         "Laplace kernel."));
+  const unsigned int k = charges.size(), n = points.size(),
+                     p = data.order, nc = LE::n_coefficients(p);
+  AssertThrow(k >= 1 && k <= 4 && dipoles.size() == k,
+              ExcMessage("One to four sets of charges and dipoles."));
+  for (unsigned int s = 0; s < k; ++s)
+    AssertThrow(charges[s].size() == n && dipoles[s].size() == n,
+                ExcMessage("One charge and one dipole per point."));
+
+  // Sources and results by set, component and sorted point.
+  std::vector<double> sources(4 * k * n), results(4 * k * n, 0.);
+  const auto          each_set = [&](const auto &work) {
+    parallel::apply_to_subranges(
+      0u,
+      k,
+      [&](const unsigned int begin, const unsigned int end) {
+        for (unsigned int s = begin; s < end; ++s)
+          work(s);
+      },
+      1);
+  };
+  const std::array<double, 6>           times_before = phase_time;
+  std::vector<std::vector<LE::complex>> M(k), L(k);
+
+  auto start = std::chrono::steady_clock::now();
+  each_set([&](const unsigned int s) {
+    double *const source = &sources[4 * s * n];
+    for (unsigned int i = 0; i < n; ++i)
+      {
+        source[i] = charges[s][permutation[i]];
+        for (unsigned int c = 0; c < 3; ++c)
+          source[(c + 1) * n + i] = dipoles[s][permutation[i]][c];
+      }
+    M[s].assign(boxes.size() * nc, 0.);
+    LE::Workspace w(p);
+    for (const unsigned int leaf : my_leaves)
+      {
+        const Box &box = boxes[leaf];
+        for (unsigned int i = box.begin; i < box.end; ++i)
+          {
+            const Tensor<1, 3> offset = sorted_points[i] - box.center;
+            const Tensor<1, 3> dipole(
+              {source[n + i], source[2 * n + i], source[3 * n + i]});
+            if (source[i] != 0)
+              LE::add_charge(w, source[i], offset, &M[s][leaf * nc]);
+            if (dipole.norm_square() != 0)
+              LE::add_dipole(w, dipole, offset, &M[s][leaf * nc]);
+          }
+      }
+    for (auto b = my_boxes.rbegin(); b != my_boxes.rend(); ++b)
+      if (boxes[*b].parent != invalid)
+        {
+          const Box &box = boxes[*b];
+          LE::multipole_to_multipole(w,
+                                     &M[s][*b * nc],
+                                     box.center - boxes[box.parent].center,
+                                     &M[s][box.parent * nc]);
+        }
+  });
+  phase_time[0] += seconds_since(start);
+
+  start = std::chrono::steady_clock::now();
+  if (n_mpi_processes > 1)
+    for (auto &expansions : M)
+      sum_over_processes(expansions, mpi_communicator);
+  phase_time[1] += seconds_since(start);
+
+  start = std::chrono::steady_clock::now();
+  each_set([&](const unsigned int s) {
+    L[s].assign(boxes.size() * nc, 0.);
+    real_multipoles(M[s].data(), 1);
+    multipole_to_local(reinterpret_cast<const double *>(M[s].data()),
+                       reinterpret_cast<double *>(L[s].data()),
+                       1);
+    complex_locals(L[s].data(), 1);
+  });
+  phase_time[2] += seconds_since(start);
+
+  start = std::chrono::steady_clock::now();
+  each_set([&](const unsigned int s) {
+    LE::Workspace w(p);
+    double *const result = &results[4 * s * n];
+    for (const unsigned int b : my_target_boxes)
+      if (boxes[b].parent != invalid)
+        {
+          const Box &box = boxes[b];
+          LE::local_to_local(w,
+                             &L[s][box.parent * nc],
+                             box.center - boxes[box.parent].center,
+                             &L[s][b * nc]);
+        }
+    for (const unsigned int leaf : my_leaves)
+      {
+        const Box &box = boxes[leaf];
+        for (unsigned int i = box.begin; i < box.target_end; ++i)
+          {
+            const Tensor<1, 3> offset = sorted_points[i] - box.center;
+            result[i] = LE::evaluate_local(w, &L[s][leaf * nc], offset);
+            const Tensor<1, 3> g =
+              LE::evaluate_local_gradient(w, &L[s][leaf * nc], offset);
+            for (unsigned int c = 0; c < 3; ++c)
+              result[(c + 1) * n + i] = g[c];
+          }
+      }
+  });
+  phase_time[3] += seconds_since(start);
+
+  // The direct interactions, the pairs of one target box in one thread.
+  start      = std::chrono::steady_clock::now();
+  auto pairs = my_p2p_pairs;
+  std::sort(pairs.begin(), pairs.end());
+  std::vector<unsigned int> groups;
+  for (unsigned int i = 0; i < pairs.size(); ++i)
+    if (i == 0 || pairs[i].first != pairs[i - 1].first)
+      groups.push_back(i);
+  const unsigned int n_groups = groups.size();
+  groups.push_back(pairs.size());
+  parallel::apply_to_subranges(
+    0u,
+    n_groups,
+    [&](const unsigned int begin, const unsigned int end) {
+      for (unsigned int i = groups[begin]; i < groups[end]; ++i)
+        particle_to_particle_sets_gradient(
+          pairs[i].first, pairs[i].second, k, sources.data(), results.data());
+    },
+    4);
+  phase_time[4] += seconds_since(start);
+
+  start = std::chrono::steady_clock::now();
+  if (n_mpi_processes > 1)
+    sum_over_processes(results, mpi_communicator);
+  potentials.assign(k, std::vector<double>(n));
+  gradients.assign(k, std::vector<Tensor<1, 3>>(n));
+  for (unsigned int s = 0; s < k; ++s)
+    for (unsigned int i = 0; i < n; ++i)
+      {
+        const double *result          = &results[4 * s * n + i];
+        potentials[s][permutation[i]] = result[0];
+        for (unsigned int c = 0; c < 3; ++c)
+          gradients[s][permutation[i]][c] = result[(c + 1) * n];
+      }
   phase_time[5] += seconds_since(start);
   ++n_evaluations;
   if (n_evaluations == 1 && n_mpi_processes > 1)

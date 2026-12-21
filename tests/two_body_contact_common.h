@@ -85,9 +85,11 @@ struct Body
   }
 
   // Hold the cells whose centre is farther than depth from the contact
-  // point along the axis of the contact.
+  // point along the axis of the contact. With multipole, no matrices.
   void
-  assemble(const Tensor<1, 3> &axis, const double depth)
+  assemble(const Tensor<1, 3>                     &axis,
+           const double                            depth,
+           const KelvinCollocation::MultipoleData *multipole = nullptr)
   {
     kelvin = std::make_unique<KelvinCollocation>(tria,
                                                  mapping,
@@ -96,7 +98,10 @@ struct Body
     std::vector<bool> held(kelvin->n_cells());
     for (unsigned int i = 0; i < held.size(); ++i)
       held[i] = std::abs((kelvin->centre(i) - pole) * axis) > depth;
-    kelvin->assemble(true);
+    if (multipole != nullptr)
+      kelvin->assemble_multipole(true, *multipole);
+    else
+      kelvin->assemble(true);
     kelvin->factorize(held);
   }
 
@@ -156,7 +161,9 @@ make_sphere(const Material     &material,
             const Point<3>     &pole,
             const Tensor<1, 3> &direction,
             const unsigned int  levels,
-            const double        tilt)
+            const double        tilt,
+            const double        zone                          = 0.1,
+            const KelvinCollocation::MultipoleData *multipole = nullptr)
 {
   auto           body   = std::make_unique<Body>(material, pole);
   const Point<3> centre = pole + material.radius * direction;
@@ -171,8 +178,8 @@ make_sphere(const Material     &material,
   tria.set_all_manifold_ids(0);
   tria.set_manifold(0, SphericalManifold<2, 3>(centre));
   tria.refine_global(2);
-  body->refine(levels, 0.35 * material.radius, 0.1);
-  body->assemble(direction, 1.5 * material.radius);
+  body->refine(levels, 0.35 * material.radius, zone);
+  body->assemble(direction, 1.5 * material.radius, multipole);
   return body;
 }
 
@@ -184,7 +191,8 @@ make_block(const double        young,
            const double        poisson,
            const Tensor<2, 3> &rotation,
            const unsigned int  levels,
-           const double        zone = 0.1)
+           const double        zone                          = 0.1,
+           const KelvinCollocation::MultipoleData *multipole = nullptr)
 {
   auto body = std::make_unique<Body>(
     Material{std::numeric_limits<double>::infinity(), young, poisson},
@@ -196,7 +204,7 @@ make_block(const double        young,
     [&](const Point<3> &x) { return Point<3>(rotation * x); }, body->tria);
   body->tria.refine_global(2);
   body->refine(levels, 0.6, zone);
-  body->assemble(rotation * Tensor<1, 3>({0., 0., 1.}), 1.99);
+  body->assemble(rotation * Tensor<1, 3>({0., 0., 1.}), 1.99, multipole);
   return body;
 }
 
