@@ -71,6 +71,10 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
     }
   first_source.push_back(sources.size());
   sigma = position_flux > 0 ? 1. : -1.;
+  // In an unbounded domain the integral above measures the obstacle, which
+  // the normals point into, not the region where phi is evaluated.
+  if (data.unbounded_domain)
+    sigma = -sigma;
 
   SurfacePotentialEvaluator::Densities densities;
   densities.flux_coefficients  = &this->flux;

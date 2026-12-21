@@ -149,7 +149,7 @@ public:
 
   /// Contact detection after the rigid motion sweep, between the moving
   /// body (rigid) and the cells of contact_deformable_material_ids (an
-  /// elastic half-space). The touch approach of every cell of both bodies,
+  /// elastic half-space). The estimated gap of every cell of both bodies,
   /// the further approach at which it touches the other body, comes from
   /// dphi_dn as chosen by contact_gap_estimate: by default dphi_dn at the
   /// last position and, after a second solve on the same mesh, with the
@@ -157,21 +157,31 @@ public:
   /// the two values extrapolated to zero; or the gap of one solve by the
   /// parallel-wall formula, with or without the curvature correction
   /// (BEMProblem::estimate_cell_gaps()). The moving body is then pushed
-  /// further along motion_direction, by each of contact_approaches or by the
-  /// approach that gives each of contact_forces. Detection treats both
-  /// bodies in the same way: every cell whose touch approach is below the
+  /// further along motion_direction, by the first estimated gap plus each
+  /// of contact_detection_indentations, or by the approach that gives each
+  /// of contact_forces. Detection treats both
+  /// bodies in the same way: every cell whose estimated gap is below the
   /// approach is flagged. The pressure on the flagged deformable cells
   /// solves the Signorini conditions with the Boussinesq compliance
-  /// (solve_signorini()), the gap being the touch approach minus the
+  /// (solve_signorini()), the gap being the estimated gap minus the
   /// approach; each flagged rigid cell takes the pressure of the deformable
   /// cell under its centre, as the reaction. The results are compared with
-  /// Hertz for the sphere fitted to the moving body. At the last case the
+  /// Hertz for the sphere fitted to the moving body. With contact_deformed
+  /// each case is solved again on the deformed configuration: the mesh
+  /// refined towards the gaps of the last solve, or solved first and then
+  /// refined towards the gaps of the case and solved again
+  /// (contact_deformed_refinement),
+  /// the deformable surface displaced by the pressure of the touch
+  /// approaches as they are, the moving body moved by the approach less
+  /// contact_deformed_safety_gap; the estimated gaps of the cells estimated
+  /// again there, and the Signorini problem solved with them. At the last
+  /// case the
   /// deformable surface is deformed by the computed displacement and the
   /// moving body is moved by the approach. Files: <Output file name>
   /// _contact_detection.txt (one line per case); for every case k,
   /// _contact_detection_<k>.csv (the cells of both bodies near the contact)
   /// and _contact_detection_<k>.vtu (the geometry of the case, with
-  /// dphi_dn, the touch approach, the pressure and the contact flag on both
+  /// dphi_dn, the estimated gap, the pressure and the contact flag on both
   /// bodies); and _contact_detection.pvd, which lists the .vtu files with
   /// the approach as time, for an animation.
   void
@@ -269,13 +279,30 @@ protected:
   double                       gap_refinement_minimum = 0;
   bool                         gap_refinement_curvature = true;
   std::set<types::material_id> gap_refinement_material_ids;
+  /// false: the gap refinement only at the first position of the sweep.
+  bool                         gap_refinement_every_position = true;
 
   /// contact detection (contact_detection_study()): off without plane
   /// material ids
   std::set<types::material_id> contact_deformable_material_ids;
-  std::vector<double>          contact_approaches;
+  /// Imposed indentations beyond the first contact: each one gives the case
+  /// with the approach first_contact + indentation.
+  std::vector<double>          contact_detection_indentations;
   std::vector<double>          contact_forces;
   std::string                  contact_gap_estimate = "linear_extrapolation";
+  /// Each case solved again on the deformed configuration (see
+  /// contact_detection_study()).
+  bool                         contact_deformed = false;
+  double                       contact_deformed_safety_gap   = 0.005;
+  /// Smoothing iterations of the displacements of the deformable surface
+  /// in the deformed configuration (parameter Displacement smoothing
+  /// iterations).
+  unsigned int                 contact_displacement_smoothing = 1;
+  /// none, previous_gaps or current_gaps (see the parameter Deformed
+  /// refinement).
+  std::string                  contact_deformed_refinement = "none";
+  /// Deformed scheme: predictor or continuation.
+  std::string                  contact_deformed_scheme = "predictor";
 
   /// obstacle distance study (obstacle_distance_study()): off without
   /// body material ids

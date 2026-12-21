@@ -22,6 +22,7 @@
 #include <sstream>
 
 #include "../include/half_space_contact.h"
+#include "../include/gap_model.h"
 #include "../include/kelvin_collocation.h"
 #include "../include/obstacle_distance.h"
 #include "Teuchos_TimeMonitor.hpp"
@@ -103,7 +104,9 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "",
       Patterns::List(Patterns::Double()),
       "The displacements along the direction, from the position of the grid "
-      "file, at which the problem is solved, in this order; empty: no sweep.");
+      "file, at which the problem is solved, in this order; empty: no sweep, "
+      "except with the Contact detection, which then solves at the position "
+      "of the grid file.");
     prm.declare_entry(
       "Gap refinement cycles",
       "0",
@@ -126,8 +129,8 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "true",
       Patterns::Bool(),
       "true: the local gap from dphi_dn with the first order in the "
-      "curvatures of the cell and of the facing surface (GapModel, "
-      "gap_model.h; curvatures from the divergence of the nodal normals); "
+      "curvature of the cell, the other surface taken as a plane (GapModel, "
+      "gap_model.h; curvature from the divergence of the nodal normals); "
       "false: "
       "between parallel walls, (2 / kappa) artanh(dphi_dn / kappa).");
     prm.declare_entry("Gap refinement material ids",
@@ -135,6 +138,13 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       Patterns::List(Patterns::Integer(0)),
                       "The material ids of the cells that may be refined; "
                       "empty: all.");
+    prm.declare_entry("Gap refinement at every position",
+                      "true",
+                      Patterns::Bool(),
+                      "true: the gap refinement is done at every position "
+                      "of the Displacements; false: only at the first one, "
+                      "and the next positions are solved once on that "
+                      "mesh.");
   }
   prm.leave_subsection();
 
@@ -219,12 +229,14 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "this one is an elastic half-space normal to the motion, with the "
       "Young modulus and the Poisson ratio of the Contact subsection.");
     prm.declare_entry(
-      "Approaches",
+      "Indentations",
       "",
       Patterns::List(Patterns::Double(0)),
-      "Imposed displacements of the moving body along the Direction of the "
-      "Rigid motion, measured from its last position. The body touches the "
-      "plane once the approach exceeds the smallest gap.");
+      "Imposed indentations: for each one, the moving body is pushed along "
+      "the Direction of the Rigid motion by the first estimated gap "
+      "(estimated from dphi_dn at the last position of the Rigid motion, or "
+      "at the position of the grid file without Displacements) plus this "
+      "indentation.");
     prm.declare_entry(
       "Gap estimate",
       "linear_extrapolation",
@@ -237,8 +249,8 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "motion). 1d_approximation: the gap of the one-dimensional solution "
       "between parallel walls, g = (2 / kappa) artanh(dphi_dn / kappa), from "
       "one solve (GapModel, gap_model.h). curvature_correction: the same with "
-      "the correction for the curvatures of the cell and of the facing cell "
-      "(GapModel, gap_model.h). The two "
+      "the correction for the curvature of the cell, the other surface taken "
+      "as a plane (GapModel, gap_model.h). The two "
       "formulas give the gap normal to the surfaces. Cells farther than "
       "1 / kappa are taken never to touch.");
     prm.declare_entry("Forces",
@@ -246,7 +258,76 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       Patterns::List(Patterns::Double(0)),
                       "Imposed forces on the moving body: for each one, the "
                       "approach that gives this contact force is found by "
-                      "bisection. These cases follow the Approaches.");
+                      "bisection. These cases follow the Indentations.");
+    prm.declare_entry(
+      "Deformed configuration",
+      "false",
+      Patterns::Bool(),
+      "false: the estimated gaps of all the cells come from the one solve "
+      "at the last position of the Rigid motion, before any contact. true: "
+      "for each case, (1) with Deformed refinement = previous_gaps, the "
+      "mesh is refined towards the gaps of the last solve; (2) the pressure "
+      "from the "
+      "estimated gaps as they are displaces the deformable surface "
+      "(Boussinesq), the moving body is placed at the approach less the "
+      "Deformed safety gap, and the problem is solved again: every cell gets "
+      "a new estimated gap from its gap there, less the safety gap and the "
+      "displacement of the surface under it, plus the approach; (3) the "
+      "Signorini problem with these estimated gaps. With Deformed "
+      "refinement = current_gaps, (2) and (3) are done on the mesh of the "
+      "previous case, the mesh is refined towards the gaps of this solve, "
+      "and (2) and (3) are done again on the refined mesh.");
+    prm.declare_entry(
+      "Deformed scheme",
+      "predictor",
+      Patterns::Selection("predictor|continuation"),
+      "With Deformed configuration, which displacement deforms the body for "
+      "the solve of a case. predictor: that of the pressure of a Signorini "
+      "problem with the estimated gaps as they are, at the approach of the "
+      "case; then the Signorini problem again with the new gaps. "
+      "continuation: that of the final pressure of the previous case (none "
+      "for the first case, and carried to the new vertices of a "
+      "refinement); then one Signorini problem with the new gaps, whose "
+      "displacement deforms the body in the next case. With continuation "
+      "the moving body is still placed at the approach of the case less the "
+      "Deformed safety gap, so the safety gap must be larger than the step "
+      "between two cases, or the surfaces touch.");
+    prm.declare_entry(
+      "Deformed safety gap",
+      "0.005",
+      Patterns::Double(0),
+      "In the solve on the deformed configuration the moving body is "
+      "placed this much short of the approach, so that the two surfaces "
+      "stay apart also where they are in contact (touching surfaces make "
+      "the near-singular integrals and the linear solve fail); the gaps "
+      "estimated there are reduced by it.");
+    prm.declare_entry(
+      "Displacement smoothing iterations",
+      "1",
+      Patterns::Integer(0),
+      "With Deformed configuration, the displacements of the vertices of "
+      "the deformable surface are regularized before the surface is "
+      "deformed (regularize_displacements in contact_detection_study()): "
+      "this many iterations in which every vertex takes the mean of its own "
+      "displacement and of the mean of its neighbours along the edges; 0: no "
+      "smoothing. One iteration is enough to remove the pressure peaks "
+      "that the steps of the unsmoothed displacement cause at the edge of "
+      "the contact. The hanging vertices always take the linear interpolation "
+      "between the two ends of their edge, and the estimated gaps use the "
+      "displacement of the surface as it is deformed.");
+    prm.declare_entry(
+      "Deformed refinement",
+      "none",
+      Patterns::Selection("none|previous_gaps|current_gaps"),
+      "With Deformed configuration, how the mesh is refined in each case, "
+      "towards the gaps estimated by a solve (Gap refinement ratio, minimum "
+      "size and material ids of the Rigid motion). none: the mesh stays as "
+      "the Rigid motion left it. previous_gaps: at the start of each case, "
+      "towards the gaps of the last solve, that is of the previous case "
+      "(or of the Rigid motion for the first case), then one solve. "
+      "current_gaps: one solve at the approach of the case on the mesh of "
+      "the previous case, the refinement towards the gaps of this solve, "
+      "and a second solve on the refined mesh.");
   }
   prm.leave_subsection();
 
@@ -277,11 +358,20 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
     prm.declare_entry(
       "Elastic model",
       "half-space",
-      Patterns::Selection("half-space|kelvin"),
+      Patterns::Selection("half-space|kelvin|bem"),
       "half-space: the body an elastic half-space on a grid of the contact "
       "plane (HalfSpaceContact); kelvin: the finite body by Kelvin's "
       "boundary elements on its own mesh (KelvinCollocation), loaded by a "
-      "cap of prescribed displacement on the side away from the obstacle.");
+      "cap of prescribed displacement on the side away from the obstacle. "
+      "In the contact detection: half-space, the Boussinesq compliance of "
+      "the deformable surface normal to the motion; kelvin, the deformable "
+      "body by Kelvin's boundary elements on its cells of the mesh, clamped "
+      "on the face away from the contact, with the pressure along the "
+      "gradient of phi of each cell. bem (contact detection only): as "
+      "kelvin, but by the elastic problem of BEMProblem, Somigliana's "
+      "identity on the nodes of the mesh with the finite element and the "
+      "quadrature rules of the scalar problem, so that the displacement of "
+      "every vertex comes from the solution.");
     prm.declare_entry("Contact refinement levels",
                       "4",
                       Patterns::Integer(0),
@@ -381,6 +471,8 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     for (const auto &id :
          Utilities::split_string_list(prm.get("Gap refinement material ids")))
       gap_refinement_material_ids.insert(Utilities::string_to_int(id));
+    gap_refinement_every_position =
+      prm.get_bool("Gap refinement at every position");
   }
   prm.leave_subsection();
 
@@ -419,11 +511,17 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     for (const auto &id :
          Utilities::split_string_list(prm.get("Deformable material ids")))
       contact_deformable_material_ids.insert(Utilities::string_to_int(id));
-    contact_approaches = Utilities::string_to_double(
-      Utilities::split_string_list(prm.get("Approaches")));
+    contact_detection_indentations = Utilities::string_to_double(
+      Utilities::split_string_list(prm.get("Indentations")));
     contact_forces = Utilities::string_to_double(
       Utilities::split_string_list(prm.get("Forces")));
-    contact_gap_estimate = prm.get("Gap estimate");
+    contact_gap_estimate        = prm.get("Gap estimate");
+    contact_deformed            = prm.get_bool("Deformed configuration");
+    contact_deformed_safety_gap   = prm.get_double("Deformed safety gap");
+    contact_displacement_smoothing =
+      prm.get_integer("Displacement smoothing iterations");
+    contact_deformed_refinement = prm.get("Deformed refinement");
+    contact_deformed_scheme     = prm.get("Deformed scheme");
   }
   prm.leave_subsection();
 
@@ -531,8 +629,11 @@ Driver<dim>::run()
 
     if (!body_material_ids.empty())
       obstacle_distance_study();
-    else if (!motion_displacements.empty())
+    else if (!motion_displacements.empty() ||
+             !contact_deformable_material_ids.empty())
       {
+        // Without Displacements the sweep has the one position of the grid
+        // file.
         rigid_motion_sweep();
         if (!contact_deformable_material_ids.empty())
           contact_detection_study();
@@ -699,8 +800,8 @@ Driver<dim>::rigid_motion_sweep()
               ExcMessage("The rigid motion sweep needs Set Global Refinement "
                          "= true: the mesh stays fixed while the body moves."));
   AssertThrow(!moving_material_ids.empty(),
-              ExcMessage("Rigid motion: Displacements are given, but no "
-                         "Moving material ids."));
+              ExcMessage("Rigid motion: Displacements or a Contact "
+                         "detection are given, but no Moving material ids."));
   AssertThrow(motion_direction.norm() > 0,
               ExcMessage("Rigid motion: the Direction is zero."));
   const Tensor<1, dim> direction = motion_direction / motion_direction.norm();
@@ -718,18 +819,23 @@ Driver<dim>::rigid_motion_sweep()
       table << std::setprecision(10);
     }
 
+  // Without Displacements the problem is solved at the position of the grid
+  // file only.
+  const std::vector<double> displacements = motion_displacements.empty() ?
+                                              std::vector<double>{0.} :
+                                              motion_displacements;
   double displacement = 0;
-  for (unsigned int k = 0; k < motion_displacements.size(); ++k)
+  for (unsigned int k = 0; k < displacements.size(); ++k)
     {
       // The displacements are measured from the position of the grid file,
       // so the steps do not accumulate rounding.
-      const double step = motion_displacements[k] - displacement;
+      const double step = displacements[k] - displacement;
       if (step != 0)
         {
           computational_domain.translate_cells(moving_material_ids,
                                                step * direction);
           bem_problem.geometry_changed();
-          displacement = motion_displacements[k];
+          displacement = displacements[k];
         }
       const auto [gap, closest] =
         computational_domain.gap_between(moving_material_ids);
@@ -752,7 +858,8 @@ Driver<dim>::rigid_motion_sweep()
             MPI_Barrier(MPI_COMM_WORLD);
             solve_components();
           }
-          if (cycle == gap_refinement_cycles)
+          if (cycle == gap_refinement_cycles ||
+              (k > 0 && !gap_refinement_every_position))
             break;
           pcout << "  gap refinement cycle " << cycle + 1 << " of "
                 << gap_refinement_cycles << std::endl;
@@ -794,8 +901,10 @@ Driver<dim>::contact_detection_study()
     AssertThrow(false, ExcMessage("The contact detection is 3d only."));
   else
     {
-      AssertThrow(!contact_approaches.empty() || !contact_forces.empty(),
-                  ExcMessage("Contact detection: give Approaches or Forces."));
+      AssertThrow(!contact_detection_indentations.empty() ||
+                    !contact_forces.empty(),
+                  ExcMessage("Contact detection: give Indentations or "
+                             "Forces."));
       AssertThrow(young_modulus > 0 && poisson_ratio < 0.5,
                   ExcMessage("Contact detection: the Young modulus must be "
                              "positive and the Poisson ratio below 0.5."));
@@ -819,7 +928,7 @@ Driver<dim>::contact_detection_study()
       const Tensor<1, 3> second = cross_product_3d(normal, first);
 
       // 1. dphi_dn at the centre of every cell at the last position, and
-      //    the touch approach of every cell (the further approach at which
+      //    the estimated gap of every cell (the further approach at which
       //    the cell touches the other body) by one of three estimates:
       //    - linear_extrapolation: a second solve on the same mesh with the
       //      rigid body moved back by the probe step; the line through the
@@ -832,47 +941,164 @@ Driver<dim>::contact_detection_study()
       //    - 1d_approximation: the gap of the one-dimensional solution
       //      between parallel walls, g = (2 / kappa) artanh(dphi_dn / kappa),
       //      from the one solve.
-      //    - curvature_correction: g from GapModel with the curvatures of the
-      //      cell and of the facing cell (BEMProblem::estimate_cell_gaps()).
+      //    - curvature_correction: g from GapModel with the curvature of the
+      //      cell, the other surface taken as a plane
+      //      (BEMProblem::estimate_cell_gaps()).
       //    The two formulas give the gap normal to the surfaces, which is
       //    taken as the distance along the motion.
       const double contact_probe_step = 0.1 / bem_problem.screened_kappa;
       const bool   extrapolate        = contact_gap_estimate == "linear_extrapolation";
-      const std::vector<double> flux_here =
-        bem_problem.cell_centre_values(boundary_conditions.get_dphi_dn(0));
-      std::vector<double> flux_back(flux_here.size(),
-                                    std::numeric_limits<double>::quiet_NaN());
-      std::vector<double> touch_by_formula;
-      if (extrapolate)
-        {
-          pcout << "\n  Contact detection: the rigid body moves back by "
-                << contact_probe_step << " for a second solve on the same mesh"
-                << std::endl;
-          computational_domain.translate_cells(rigid,
-                                               -contact_probe_step * direction);
-          bem_problem.geometry_changed();
+      // dphi_dn at the cell centres and the estimated gap of every active
+      // cell, from the solution of the configuration as it is now; with the
+      // linear extrapolation, after a second solve with the rigid body moved
+      // back by the probe step. Indexed by active_cell_index().
+      // With the Kelvin model, also the direction of the gradient of phi at
+      // every cell, along which the contact pressure acts: phi = 1 on the
+      // surface, so the gradient is normal to it, grad phi = dphi_dn n, and
+      // its direction is that of the mean of the nodal normals of the cell
+      // in the configuration of the solve (oriented later, into the
+      // deformable body).
+      // Elastic model = bem: also the estimated gap and the direction of the
+      // gradient of phi at every vertex of the deformable body, from the
+      // nodal dphi_dn and normals, indexed by vertex index (infinity and zero
+      // elsewhere).
+      struct Estimate
+      {
+        std::vector<double>       flux, flux_back, estimated_gap;
+        std::vector<Tensor<1, 3>> push;
+        std::vector<double>       vertex_gap;
+        std::vector<Tensor<1, 3>> vertex_push;
+      };
+      // The Signorini problem is on the vertices of the deformable body with
+      // the half-space and the bem models (with the Kelvin model it is on
+      // the cells): the estimate then also gives the estimated gap of every
+      // vertex.
+      const bool signorini_on_vertices = elastic_model != "kelvin";
+      const auto cell_normals = [&]() {
+        const Vector<double> normals(bem_problem.vector_normals_solution);
+        const auto          &fe = bem_problem.gradient_dh.get_fe();
+        std::vector<Tensor<1, 3>>            result(tria.n_active_cells());
+        std::vector<types::global_dof_index> dofs(fe.n_dofs_per_cell());
+        for (const auto &cell : bem_problem.gradient_dh.active_cell_iterators())
           {
-            Teuchos::TimeMonitor LocalTimer(*SolveTime);
-            bem_problem.reinit();
-            MPI_Barrier(MPI_COMM_WORLD);
-            solve_components();
+            cell->get_dof_indices(dofs);
+            Tensor<1, 3> n;
+            for (unsigned int i = 0; i < dofs.size(); ++i)
+              n[fe.system_to_component_index(i).first] += normals[dofs[i]];
+            if (n.norm() > 0)
+              n /= n.norm();
+            result[cell->active_cell_index()] = n;
           }
-          flux_back =
-            bem_problem.cell_centre_values(boundary_conditions.get_dphi_dn(0));
-          computational_domain.translate_cells(rigid,
-                                               contact_probe_step * direction);
-          bem_problem.geometry_changed();
-        }
-      else
-        {
-          const auto gaps = bem_problem.estimate_cell_gaps(
-            boundary_conditions.get_dphi_dn(0),
-            both,
-            contact_gap_estimate == "curvature_correction");
-          touch_by_formula.resize(gaps.size());
-          for (unsigned int i = 0; i < gaps.size(); ++i)
-            touch_by_formula[i] = gaps[i].gap;
-        }
+        return result;
+      };
+      const auto estimate_gaps = [&]() {
+        Estimate estimate;
+        if (elastic_model != "half-space")
+          estimate.push = cell_normals();
+        estimate.flux =
+          bem_problem.cell_centre_values(boundary_conditions.get_dphi_dn(0));
+        estimate.flux_back.assign(estimate.flux.size(),
+                                  std::numeric_limits<double>::quiet_NaN());
+        estimate.estimated_gap.assign(estimate.flux.size(), infinity);
+        if (extrapolate)
+          {
+            pcout << "\n  Contact detection: the rigid body moves back by "
+                  << contact_probe_step
+                  << " for a second solve on the same mesh" << std::endl;
+            computational_domain.translate_cells(rigid,
+                                                 -contact_probe_step *
+                                                   direction);
+            bem_problem.geometry_changed();
+            {
+              Teuchos::TimeMonitor LocalTimer(*SolveTime);
+              bem_problem.reinit();
+              MPI_Barrier(MPI_COMM_WORLD);
+              solve_components();
+            }
+            estimate.flux_back = bem_problem.cell_centre_values(
+              boundary_conditions.get_dphi_dn(0));
+            computational_domain.translate_cells(rigid,
+                                                 contact_probe_step *
+                                                   direction);
+            bem_problem.geometry_changed();
+            for (unsigned int i = 0; i < estimate.flux.size(); ++i)
+              if (estimate.flux_back[i] > estimate.flux[i])
+                estimate.estimated_gap[i] = estimate.flux[i] * contact_probe_step /
+                                    (estimate.flux_back[i] - estimate.flux[i]);
+          }
+        else
+          {
+            const auto gaps = bem_problem.estimate_cell_gaps(
+              boundary_conditions.get_dphi_dn(0),
+              both,
+              contact_gap_estimate == "curvature_correction");
+            for (unsigned int i = 0; i < gaps.size(); ++i)
+              estimate.estimated_gap[i] = gaps[i].gap;
+            if (signorini_on_vertices)
+              {
+                // The gap of every vertex of the deformable body from its
+                // dphi_dn, with the curvature correction the mean curvature
+                // of the cells about it, weighted by their areas.
+                const Vector<double> flux(boundary_conditions.get_dphi_dn(0));
+                const Vector<double> normals(
+                  bem_problem.vector_normals_solution);
+                const double kappa = bem_problem.screened_kappa;
+                std::vector<double> value(tria.n_vertices(), 0.),
+                  curvature(tria.n_vertices(), 0.),
+                  weight(tria.n_vertices(), 0.);
+                std::vector<char> on_body(tria.n_vertices(), 0);
+                estimate.vertex_gap.assign(tria.n_vertices(), infinity);
+                estimate.vertex_push.assign(tria.n_vertices(), Tensor<1, 3>());
+                for (const auto &cell : bem_problem.dh.active_cell_iterators())
+                  if (deformable.count(cell->material_id()))
+                    for (const unsigned int v : cell->vertex_indices())
+                      {
+                        const unsigned int index = cell->vertex_index(v);
+                        on_body[index]           = 1;
+                        value[index] = flux(cell->vertex_dof_index(v, 0));
+                        curvature[index] +=
+                          cell->measure() *
+                          gaps[cell->active_cell_index()].cell_curv;
+                        weight[index] += cell->measure();
+                      }
+                for (const auto &cell :
+                     bem_problem.gradient_dh.active_cell_iterators())
+                  if (deformable.count(cell->material_id()))
+                    for (const unsigned int v : cell->vertex_indices())
+                      for (unsigned int d = 0; d < 3; ++d)
+                        estimate.vertex_push[cell->vertex_index(v)][d] =
+                          normals(cell->vertex_dof_index(v, d));
+                for (unsigned int index = 0; index < tria.n_vertices();
+                     ++index)
+                  if (on_body[index])
+                    {
+                      const double cell_curv =
+                        contact_gap_estimate == "curvature_correction" ?
+                          curvature[index] / weight[index] :
+                          0.;
+                      const double gap =
+                        GapModel::gap(value[index], kappa, cell_curv);
+                      estimate.vertex_gap[index] =
+                        gap > 1 / kappa ? infinity : gap;
+                      Tensor<1, 3> &push = estimate.vertex_push[index];
+                      if (push.norm() > 0)
+                        push /= push.norm();
+                    }
+              }
+          }
+        AssertThrow(!signorini_on_vertices || !extrapolate,
+                    ExcMessage("Elastic model = half-space or bem needs Gap estimate = "
+                               "1d_approximation or curvature_correction."));
+        // Beyond the screening length 1 / kappa dphi_dn is close to kappa
+        // and hardly changes: the extrapolated line is not reliable there
+        // (and far cells, where the change is at the level of the errors of
+        // the solution, get arbitrary values). Such cells are taken never to
+        // touch, with every estimate.
+        for (double &gap : estimate.estimated_gap)
+          if (gap > 1 / bem_problem.screened_kappa)
+            gap = infinity;
+        return estimate;
+      };
 
       // 2. The cells of both bodies, described in the same way. With the
       //    linear extrapolation, a cell whose dphi_dn does not decrease as
@@ -880,85 +1106,93 @@ Driver<dim>::contact_detection_study()
       struct ContactCell
       {
         unsigned int index;  // active cell index
+        CellId       id;     // to find the cell after a refinement
         bool         is_deformable;
         Point<3>     centre;
         double       flux, flux_back;  // dphi_dn here and moved back
-        double       touch;            // approach at which dphi_dn = 0
+        double       estimated_gap;    // approach at which dphi_dn = 0
         double       area;
         double       projected_area;  // on the plane normal to the motion
         // The bounding rectangle and the centre in the coordinates of the
         // deformable surface, for its compliance.
         double x1, x2, y1, y2, x, y;
         bool   normal_to_motion;
+        // Kelvin model: the unit direction along which a pressure on the
+        // cell pushes the deformable body (from the gradient of phi).
+        Tensor<1, 3> push;
       };
-      std::vector<ContactCell> cells;
-      for (const auto &cell : tria.active_cell_iterators())
-        {
-          if (both.count(cell->material_id()) == 0)
-            continue;
-          ContactCell c;
-          c.index         = cell->active_cell_index();
-          c.is_deformable = deformable.count(cell->material_id()) > 0;
-          c.centre        = cell->center();
-          c.flux          = flux_here[c.index];
-          c.flux_back     = flux_back[c.index];
-          if (extrapolate)
-            c.touch = c.flux_back > c.flux ? c.flux * contact_probe_step /
-                                               (c.flux_back - c.flux) :
-                                             infinity;
-          else
-            c.touch = touch_by_formula[c.index];
-          // Beyond the screening length 1 / kappa dphi_dn is close to kappa
-          // and hardly changes: the extrapolated line is not reliable there
-          // (and far cells, where the change is at the level of the errors
-          // of the solution, get arbitrary values). Such cells are taken
-          // never to touch, with every estimate.
-          if (c.touch > 1 / bem_problem.screened_kappa)
-            c.touch = infinity;
-          c.area          = cell->measure();
-          // Half the cross product of the diagonals is the vector area of a
-          // flat quadrilateral.
-          c.projected_area =
-            std::abs(cross_product_3d(cell->vertex(3) - cell->vertex(0),
-                                      cell->vertex(2) - cell->vertex(1)) *
-                     direction) /
-            2;
-          c.x1 = c.y1 = infinity;
-          c.x2 = c.y2        = -infinity;
-          c.normal_to_motion = true;
-          for (const unsigned int v : cell->vertex_indices())
-            {
-              const Tensor<1, 3> r = cell->vertex(v) - Point<3>();
-              c.x1                 = std::min(c.x1, r * first);
-              c.x2                 = std::max(c.x2, r * first);
-              c.y1                 = std::min(c.y1, r * second);
-              c.y2                 = std::max(c.y2, r * second);
-              c.normal_to_motion =
-                c.normal_to_motion &&
-                std::abs((cell->vertex(v) - c.centre) * normal) <
-                  1e-8 * cell->diameter();
-            }
-          c.x = (c.centre - Point<3>()) * first;
-          c.y = (c.centre - Point<3>()) * second;
-          cells.push_back(c);
-        }
+      // The cells of the mesh as it is now, which must be the undeformed
+      // configuration, with the estimated gaps of the estimate.
+      const auto build_cells = [&](const Estimate &estimate) {
+        std::vector<ContactCell> result;
+        for (const auto &cell : tria.active_cell_iterators())
+          {
+            if (both.count(cell->material_id()) == 0)
+              continue;
+            ContactCell c;
+            c.index         = cell->active_cell_index();
+            c.id            = cell->id();
+            c.is_deformable = deformable.count(cell->material_id()) > 0;
+            c.centre        = cell->center();
+            c.flux          = estimate.flux[c.index];
+            c.flux_back     = estimate.flux_back[c.index];
+            c.estimated_gap         = estimate.estimated_gap[c.index];
+            if (!estimate.push.empty())
+              c.push = estimate.push[c.index];
+            c.area          = cell->measure();
+            // Half the cross product of the diagonals is the vector area of
+            // a flat quadrilateral.
+            c.projected_area =
+              std::abs(cross_product_3d(cell->vertex(3) - cell->vertex(0),
+                                        cell->vertex(2) - cell->vertex(1)) *
+                       direction) /
+              2;
+            c.x1 = c.y1 = infinity;
+            c.x2 = c.y2        = -infinity;
+            c.normal_to_motion = true;
+            for (const unsigned int v : cell->vertex_indices())
+              {
+                const Tensor<1, 3> r = cell->vertex(v) - Point<3>();
+                c.x1                 = std::min(c.x1, r * first);
+                c.x2                 = std::max(c.x2, r * first);
+                c.y1                 = std::min(c.y1, r * second);
+                c.y2                 = std::max(c.y2, r * second);
+                c.normal_to_motion =
+                  c.normal_to_motion &&
+                  std::abs((cell->vertex(v) - c.centre) * normal) <
+                    1e-8 * cell->diameter();
+              }
+            c.x = (c.centre - Point<3>()) * first;
+            c.y = (c.centre - Point<3>()) * second;
+            result.push_back(c);
+          }
+        return result;
+      };
+      const Estimate           initial_estimate = estimate_gaps();
+      std::vector<ContactCell> cells            = build_cells(initial_estimate);
 
-      // The first touch: the smallest touch approach, over both bodies.
-      double       first_touch = infinity;
+      // The first contact: the smallest estimated gap, over both bodies.
+      double       first_contact = infinity;
       unsigned int first_cell  = 0;
       for (unsigned int i = 0; i < cells.size(); ++i)
-        if (cells[i].touch < first_touch)
+        if (cells[i].estimated_gap < first_contact)
           {
-            first_touch = cells[i].touch;
+            first_contact = cells[i].estimated_gap;
             first_cell  = i;
           }
-      AssertThrow(std::isfinite(first_touch),
+      // Elastic model = half-space or bem: the Signorini problem is on the
+      // vertices, so the first contact is the smallest estimated gap of the
+      // vertices of the deformable body, if smaller.
+      if (signorini_on_vertices)
+        for (const double gap : initial_estimate.vertex_gap)
+          first_contact = std::min(first_contact, gap);
+      AssertThrow(std::isfinite(first_contact),
                   ExcMessage("Contact detection: dphi_dn decreases nowhere "
                              "as the bodies approach."));
 
       // The rigid body as a sphere, from the vertices of its cells, and the
       // deformable surface as the plane through its cell that touches first:
-      // the exact touch approaches that the detection is compared with.
+      // the exact estimated gaps that the detection is compared with.
       // The least-squares fit of |x|^2 = 2 c . x + (R^2 - |c|^2) is linear in
       // c and in the last term, and does not depend on how the vertices are
       // distributed.
@@ -990,20 +1224,20 @@ Driver<dim>::contact_detection_study()
         body_radius =
           std::sqrt(solution(3) + (body_centre - Point<3>()).norm_square());
       }
-      double level = 0, level_touch = infinity;
+      double level = 0, level_gap = infinity;
       for (const auto &c : cells)
-        if (c.is_deformable && c.normal_to_motion && c.touch < level_touch)
+        if (c.is_deformable && c.normal_to_motion && c.estimated_gap < level_gap)
           {
-            level_touch = c.touch;
+            level_gap = c.estimated_gap;
             level       = (c.centre - Point<3>()) * normal;
           }
-      AssertThrow(level_touch < infinity,
+      AssertThrow(level_gap < infinity,
                   ExcMessage("Contact detection: no cell of the deformable "
                              "body normal to the motion comes closer."));
-      // The exact touch approach of a cell, along the motion: from a
+      // The exact estimated gap of a cell, along the motion: from a
       // deformable cell the distance to the sphere, from a rigid cell the
       // distance to the plane.
-      const auto exact_touch = [&](const ContactCell &c) {
+      const auto exact_gap = [&](const ContactCell &c) {
         if (!c.is_deformable)
           return (c.centre - Point<3>()) * normal - level;
         const Tensor<1, 3> r       = body_centre - c.centre;
@@ -1015,7 +1249,7 @@ Driver<dim>::contact_detection_study()
       };
 
       // Hertz: a rigid sphere of radius R on an elastic half-space, pushed
-      // by the indentation d beyond the first touch:
+      // by the indentation d beyond the first contact:
       // F = 4/3 E* sqrt(R) d^(3/2), a = sqrt(R d), p0 = 3 F / (2 pi a^2).
       // R is the radius of the fitted sphere.
       const double modulus = young_modulus / (1 - poisson_ratio * poisson_ratio);
@@ -1032,16 +1266,150 @@ Driver<dim>::contact_detection_study()
             << " of the rigid body, " << cells.size() - n_rigid
             << " of the deformable one"
             << "\n  gap estimate: " << contact_gap_estimate
-            << "\n  first touch at the approach " << first_touch << ", at "
+            << "\n  first contact at the approach " << first_contact << ", at "
             << cells[first_cell].centre << " (on the "
             << (cells[first_cell].is_deformable ? "deformable" : "rigid")
             << " body, dphi_dn " << cells[first_cell].flux << " here and "
             << cells[first_cell].flux_back << " moved back); exact "
-            << exact_touch(cells[first_cell])
+            << exact_gap(cells[first_cell])
             << "\n  the vertices of the rigid body fit a sphere of radius "
             << body_radius << " centred at " << body_centre
             << "\n  effective modulus E / (1 - nu^2) = " << modulus
             << std::endl;
+
+      // 3'. The Kelvin model (Elastic model = kelvin): the deformable body as
+      //     a finite elastic body, by Kelvin's boundary elements on its own
+      //     cells of the mesh (KelvinCollocation), built on the undeformed
+      //     mesh and again after every refinement. Its cells whose outward
+      //     normal points along the motion, the face away from the contact,
+      //     are clamped (zero displacement); the others are free of traction
+      //     except for the contact pressure.
+      const bool                         use_kelvin = elastic_model == "kelvin";
+      // Elastic model = bem: the elastic problem of BEMProblem, on the nodes
+      // of the deformable body, set up on the undeformed mesh and again
+      // after every refinement. Its nodes whose outward normal points along
+      // the motion are clamped.
+      const bool use_elastic_bem = elastic_model == "bem";
+      // Either finite body model.
+      const bool use_body = use_kelvin || use_elastic_bem;
+      const MappingQ<2, 3>               kelvin_mapping(1);
+      std::unique_ptr<KelvinCollocation> kelvin;
+      // The Kelvin cell of every active cell, -1 for the cells of the rigid
+      // body.
+      std::vector<int> kelvin_index;
+      // Whether each Kelvin cell is clamped.
+      std::vector<bool> kelvin_clamped;
+      const auto       build_kelvin = [&]() {
+        if (use_elastic_bem)
+          {
+            Teuchos::TimeMonitor LocalTimer(*SolveTime);
+            bem_problem.setup_elastic_problem(deformable,
+                                              young_modulus,
+                                              poisson_ratio);
+            bem_problem.assemble_elastic_system();
+            const auto       &nodes = bem_problem.elastic_nodes;
+            std::vector<bool> clamped(nodes.size());
+            unsigned int      n_clamped = 0;
+            for (unsigned int n = 0; n < nodes.size(); ++n)
+              {
+                clamped[n] = nodes[n].normal * direction > 0.5;
+                n_clamped += clamped[n];
+              }
+            bem_problem.factorize_elastic_system(clamped);
+            pcout << "  Elastic BEM of the deformable body: " << nodes.size()
+                  << " nodes, " << n_clamped << " clamped" << std::endl;
+            return;
+          }
+        if (!use_kelvin)
+          return;
+        Teuchos::TimeMonitor LocalTimer(*SolveTime);
+        kelvin = std::make_unique<KelvinCollocation>(
+          tria, kelvin_mapping, young_modulus, poisson_ratio, deformable);
+        kelvin_index.assign(tria.n_active_cells(), -1);
+        int k = 0;
+        for (const auto &cell : tria.active_cell_iterators())
+          if (deformable.count(cell->material_id()))
+            kelvin_index[cell->active_cell_index()] = k++;
+        kelvin->assemble();
+        std::vector<bool> clamped(kelvin->n_cells());
+        unsigned int      n_clamped = 0;
+        for (unsigned int i = 0; i < kelvin->n_cells(); ++i)
+          {
+            clamped[i] = kelvin->normal(i) * direction > 0.5;
+            n_clamped += clamped[i];
+          }
+        kelvin->factorize(clamped);
+        kelvin_clamped = clamped;
+        pcout << "  Kelvin model of the deformable body: "
+              << kelvin->n_cells() << " cells, " << n_clamped << " clamped"
+              << std::endl;
+      };
+      // The direction of every deformable cell into the body: that of the
+      // gradient of phi from the last solve, turned into the body (against
+      // the outward normal of its undeformed cell); where no solve gave it
+      // yet, as after a refinement, minus the outward normal.
+      const auto orient_push = [&](std::vector<ContactCell> &all) {
+        if (!use_body)
+          return;
+        for (auto &c : all)
+          if (c.is_deformable)
+            {
+              const Tensor<1, 3> outward =
+                use_kelvin ? kelvin->normal(kelvin_index[c.index]) :
+                             bem_problem.elastic_cell_normal(c.index);
+              if (c.push.norm() == 0)
+                c.push = -outward;
+              else if (c.push * outward > 0)
+                c.push = -c.push;
+            }
+      };
+      build_kelvin();
+      orient_push(cells);
+      // Elastic model = bem: the estimated gap and the direction of the
+      // pressure of every vertex of the deformable body, for the Signorini
+      // problem on its nodes. The direction is turned into the body, against
+      // the outward normal of the node of the vertex; where no solve gave it
+      // yet, as at the new vertices of a refinement, it is minus that normal.
+      std::vector<double>       vertex_gap;
+      std::vector<Tensor<1, 3>> vertex_push;
+      const auto                orient_vertex_push = [&]() {
+        vertex_push.resize(tria.n_vertices());
+        for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+          {
+            const unsigned int n = bem_problem.elastic_vertex_node[v];
+            if (n == numbers::invalid_unsigned_int)
+              continue;
+            const Tensor<1, 3> &outward = bem_problem.elastic_nodes[n].normal;
+            if (vertex_push[v].norm() == 0)
+              vertex_push[v] = -outward;
+            else if (vertex_push[v] * outward > 0)
+              vertex_push[v] = -vertex_push[v];
+          }
+      };
+      if (signorini_on_vertices)
+        vertex_gap = initial_estimate.vertex_gap;
+      if (use_elastic_bem)
+        {
+          vertex_push = initial_estimate.vertex_push;
+          orient_vertex_push();
+        }
+      if (use_body)
+        {
+          // The check of the orientation: on the deformable cells normal to
+          // the motion, the push should be the direction of the motion.
+          double       mean = 0;
+          unsigned int n    = 0;
+          for (const auto &c : cells)
+            if (c.is_deformable && c.normal_to_motion &&
+                c.estimated_gap < infinity)
+              {
+                mean += c.push * direction;
+                ++n;
+              }
+          pcout << "  mean of push . direction on the deformable cells near "
+                   "the contact: "
+                << (n > 0 ? mean / n : 0.) << " (1 expected)" << std::endl;
+        }
 
       // 3. The Boussinesq compliance of the deformable body: the
       //    displacement into it at (x, y) under a unit pressure on cell j is
@@ -1063,54 +1431,382 @@ Driver<dim>::contact_detection_study()
         HalfSpaceContact::Solution solution;
         unsigned int               flagged_rigid = 0, flagged_deformable = 0;
         unsigned int               tilted        = 0;
+        // Kelvin model: the displacement of every Kelvin cell under the
+        // pressure.
+        std::vector<Tensor<1, 3>> cell_u;
+        // Elastic model = bem: the displacement of every elastic node.
+        std::vector<Tensor<1, 3>> node_u;
+        // Elastic model = half-space: the pressure as uniform pressures on
+        // the quarters of the cells of the deformable surface (x1, x2, y1,
+        // y2, pressure), the bilinear pressure between the vertices taken
+        // at the centre of each quarter.
+        std::vector<std::array<double, 5>> quarters;
+      };
+      // Elastic model = bem: the Signorini problem on the nodes of the
+      // deformable body. The candidates are the nodes (not hanging, not
+      // clamped) whose vertex has an estimated gap below the approach; the
+      // gap of each is taken along its push, its area is the integral of its
+      // shape function projected on the plane normal to the motion, and the
+      // compliance is push_a . u_a under a unit nodal traction along push_b
+      // at b. The pressure of a cell is then the mean of the pressures of its
+      // vertices (that of a hanging vertex interpolated from its edge), and
+      // the cells with a positive pressure are the candidates of the
+      // contact, for the reaction on the rigid body and the pressure field.
+      const auto solve_contact_on_nodes = [&](Contact     &contact,
+                                              const double approach) {
+        const auto &nodes = bem_problem.elastic_nodes;
+        std::vector<unsigned int> on_nodes, at_vertices;
+        for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+          {
+            const unsigned int n = bem_problem.elastic_vertex_node[v];
+            if (n != numbers::invalid_unsigned_int &&
+                nodes[n].constraints.empty() &&
+                !bem_problem.elastic_dirichlet[n] && vertex_gap[v] < approach)
+              {
+                on_nodes.push_back(n);
+                at_vertices.push_back(v);
+              }
+          }
+        const unsigned int        m     = on_nodes.size();
+        const std::vector<double> areas = bem_problem.elastic_node_areas(direction);
+        std::vector<double>       gap0(m), area(m);
+        std::vector<Tensor<1, 3>> pushes(m);
+        for (unsigned int a = 0; a < m; ++a)
+          {
+            pushes[a] = vertex_push[at_vertices[a]];
+            gap0[a]   = (vertex_gap[at_vertices[a]] - approach) *
+                      (pushes[a] * direction);
+            area[a] = areas[on_nodes[a]];
+          }
+        std::vector<Tensor<1, 3>> load(nodes.size());
+        if (m > 0)
+          {
+            const auto response =
+              bem_problem.elastic_node_responses(on_nodes, pushes, on_nodes);
+            FullMatrix<double> matrix(m, m);
+            for (unsigned int a = 0; a < m; ++a)
+              for (unsigned int b = 0; b < m; ++b)
+                matrix(a, b) = pushes[a] * response[b][a];
+            contact.solution = solve_signorini(
+              [&](const unsigned int a, const unsigned int b) {
+                return matrix(a, b);
+              },
+              gap0,
+              area,
+              false);
+            for (unsigned int a = 0; a < m; ++a)
+              load[on_nodes[a]] = contact.solution.pressure[a] * pushes[a];
+            unsigned int peak = 0;
+            for (unsigned int a = 0; a < m; ++a)
+              if (contact.solution.pressure[a] > contact.solution.pressure[peak])
+                peak = a;
+            pcout << "      nodal Signorini: " << m << " candidates, largest "
+                     "pressure "
+                  << contact.solution.pressure[peak] << " at "
+                  << tria.get_vertices()[at_vertices[peak]] << " (gap "
+                  << vertex_gap[at_vertices[peak]] << ", push "
+                  << pushes[peak] << ", area " << area[peak] << ")"
+                  << std::endl;
+          }
+        else
+          contact.solution.converged = true;
+        std::vector<Tensor<1, 3>> traction;
+        bem_problem.solve_elastic_system(load, contact.node_u, traction);
+
+        // The pressure of every node, of every vertex and of every cell.
+        std::vector<double> node_pressure(nodes.size(), 0.);
+        for (unsigned int a = 0; a < m; ++a)
+          node_pressure[on_nodes[a]] = contact.solution.pressure[a];
+        for (unsigned int n = 0; n < nodes.size(); ++n)
+          for (const auto &[master, weight] : nodes[n].constraints)
+            node_pressure[n] += weight * node_pressure[master];
+        for (unsigned int i = 0; i < cells.size(); ++i)
+          if (cells[i].is_deformable)
+            {
+              const auto cell = tria.create_cell_iterator(cells[i].id);
+              double     sum  = 0;
+              for (const unsigned int v : cell->vertex_indices())
+                sum += node_pressure
+                  [bem_problem.elastic_vertex_node[cell->vertex_index(v)]];
+              contact.pressure[i] = sum / cell->n_vertices();
+              if (contact.pressure[i] > 0)
+                contact.candidates.push_back(i);
+            }
+      };
+      // Elastic model = half-space: the Signorini problem on the vertices of
+      // the deformable surface (its cells normal to the motion), with the
+      // Boussinesq compliance. The unknowns are the pressures of the
+      // vertices, not hanging, whose estimated gap is below the approach. The
+      // pressure of a cell is the mean of the pressures of its vertices (a
+      // hanging vertex takes the mean of the two ends of its edge), uniform
+      // on the rectangle of the cell. In the compliance the pressure is
+      // instead bilinear between the vertices of the cell: each cell is cut
+      // into four quarters, each with the uniform pressure of the bilinear
+      // field at its centre (a pressure that alternates in sign from one
+      // vertex to the next has a zero mean on every cell, but not on the
+      // quarters). So the compliance of a vertex a to the pressure of a
+      // vertex b is the displacement at a under the quarters about b, each
+      // weighted by the share of b in its pressure; the area of b is the sum
+      // of the areas of these quarters, weighted in the same way, so that the
+      // force is the sum of the pressures of the vertices times their
+      // areas. The pressure acts along the motion, and the gap is the
+      // estimated gap of the vertex less the approach. The cells with a
+      // positive pressure are then the candidates of the contact, for the
+      // reaction on the rigid body and the pressure field.
+      const auto solve_contact_on_vertices = [&](Contact     &contact,
+                                                 const double approach) {
+        // The two ends of the edge of every hanging vertex.
+        std::map<unsigned int, std::array<unsigned int, 2>> hanging;
+        for (const auto &cell : tria.active_cell_iterators())
+          if (deformable.count(cell->material_id()))
+            for (const unsigned int f : cell->face_indices())
+              if (cell->face(f)->has_children())
+                hanging[cell->face(f)->child(0)->vertex_index(1)] = {
+                  {cell->face(f)->vertex_index(0),
+                   cell->face(f)->vertex_index(1)}};
+        // Adds the weights of the vertices, not hanging, that give the
+        // pressure of the vertex v, times w.
+        const std::function<void(unsigned int,
+                                 double,
+                                 std::map<unsigned int, double> &)>
+          add_weights = [&](const unsigned int              v,
+                            const double                    w,
+                            std::map<unsigned int, double> &weights) {
+            const auto found = hanging.find(v);
+            if (found == hanging.end())
+              weights[v] += w;
+            else
+              for (const unsigned int end : found->second)
+                add_weights(end, w / 2, weights);
+          };
+        // The cells of the deformable surface, with the weight of every
+        // vertex in their pressure; their quarters (x1, x2, y1, y2) and the
+        // weight of every vertex in the pressure of each, the bilinear shape
+        // function of the vertex at the centre of the quarter.
+        std::vector<unsigned int>                   surface;
+        std::vector<std::map<unsigned int, double>> weights;
+        std::vector<std::array<double, 4>>          quarters;
+        std::vector<std::map<unsigned int, double>> quarter_weights;
+        for (unsigned int i = 0; i < cells.size(); ++i)
+          if (cells[i].is_deformable && cells[i].normal_to_motion)
+            {
+              const auto cell = tria.create_cell_iterator(cells[i].id);
+              const ContactCell &c = cells[i];
+              std::map<unsigned int, double> w;
+              for (const unsigned int v : cell->vertex_indices())
+                add_weights(cell->vertex_index(v), 1. / cell->n_vertices(), w);
+              const double xm = (c.x1 + c.x2) / 2, ym = (c.y1 + c.y2) / 2;
+              for (const auto &[qx1, qx2] :
+                   {std::make_pair(c.x1, xm), std::make_pair(xm, c.x2)})
+                for (const auto &[qy1, qy2] :
+                     {std::make_pair(c.y1, ym), std::make_pair(ym, c.y2)})
+                  {
+                    const double xc = (qx1 + qx2) / 2, yc = (qy1 + qy2) / 2;
+                    std::map<unsigned int, double> qw;
+                    for (const unsigned int v : cell->vertex_indices())
+                      {
+                        const Tensor<1, 3> r = cell->vertex(v) - Point<3>();
+                        const double shape =
+                          std::max(0., 1 - std::abs(r * first - xc) /
+                                             (c.x2 - c.x1)) *
+                          std::max(0., 1 - std::abs(r * second - yc) /
+                                             (c.y2 - c.y1));
+                        add_weights(cell->vertex_index(v), shape, qw);
+                      }
+                    quarters.push_back({{qx1, qx2, qy1, qy2}});
+                    quarter_weights.push_back(std::move(qw));
+                  }
+              surface.push_back(i);
+              weights.push_back(std::move(w));
+            }
+        // The candidates: the vertices of these cells whose estimated gap is
+        // below the approach.
+        std::vector<unsigned int>           at_vertices;
+        std::map<unsigned int, unsigned int> candidate_of;
+        for (const auto &w : weights)
+          for (const auto &[v, weight] : w)
+            if (v < vertex_gap.size() && vertex_gap[v] < approach &&
+                candidate_of.count(v) == 0)
+              {
+                candidate_of[v] = at_vertices.size();
+                at_vertices.push_back(v);
+              }
+        const unsigned int m = at_vertices.size();
+        const auto        &vertices = tria.get_vertices();
+        std::vector<double> x(m), y(m), gap0(m), area(m, 0.);
+        for (unsigned int a = 0; a < m; ++a)
+          {
+            x[a]    = (vertices[at_vertices[a]] - Point<3>()) * first;
+            y[a]    = (vertices[at_vertices[a]] - Point<3>()) * second;
+            gap0[a] = vertex_gap[at_vertices[a]] - approach;
+          }
+        FullMatrix<double> matrix(m, m);
+        for (unsigned int k = 0; k < quarters.size(); ++k)
+          {
+            std::vector<std::pair<unsigned int, double>> on_quarter;
+            for (const auto &[v, weight] : quarter_weights[k])
+              if (candidate_of.count(v))
+                on_quarter.emplace_back(candidate_of[v], weight);
+            if (on_quarter.empty())
+              continue;
+            const auto &[qx1, qx2, qy1, qy2] = quarters[k];
+            for (const auto &[b, weight] : on_quarter)
+              area[b] += weight * (qx2 - qx1) * (qy2 - qy1);
+            for (unsigned int a = 0; a < m; ++a)
+              {
+                const double u =
+                  HalfSpaceContact::rectangle_integral(qx1 - x[a],
+                                                       qx2 - x[a],
+                                                       qy1 - y[a],
+                                                       qy2 - y[a]) /
+                  (numbers::PI * modulus);
+                for (const auto &[b, weight] : on_quarter)
+                  matrix(a, b) += weight * u;
+              }
+          }
+        if (m > 0)
+          {
+            contact.solution = solve_signorini(
+              [&](const unsigned int a, const unsigned int b) {
+                return matrix(a, b);
+              },
+              gap0,
+              area,
+              false);
+            unsigned int peak = 0;
+            for (unsigned int a = 0; a < m; ++a)
+              if (contact.solution.pressure[a] > contact.solution.pressure[peak])
+                peak = a;
+            pcout << "      Signorini on the vertices: " << m
+                  << " candidates, largest pressure "
+                  << contact.solution.pressure[peak] << " at "
+                  << vertices[at_vertices[peak]] << " (gap "
+                  << vertex_gap[at_vertices[peak]] << ", area " << area[peak]
+                  << ")" << std::endl;
+          }
+        else
+          contact.solution.converged = true;
+        // The pressure of every cell of the deformable surface.
+        for (unsigned int k = 0; k < surface.size(); ++k)
+          {
+            double p = 0;
+            for (const auto &[v, weight] : weights[k])
+              if (candidate_of.count(v))
+                p += weight * contact.solution.pressure[candidate_of[v]];
+            contact.pressure[surface[k]] = p;
+            if (p > 0)
+              contact.candidates.push_back(surface[k]);
+          }
+        // The pressure of every quarter.
+        for (unsigned int k = 0; k < quarters.size(); ++k)
+          {
+            double p = 0;
+            for (const auto &[v, weight] : quarter_weights[k])
+              if (candidate_of.count(v))
+                p += weight * contact.solution.pressure[candidate_of[v]];
+            if (p > 0)
+              contact.quarters.push_back({{quarters[k][0],
+                                           quarters[k][1],
+                                           quarters[k][2],
+                                           quarters[k][3],
+                                           p}});
+          }
       };
       // Detection, the same on both bodies: at the approach delta, every
-      // cell whose touch approach is below delta is flagged. The pressure
+      // cell whose estimated gap is below delta is flagged. The pressure
       // on the flagged deformable cells solves the Signorini conditions,
-      // with the gap touch - delta along the motion; each flagged rigid
+      // with the gap (estimated gap - delta) along the motion; each flagged rigid
       // cell takes the pressure of the deformable cell under its centre, as
       // the reaction.
       const auto solve_contact = [&](const double approach) {
         Contact contact;
         contact.pressure.assign(cells.size(), 0.);
         for (unsigned int i = 0; i < cells.size(); ++i)
-          if (cells[i].touch < approach)
+          if (cells[i].estimated_gap < approach)
             {
               if (!cells[i].is_deformable)
                 ++contact.flagged_rigid;
               else
                 {
                   ++contact.flagged_deformable;
-                  if (cells[i].normal_to_motion)
+                  if (signorini_on_vertices)
+                    continue;
+                  if (cells[i].normal_to_motion || use_body)
                     contact.candidates.push_back(i);
                   else
                     ++contact.tilted;
                 }
             }
-        const unsigned int  n = contact.candidates.size();
-        std::vector<double> gap0(n), area(n);
-        for (unsigned int a = 0; a < n; ++a)
-          {
-            const ContactCell &c = cells[contact.candidates[a]];
-            gap0[a]              = c.touch - approach;
-            area[a]              = (c.x2 - c.x1) * (c.y2 - c.y1);
-          }
-        if (n > 0)
-          contact.solution = solve_signorini(
-            [&](const unsigned int a, const unsigned int b) {
-              const ContactCell &i = cells[contact.candidates[a]];
-              return compliance(i.x, i.y, cells[contact.candidates[b]]);
-            },
-            gap0,
-            area,
-            false);
+        if (use_elastic_bem)
+          solve_contact_on_nodes(contact, approach);
+        else if (signorini_on_vertices)
+          solve_contact_on_vertices(contact, approach);
         else
-          contact.solution.converged = true;
-        for (unsigned int a = 0; a < n; ++a)
-          contact.pressure[contact.candidates[a]] =
-            contact.solution.pressure[a];
+          {
+            const unsigned int  n = contact.candidates.size();
+            std::vector<double> gap0(n), area(n);
+            for (unsigned int a = 0; a < n; ++a)
+              {
+                const ContactCell &c = cells[contact.candidates[a]];
+                gap0[a]              = c.estimated_gap - approach;
+                area[a]              = (c.x2 - c.x1) * (c.y2 - c.y1);
+                // Kelvin: the gap along the push, and the area projected on the
+                // plane normal to the motion, so that the force is along the
+                // motion.
+                if (use_body)
+                  {
+                    gap0[a] *= c.push * direction;
+                    area[a] = c.projected_area;
+                  }
+              }
+            if (n > 0 && use_kelvin)
+              {
+                // C_ab = push_a . u_a under a unit pressure along push_b on b.
+                std::vector<unsigned int> on_body(n);
+                std::vector<Tensor<1, 3>> pushes(n);
+                for (unsigned int a = 0; a < n; ++a)
+                  {
+                    on_body[a] = kelvin_index[cells[contact.candidates[a]].index];
+                    pushes[a]  = cells[contact.candidates[a]].push;
+                  }
+                const auto response = kelvin->responses(on_body, pushes, on_body);
+                FullMatrix<double> matrix(n, n);
+                for (unsigned int a = 0; a < n; ++a)
+                  for (unsigned int b = 0; b < n; ++b)
+                    matrix(a, b) = pushes[a] * response[b][a];
+                contact.solution = solve_signorini(
+                  [&](const unsigned int a, const unsigned int b) {
+                    return matrix(a, b);
+                  },
+                  gap0,
+                  area,
+                  false);
+              }
+            else if (n > 0)
+              contact.solution = solve_signorini(
+                [&](const unsigned int a, const unsigned int b) {
+                  const ContactCell &i = cells[contact.candidates[a]];
+                  return compliance(i.x, i.y, cells[contact.candidates[b]]);
+                },
+                gap0,
+                area,
+                false);
+            else
+              contact.solution.converged = true;
+            for (unsigned int a = 0; a < n; ++a)
+              contact.pressure[contact.candidates[a]] =
+                contact.solution.pressure[a];
+            if (use_kelvin)
+              {
+                std::vector<Tensor<1, 3>> load(kelvin->n_cells());
+                for (const unsigned int i : contact.candidates)
+                  load[kelvin_index[cells[i].index]] =
+                    contact.pressure[i] * cells[i].push;
+                contact.cell_u = kelvin->solve(load);
+              }
+          }
         for (unsigned int i = 0; i < cells.size(); ++i)
-          if (!cells[i].is_deformable && cells[i].touch < approach)
+          if (!cells[i].is_deformable && cells[i].estimated_gap < approach)
             for (const unsigned int j : contact.candidates)
               if (cells[j].x1 <= cells[i].x && cells[i].x <= cells[j].x2 &&
                   cells[j].y1 <= cells[i].y && cells[i].y <= cells[j].y2)
@@ -1124,75 +1820,204 @@ Driver<dim>::contact_detection_study()
       const auto displacement =
         [&](const Contact &contact, const double x, const double y) {
           double u = 0;
+          if (!contact.quarters.empty())
+            {
+              for (const auto &[x1, x2, y1, y2, p] : contact.quarters)
+                u += p *
+                     HalfSpaceContact::rectangle_integral(x1 - x,
+                                                          x2 - x,
+                                                          y1 - y,
+                                                          y2 - y) /
+                     (numbers::PI * modulus);
+              return u;
+            }
           for (const unsigned int i : contact.candidates)
             if (contact.pressure[i] > 0)
               u += contact.pressure[i] * compliance(x, y, cells[i]);
           return u;
         };
 
-      // 4. The cases: the imposed approaches, then the approaches that give
+      // The pressure of a case as uniform pressures on the rectangles of the
+      // deformable cells in contact: a field in the plane that stays valid
+      // when the mesh is refined, which deforms the surface in the
+      // iterations on the deformed configuration.
+      struct PressurePatch
+      {
+        double       x1, x2, y1, y2, p;
+        Tensor<1, 3> push;  // Kelvin model: the direction of the pressure
+      };
+      using PressureField = std::vector<PressurePatch>;
+      const auto field_of = [&](const Contact &contact) {
+        PressureField field;
+        // Elastic model = half-space: the quarters of the cells.
+        for (const auto &[x1, x2, y1, y2, p] : contact.quarters)
+          field.push_back({x1, x2, y1, y2, p, Tensor<1, 3>()});
+        if (!contact.quarters.empty())
+          return field;
+        for (const unsigned int i : contact.candidates)
+          if (contact.pressure[i] > 0)
+            field.push_back({cells[i].x1,
+                             cells[i].x2,
+                             cells[i].y1,
+                             cells[i].y2,
+                             contact.pressure[i],
+                             cells[i].push});
+        return field;
+      };
+      // The displacement into the deformable body at (x, y) under the field.
+      const auto field_displacement =
+        [&](const PressureField &field, const double x, const double y) {
+          double u = 0;
+          for (const auto &patch : field)
+            u += patch.p *
+                 HalfSpaceContact::rectangle_integral(patch.x1 - x,
+                                                      patch.x2 - x,
+                                                      patch.y1 - y,
+                                                      patch.y2 - y) /
+                 (numbers::PI * modulus);
+          return u;
+        };
+      // Whether (x, y) is under a patch of positive pressure.
+      const auto field_in_contact =
+        [&](const PressureField &field, const double x, const double y) {
+          for (const auto &patch : field)
+            if (patch.x1 <= x && x <= patch.x2 && patch.y1 <= y &&
+                y <= patch.y2)
+              return true;
+          return false;
+        };
+
+      // The approach that gives a force, by bisection on the cells as they
+      // are.
+      const auto approach_for_force = [&](const double force) {
+        double low  = first_contact;
+        double high = first_contact + 2 * hertz_indentation(force);
+        while (solve_contact(high).solution.force < force)
+          high = first_contact + 2 * (high - first_contact);
+        for (unsigned int i = 0; i < 100 && high - low > 1e-12 * (high + low);
+             ++i)
+          {
+            const double middle = (low + high) / 2;
+            (solve_contact(middle).solution.force < force ? low : high) =
+              middle;
+          }
+        return (low + high) / 2;
+      };
+
+      // 4. The cases: the imposed indentations, each turned into the
+      //    approach first_contact + indentation, then the approaches that give
       //    the imposed forces, found by bisection.
       std::vector<std::pair<double, double>> cases;  // approach, target force
-      for (const double a : contact_approaches)
-        cases.emplace_back(a, std::numeric_limits<double>::quiet_NaN());
+      for (const double indentation : contact_detection_indentations)
+        cases.emplace_back(first_contact + indentation,
+                           std::numeric_limits<double>::quiet_NaN());
       for (const double force : contact_forces)
-        {
-          double low  = first_touch;
-          double high = first_touch + 2 * hertz_indentation(force);
-          while (solve_contact(high).solution.force < force)
-            high = first_touch + 2 * (high - first_touch);
-          for (unsigned int i = 0;
-               i < 100 && high - low > 1e-12 * (high + low);
-               ++i)
-            {
-              const double middle = (low + high) / 2;
-              (solve_contact(middle).solution.force < force ? low : high) =
-                middle;
-            }
-          cases.emplace_back((low + high) / 2, force);
-        }
+        cases.emplace_back(approach_for_force(force), force);
 
       std::ofstream table;
       if (this_mpi_process == 0)
         {
           table.open(name + "_contact_detection.txt");
           table << "# gap estimate " << contact_gap_estimate
-                << ", first touch approach " << first_touch
+                << ", first estimated gap " << first_contact
                 << ", probe step " << contact_probe_step << ", Hertz radius "
                 << hertz_R << ", E* " << modulus
                 << "\n# case approach indentation target_force force "
                    "hertz_force contact_radius hertz_contact_radius "
                    "peak_pressure hertz_peak_pressure flagged_rigid "
                    "flagged_deformable contact_rigid contact_deformable "
-                   "force_on_rigid converged max_touch_error_in_contact\n"
+                   "force_on_rigid converged max_gap_error_in_contact "
+                   "cells\n"
                 << std::setprecision(10);
         }
       // The vertices of the undeformed configuration, and which of them
       // move in a case: those of the rigid body, rigidly, and those of the
       // deformable surface normal to the motion, by the displacement of the
       // half-space.
-      const std::vector<Point<3>> undeformed = tria.get_vertices();
-      std::vector<char> rigid_vertex(tria.n_vertices(), 0),
-        surface_vertex(tria.n_vertices(), 0);
-      for (const auto &cell : tria.cell_iterators())
-        for (const unsigned int v : cell->vertex_indices())
-          {
-            const unsigned int index = cell->vertex_index(v);
-            if (rigid.count(cell->material_id()))
-              rigid_vertex[index] = 1;
-            else if (deformable.count(cell->material_id()) &&
-                     std::abs((cell->vertex(v) - Point<3>()) * normal -
-                              level) < 1e-8 * (1 + std::abs(level)))
-              surface_vertex[index] = 1;
-          }
+      // Recorded again after every refinement of the iterations on the
+      // deformed configuration, with the mesh undeformed.
+      std::vector<Point<3>> undeformed;
+      std::vector<char>     rigid_vertex, surface_vertex, deformable_vertex;
+      const auto            record_undeformed = [&]() {
+        undeformed = tria.get_vertices();
+        rigid_vertex.assign(tria.n_vertices(), 0);
+        surface_vertex.assign(tria.n_vertices(), 0);
+        deformable_vertex.assign(tria.n_vertices(), 0);
+        for (const auto &cell : tria.cell_iterators())
+          for (const unsigned int v : cell->vertex_indices())
+            {
+              const unsigned int index = cell->vertex_index(v);
+              if (deformable.count(cell->material_id()))
+                deformable_vertex[index] = 1;
+              if (rigid.count(cell->material_id()))
+                rigid_vertex[index] = 1;
+              else if (deformable.count(cell->material_id()) &&
+                       std::abs((cell->vertex(v) - Point<3>()) * normal -
+                                level) < 1e-8 * (1 + std::abs(level)))
+                surface_vertex[index] = 1;
+            }
+      };
+      record_undeformed();
       // The displacement of every vertex in a case, from the undeformed
       // configuration: the deformable surface displaced by the pressure of
       // the case and, if move_rigid, the rigid body moved by the approach;
       // zero elsewhere.
+      // Kelvin model: the displacements of the vertices of the deformable
+      // body from those of its cells, constant on each cell: every vertex
+      // takes the mean over the active cells around it, weighted by their
+      // areas, and every hanging vertex the mean of the two ends of its edge,
+      // so that the deformed body has no gaps between cells of different
+      // levels.
+      const auto vertex_average =
+        [&](const std::vector<Tensor<1, 3>> &cell_u) {
+          std::vector<Tensor<1, 3>> u(tria.n_vertices());
+          std::vector<double>       weight(tria.n_vertices(), 0.);
+          for (const auto &cell : tria.active_cell_iterators())
+            if (kelvin_index[cell->active_cell_index()] >= 0)
+              {
+                const double area = cell->measure();
+                for (const unsigned int v : cell->vertex_indices())
+                  {
+                    u[cell->vertex_index(v)] +=
+                      area * cell_u[kelvin_index[cell->active_cell_index()]];
+                    weight[cell->vertex_index(v)] += area;
+                  }
+              }
+          for (unsigned int v = 0; v < u.size(); ++v)
+            if (weight[v] > 0)
+              u[v] /= weight[v];
+          // The vertices of the clamped face do not move.
+          for (const auto &cell : tria.active_cell_iterators())
+            {
+              const int k = kelvin_index[cell->active_cell_index()];
+              if (k >= 0 && kelvin_clamped[k])
+                for (const unsigned int v : cell->vertex_indices())
+                  u[cell->vertex_index(v)] = Tensor<1, 3>();
+            }
+          for (const auto &cell : tria.active_cell_iterators())
+            if (deformable.count(cell->material_id()))
+              for (const unsigned int f : cell->face_indices())
+                if (cell->face(f)->has_children())
+                  {
+                    const auto edge = cell->face(f);
+                    u[edge->child(0)->vertex_index(1)] =
+                      0.5 * (u[edge->vertex_index(0)] + u[edge->vertex_index(1)]);
+                  }
+          return u;
+        };
       const auto vertex_displacements = [&](const Contact &contact,
                                             const double   approach,
                                             const bool     move_rigid) {
         std::vector<Tensor<1, 3>> u(tria.n_vertices());
+        if (use_body)
+          {
+            u = use_kelvin ? vertex_average(contact.cell_u) :
+                             bem_problem.elastic_vertex_values(contact.node_u);
+            for (unsigned int index = 0; index < tria.n_vertices(); ++index)
+              if (rigid_vertex[index])
+                u[index] = move_rigid ? approach * direction : Tensor<1, 3>();
+            return u;
+          }
         for (unsigned int index = 0; index < tria.n_vertices(); ++index)
           if (rigid_vertex[index] && move_rigid)
             u[index] = approach * direction;
@@ -1231,9 +2056,9 @@ Driver<dim>::contact_detection_study()
       };
       // One file per case, on the undeformed geometry. Cell data, on both
       // bodies: dphi_dn of the undeformed configuration, the estimated distance
-      // (the touch approach: the distance from the other body along the
+      // (the estimated gap: the distance from the other body along the
       // motion, estimated from dphi_dn; -1 where the cell never touches), the pressure and the contact flag
-      // of the case (0: touch approach above the approach; 1: below, a
+      // of the case (0: estimated gap above the approach; 1: below, a
       // candidate; 2: also p > 0) and the material id. Point data: the
       // displacement of every vertex in the case (the rigid motion of the
       // rigid body, the Boussinesq displacement of the deformable surface),
@@ -1249,7 +2074,7 @@ Driver<dim>::contact_detection_study()
         if (this_mpi_process != 0)
           return;
         const unsigned int n = tria.n_active_cells();
-        Vector<float>      pressure(n), flux(n), touch(n), flag(n);
+        Vector<float>      pressure(n), flux(n), estimated_gap(n), flag(n);
         // The material id of every cell, so that ParaView can show one body
         // at a time with a Threshold filter.
         Vector<float> material(n);
@@ -1259,10 +2084,10 @@ Driver<dim>::contact_detection_study()
           {
             const ContactCell &c = cells[i];
             flux[c.index]        = c.flux;
-            touch[c.index]    = std::isfinite(c.touch) ? c.touch : -1.f;
+            estimated_gap[c.index] = std::isfinite(c.estimated_gap) ? c.estimated_gap : -1.f;
             pressure[c.index] = contact.pressure[i];
             flag[c.index] =
-              c.touch < approach ? (contact.pressure[i] > 0 ? 2 : 1) : 0;
+              c.estimated_gap < approach ? (contact.pressure[i] > 0 ? 2 : 1) : 0;
           }
         // The point data live on a vector-valued Q1 field, whose degrees of
         // freedom are the vertices.
@@ -1315,7 +2140,7 @@ Driver<dim>::contact_detection_study()
                                  DataOut<2, 3>::type_dof_data,
                                  vector_field);
         data_out.add_data_vector(flux, "dphi_dn", DataOut<2, 3>::type_cell_data);
-        data_out.add_data_vector(touch,
+        data_out.add_data_vector(estimated_gap,
                                  "estimated_distance",
                                  DataOut<2, 3>::type_cell_data);
         data_out.add_data_vector(pressure,
@@ -1336,13 +2161,647 @@ Driver<dim>::contact_detection_study()
         frames.emplace_back(approach, file);
       };
 
+      // Regularize the displacements u (into the deformable body, one per
+      // vertex) of the vertices of the deformable surface, which come from a
+      // pressure uniform on every cell:
+      //  - Displacement smoothing iterations times, every vertex takes the
+      //    mean of its own displacement and of the mean of its neighbours
+      //    along the edges of the active cells of the surface;
+      //  - every hanging vertex takes the linear interpolation between the
+      //    two ends of its edge, so that the deformed surface has no steps
+      //    at the edges between cells of different levels.
+      const auto regularize_displacements = [&](std::vector<double>     &u,
+                                                const std::vector<char> &mask) {
+        if (contact_displacement_smoothing > 0)
+          {
+            std::vector<std::set<unsigned int>> neighbours(tria.n_vertices());
+            for (const auto &cell : tria.active_cell_iterators())
+              if (deformable.count(cell->material_id()))
+                for (const unsigned int f : cell->face_indices())
+                  {
+                    const unsigned int a = cell->face(f)->vertex_index(0);
+                    const unsigned int b = cell->face(f)->vertex_index(1);
+                    if (mask[a] && mask[b])
+                      {
+                        neighbours[a].insert(b);
+                        neighbours[b].insert(a);
+                      }
+                  }
+            for (unsigned int iteration = 0;
+                 iteration < contact_displacement_smoothing;
+                 ++iteration)
+              {
+                const std::vector<double> previous = u;
+                for (unsigned int v = 0; v < u.size(); ++v)
+                  if (mask[v] && !neighbours[v].empty())
+                    {
+                      double mean = 0;
+                      for (const unsigned int w : neighbours[v])
+                        mean += previous[w];
+                      mean /= neighbours[v].size();
+                      u[v] = 0.5 * (previous[v] + mean);
+                    }
+              }
+          }
+        for (const auto &cell : tria.active_cell_iterators())
+          if (deformable.count(cell->material_id()))
+            for (const unsigned int f : cell->face_indices())
+              if (cell->face(f)->has_children())
+                {
+                  const auto         edge   = cell->face(f);
+                  const unsigned int a      = edge->vertex_index(0);
+                  const unsigned int b      = edge->vertex_index(1);
+                  const unsigned int middle = edge->child(0)->vertex_index(1);
+                  if (mask[a] && mask[b] && mask[middle])
+                    u[middle] = 0.5 * (u[a] + u[b]);
+                }
+      };
+      // The displacement of every vertex of the deformable surface in the
+      // last deformation, after the regularization.
+      std::vector<double>       applied_displacement;
+      std::vector<Tensor<1, 3>> applied_vector;
+      // The deformable surface displaced by the field, or put back.
+      // Kelvin model: the whole deformable body displaced by the Kelvin
+      // displacement of the field, each component regularized on the
+      // deformable surface; applied_displacement is then its component along
+      // the motion.
+      // Elastic model = bem: the same, with the displacement of every vertex
+      // from the nodal solution of the contact deforming_contact, whose
+      // pressure is the field, smoothed in the same way.
+      const Contact *deforming_contact  = nullptr;
+      const auto     deform_body_kelvin = [&](const PressureField *field) {
+        if (field != nullptr && use_kelvin)
+          {
+            std::vector<Tensor<1, 3>> load(kelvin->n_cells());
+            for (const auto &cell : tria.active_cell_iterators())
+              {
+                const int k = kelvin_index[cell->active_cell_index()];
+                if (k < 0 || !surface_vertex[cell->vertex_index(0)])
+                  continue;
+                // The mesh is undeformed here.
+                const Point<3> centre = cell->center();
+                const double   x      = (centre - Point<3>()) * first;
+                const double    y      = (centre - Point<3>()) * second;
+                for (const auto &patch : *field)
+                  if (patch.x1 <= x && x <= patch.x2 && patch.y1 <= y &&
+                      y <= patch.y2)
+                    {
+                      load[k] = patch.p * patch.push;
+                      break;
+                    }
+              }
+            std::vector<Tensor<1, 3>> u = vertex_average(kelvin->solve(load));
+            // The smoothing acts on the whole deformable body, except on
+            // the clamped face.
+            std::vector<char> free_vertex = deformable_vertex;
+            for (const auto &cell : tria.active_cell_iterators())
+              {
+                const int k = kelvin_index[cell->active_cell_index()];
+                if (k >= 0 && kelvin_clamped[k])
+                  for (const unsigned int v : cell->vertex_indices())
+                    free_vertex[cell->vertex_index(v)] = 0;
+              }
+            for (unsigned int d = 0; d < 3; ++d)
+              {
+                std::vector<double> component(u.size());
+                for (unsigned int v = 0; v < u.size(); ++v)
+                  component[v] = u[v][d];
+                regularize_displacements(component, free_vertex);
+                for (unsigned int v = 0; v < u.size(); ++v)
+                  u[v][d] = component[v];
+              }
+            applied_displacement.assign(tria.n_vertices(), 0.);
+            for (unsigned int v = 0; v < u.size(); ++v)
+              applied_displacement[v] = u[v] * direction;
+            applied_vector = std::move(u);
+          }
+        if (field != nullptr && use_elastic_bem)
+          {
+            AssertThrow(deforming_contact != nullptr,
+                        ExcMessage("The contact of the pressure field is "
+                                   "needed to deform the body."));
+            std::vector<Tensor<1, 3>> u =
+              bem_problem.elastic_vertex_values(deforming_contact->node_u);
+            // The smoothing, as with the Kelvin model, on the whole
+            // deformable body except on the clamped face.
+            std::vector<char> free_vertex = deformable_vertex;
+            for (unsigned int v = 0; v < u.size(); ++v)
+              {
+                const unsigned int n = bem_problem.elastic_vertex_node[v];
+                if (n != numbers::invalid_unsigned_int &&
+                    bem_problem.elastic_dirichlet[n])
+                  free_vertex[v] = 0;
+              }
+            for (unsigned int d = 0; d < 3; ++d)
+              {
+                std::vector<double> component(u.size());
+                for (unsigned int v = 0; v < u.size(); ++v)
+                  component[v] = u[v][d];
+                regularize_displacements(component, free_vertex);
+                for (unsigned int v = 0; v < u.size(); ++v)
+                  u[v][d] = component[v];
+              }
+            applied_displacement.assign(tria.n_vertices(), 0.);
+            for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+              applied_displacement[v] = u[v] * direction;
+            applied_vector = std::move(u);
+          }
+        std::vector<char> done(tria.n_vertices(), 0);
+        for (const auto &cell : tria.cell_iterators())
+          for (const unsigned int v : cell->vertex_indices())
+            {
+              const unsigned int index = cell->vertex_index(v);
+              if (done[index] || !deformable_vertex[index])
+                continue;
+              done[index]     = 1;
+              cell->vertex(v) = field == nullptr ?
+                                  undeformed[index] :
+                                  undeformed[index] + applied_vector[index];
+            }
+      };
+      const auto deform_surface = [&](const PressureField *field) {
+        if (use_body)
+          {
+            deform_body_kelvin(field);
+            return;
+          }
+        if (field != nullptr)
+          {
+            applied_displacement.assign(tria.n_vertices(), 0.);
+            for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+              if (surface_vertex[v])
+                {
+                  const Point<3> &p       = undeformed[v];
+                  applied_displacement[v] = field_displacement(
+                    *field, (p - Point<3>()) * first, (p - Point<3>()) * second);
+                }
+            regularize_displacements(applied_displacement, surface_vertex);
+          }
+        std::vector<char> done(tria.n_vertices(), 0);
+        for (const auto &cell : tria.cell_iterators())
+          for (const unsigned int v : cell->vertex_indices())
+            {
+              const unsigned int index = cell->vertex_index(v);
+              if (done[index] || !surface_vertex[index])
+                continue;
+              done[index]      = 1;
+              const Point<3> &p = undeformed[index];
+              cell->vertex(v) =
+                field == nullptr ? p :
+                                   p - applied_displacement[index] * normal;
+            }
+      };
+      // The displacement of the deformed surface under a cell, as applied:
+      // for a cell of the deformable surface (the face of the deformable body
+      // that the moving body touches) the mean over its vertices; for any
+      // other cell that of the cell of the deformable surface under its
+      // centre, and zero if there is none. The other faces of the deformable
+      // body normal to the motion, such as its bottom face, do not move.
+      const auto applied_displacement_under =
+        [&](const std::vector<ContactCell> &all, const ContactCell &c) {
+          const auto on_surface = [&](const ContactCell &d) {
+            if (!d.is_deformable || !d.normal_to_motion)
+              return false;
+            const auto cell = tria.create_cell_iterator(d.id);
+            return surface_vertex[cell->vertex_index(0)] != 0;
+          };
+          const auto mean_of = [&](const CellId &id) {
+            const auto cell = tria.create_cell_iterator(id);
+            double     sum  = 0;
+            for (const unsigned int v : cell->vertex_indices())
+              sum += applied_displacement[cell->vertex_index(v)];
+            return sum / cell->n_vertices();
+          };
+          if (on_surface(c))
+            return mean_of(c.id);
+          for (const auto &d : all)
+            if (d.x1 <= c.x && c.x <= d.x2 && d.y1 <= c.y && c.y <= d.y2 &&
+                on_surface(d))
+              return mean_of(d.id);
+          return 0.;
+        };
+      // The estimated gap that a cell had before: its own, or that of the
+      // cell it was refined from.
+      std::map<CellId, double> estimated_gap_of;
+      const auto               previous_estimated_gap = [&](const CellId &id) {
+        auto cell = tria.create_cell_iterator(id);
+        while (true)
+          {
+            const auto found = estimated_gap_of.find(cell->id());
+            if (found != estimated_gap_of.end())
+              return found->second;
+            if (cell->level() == 0)
+              return infinity;
+            cell = cell->parent();
+          }
+      };
+      // The error of the estimated gaps against the exact ones, on the
+      // cells that may touch at twice the indentation.
+      const auto report_gap_errors = [&](const double approach) {
+        double       largest = 0, sum = 0;
+        unsigned int near    = 0;
+        for (const auto &c : cells)
+          if (c.estimated_gap < first_contact + 2 * std::max(approach - first_contact, 0.))
+            {
+              const double error = c.estimated_gap - exact_gap(c);
+              largest            = std::max(largest, std::abs(error));
+              sum += error;
+              ++near;
+            }
+        pcout << "      estimated gap - exact on the " << near
+              << " cells near the contact: largest " << largest << ", mean "
+              << (near > 0 ? sum / near : 0.) << std::endl;
+        // Elastic model = half-space or bem: the same on the vertices of the
+        // deformable body, the exact gap of a vertex being the distance from
+        // its undeformed position to the sphere along the motion.
+        if (signorini_on_vertices)
+          {
+            std::vector<std::pair<double, unsigned int>> errors;
+            for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+              if (v < vertex_gap.size() &&
+                  vertex_gap[v] <
+                    first_contact + 2 * std::max(approach - first_contact, 0.))
+                {
+                  const Tensor<1, 3> r       = body_centre - undeformed[v];
+                  const double       along   = r * normal;
+                  const double       lateral = (r - along * normal).norm_square();
+                  const double       exact =
+                    along - std::sqrt(body_radius * body_radius - lateral);
+                  errors.emplace_back(vertex_gap[v] - exact, v);
+                }
+            std::sort(errors.begin(), errors.end());
+            pcout << "      estimated gap - exact on the " << errors.size()
+                  << " vertices near the contact:";
+            for (unsigned int k = 0; k < std::min<std::size_t>(5, errors.size());
+                 ++k)
+              pcout << " " << errors[k].first << " at "
+                    << undeformed[errors[k].second] << ";";
+            if (!errors.empty())
+              pcout << " largest " << errors.back().first << " at "
+                    << undeformed[errors.back().second];
+            pcout << std::endl;
+          }
+      };
+      // The gap estimated at every cell by the last solve, for the
+      // refinement at the next approach: first that of the solve at the last
+      // position of the Rigid motion.
+      std::map<CellId, double> gap_of;
+      for (const auto &c : cells)
+        gap_of[c.id] = c.estimated_gap;
+      // 1. With Deformed refinement (previous_gaps or current_gaps), refine
+      //    the cells larger than Gap
+      //    refinement ratio times the gap of the last solve (and than the
+      //    minimum size), on the undeformed mesh. The new cells keep the
+      //    estimated gaps of the cells they come from until the next
+      //    solve. Returns the number of cells marked.
+      const auto refine_by_last_gaps = [&]() {
+        if (contact_deformed_refinement == "none")
+          return 0u;
+        unsigned int marked = 0;
+        for (const auto &cell : tria.active_cell_iterators())
+          {
+            if (!gap_refinement_material_ids.empty() &&
+                gap_refinement_material_ids.count(cell->material_id()) == 0)
+              continue;
+            const auto found = gap_of.find(cell->id());
+            if (found == gap_of.end() || !std::isfinite(found->second))
+              continue;
+            const double diameter = cell->diameter();
+            if (diameter > gap_refinement_ratio * found->second &&
+                diameter > gap_refinement_minimum)
+              {
+                cell->set_refine_flag();
+                ++marked;
+              }
+          }
+        if (marked == 0)
+          return marked;
+        estimated_gap_of.clear();
+        for (const auto &c : cells)
+          estimated_gap_of[c.id] = c.estimated_gap;
+        bem_problem.refine_marked_cells();
+        computational_domain.update_triangulation(true);
+        bem_problem.geometry_changed();
+        record_undeformed();
+        Estimate inherited;
+        inherited.flux.assign(tria.n_active_cells(), 0.);
+        inherited.flux_back.assign(tria.n_active_cells(),
+                                   std::numeric_limits<double>::quiet_NaN());
+        inherited.estimated_gap.assign(tria.n_active_cells(), infinity);
+        cells = build_cells(inherited);
+        for (auto &c : cells)
+          c.estimated_gap = previous_estimated_gap(c.id);
+        build_kelvin();
+        orient_push(cells);
+        // Elastic model = half-space or bem: the new vertices take the mean
+        // of the estimated gaps of the cells about them, inherited from the
+        // cells they come from; the others keep theirs.
+        if (signorini_on_vertices)
+          {
+            const unsigned int  old_size = vertex_gap.size();
+            std::vector<double> sum(tria.n_vertices(), 0.);
+            std::vector<unsigned int> count(tria.n_vertices(), 0);
+            for (const auto &c : cells)
+              if (c.is_deformable)
+                {
+                  const auto cell = tria.create_cell_iterator(c.id);
+                  for (const unsigned int v : cell->vertex_indices())
+                    {
+                      sum[cell->vertex_index(v)] += c.estimated_gap;
+                      ++count[cell->vertex_index(v)];
+                    }
+                }
+            vertex_gap.resize(tria.n_vertices(), infinity);
+            for (unsigned int v = old_size; v < tria.n_vertices(); ++v)
+              if (count[v] > 0)
+                vertex_gap[v] = sum[v] / count[v];
+            if (use_elastic_bem)
+              orient_vertex_push();
+          }
+        return marked;
+      };
+      // Deformed scheme = continuation: the displacement of the vertices from
+      // the final pressure of the last case, along the motion and as a
+      // vector (empty before the first case).
+      std::vector<double>       last_displacement;
+      std::vector<Tensor<1, 3>> last_vector;
+      // After a refinement, the new vertices take the mean of the ends of
+      // their edge, or of the four corners of their cell, coarse levels
+      // first; then the mesh is deformed by these displacements and they
+      // become the applied ones.
+      const auto apply_last_displacement = [&]() {
+        const unsigned int old_size = last_displacement.size();
+        last_displacement.resize(tria.n_vertices(), 0.);
+        last_vector.resize(tria.n_vertices(), Tensor<1, 3>());
+        std::vector<char> known(tria.n_vertices(), 0);
+        for (unsigned int v = 0; v < std::min(old_size, tria.n_vertices()); ++v)
+          known[v] = 1;
+        const auto mean_into =
+          [&](const unsigned int target,
+              const std::vector<unsigned int> &from) {
+            if (known[target])
+              return;
+            double       d = 0;
+            Tensor<1, 3> u;
+            for (const unsigned int f : from)
+              {
+                d += last_displacement[f];
+                u += last_vector[f];
+              }
+            last_displacement[target] = d / static_cast<double>(from.size());
+            last_vector[target]       = u / static_cast<double>(from.size());
+            known[target]             = 1;
+          };
+        for (const auto &cell : tria.cell_iterators())
+          if (cell->has_children())
+            {
+              for (const unsigned int f : cell->face_indices())
+                if (cell->face(f)->has_children())
+                  mean_into(cell->face(f)->child(0)->vertex_index(1),
+                            {cell->face(f)->vertex_index(0),
+                             cell->face(f)->vertex_index(1)});
+              mean_into(cell->child(0)->vertex_index(3),
+                        {cell->vertex_index(0),
+                         cell->vertex_index(1),
+                         cell->vertex_index(2),
+                         cell->vertex_index(3)});
+            }
+        applied_displacement = last_displacement;
+        applied_vector       = last_vector;
+        std::vector<char> done(tria.n_vertices(), 0);
+        for (const auto &cell : tria.cell_iterators())
+          for (const unsigned int v : cell->vertex_indices())
+            {
+              const unsigned int index = cell->vertex_index(v);
+              if (done[index])
+                continue;
+              done[index] = 1;
+              if (use_body && deformable_vertex[index])
+                cell->vertex(v) = undeformed[index] + last_vector[index];
+              else if (!use_body && surface_vertex[index])
+                cell->vertex(v) =
+                  undeformed[index] - last_displacement[index] * normal;
+            }
+      };
+      // The displacement of the final pressure of a case, kept for the
+      // next case; the mesh is left undeformed.
+      const auto keep_last_displacement = [&](const Contact &contact) {
+        const PressureField field = field_of(contact);
+        deforming_contact         = &contact;
+        deform_surface(&field);
+        deforming_contact = nullptr;
+        deform_surface(nullptr);
+        last_displacement = applied_displacement;
+        last_vector       = use_body ? applied_vector :
+                                       std::vector<Tensor<1, 3>>(
+                                         tria.n_vertices(), Tensor<1, 3>());
+      };
+
+      // 2. and 3. on the deformed configuration, for one approach (with an
+      //    imposed force, the approach changes):
+      //  - the pressure from the Signorini problem with the estimated gaps
+      //    as they are, and the deformable surface displaced by it;
+      //  - the rigid body moved by the approach minus the safety gap s, so
+      //    that the surfaces stay about s apart where they are in contact
+      //    (touching surfaces make the near-singular integrals and the solve
+      //    fail), and the solve;
+      //  - the gap g of every cell from this solve, and its estimated gap
+      //    g - s - u + approach, u the displacement of the surface under it:
+      //    the undeformed gap at the approach is g - s - u. A cell without a
+      //    positive gap keeps the estimated gap it had;
+      //  - the Signorini problem with these estimated gaps.
+      // With Deformed scheme = continuation, the surface is displaced instead
+      // by the final pressure of the previous case, and the displacement of
+      // the final pressure of this case is kept for the next one.
+      const bool continuation = contact_deformed_scheme == "continuation";
+      const auto deformed_step =
+        [&](double &approach, const double target, Contact &contact) {
+          const bool by_force = !std::isnan(target);
+          if (by_force)
+            approach = approach_for_force(target);
+          estimated_gap_of.clear();
+          for (const auto &c : cells)
+            estimated_gap_of[c.id] = c.estimated_gap;
+          if (continuation)
+            {
+              apply_last_displacement();
+              pcout << "    the body deformed by the final pressure of the "
+                       "previous case"
+                    << std::endl;
+            }
+          else
+            {
+              contact                   = solve_contact(approach);
+              const PressureField field = field_of(contact);
+              pcout << "    with the estimated gaps as they are: approach "
+                    << approach << ", force " << contact.solution.force
+                    << std::endl;
+              report_gap_errors(approach);
+              deforming_contact = &contact;
+              deform_surface(&field);
+              deforming_contact = nullptr;
+            }
+          const double placed = approach - contact_deformed_safety_gap;
+          computational_domain.translate_cells(rigid, placed * direction);
+          bem_problem.geometry_changed();
+          {
+            Teuchos::TimeMonitor LocalTimer(*SolveTime);
+            bem_problem.reinit();
+            MPI_Barrier(MPI_COMM_WORLD);
+            solve_components();
+          }
+          const Estimate estimate = estimate_gaps();
+          computational_domain.translate_cells(rigid, -placed * direction);
+          deform_surface(nullptr);
+          bem_problem.geometry_changed();
+
+          std::vector<ContactCell> updated = build_cells(estimate);
+          orient_push(updated);
+          // Elastic model = bem: the same for the estimated gap of every
+          // vertex of the deformable body, with the displacement of the
+          // vertex along the motion.
+          if (use_elastic_bem)
+            {
+              // Diagnosis: the gap of the deformed configuration estimated
+              // by the solve against the exact one (the sphere at placed,
+              // the vertex at its deformed position), on the vertices whose
+              // estimated gap is within twice the safety gap.
+              {
+                const Point<3> centre = body_centre + placed * direction;
+                std::vector<std::tuple<double, unsigned int, double>> worst;
+                for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+                  if (bem_problem.elastic_vertex_node[v] !=
+                        numbers::invalid_unsigned_int &&
+                      estimate.vertex_gap[v] < 2 * contact_deformed_safety_gap)
+                    {
+                      const Point<3> x = undeformed[v] + applied_vector[v];
+                      const Tensor<1, 3> r       = centre - x;
+                      const double       along   = r * normal;
+                      const double       lateral =
+                        (r - along * normal).norm_square();
+                      const double exact =
+                        along - std::sqrt(body_radius * body_radius - lateral);
+                      worst.emplace_back(estimate.vertex_gap[v] - exact,
+                                         v,
+                                         exact);
+                    }
+                std::sort(worst.begin(), worst.end());
+                pcout << "      deformed configuration, estimated gap - exact "
+                         "on "
+                      << worst.size() << " vertices:";
+                for (unsigned int k = 0;
+                     k < std::min<std::size_t>(6, worst.size());
+                     ++k)
+                  {
+                    const unsigned int v = std::get<1>(worst[k]);
+                    pcout << "\n        at " << undeformed[v] << ": error "
+                          << std::get<0>(worst[k]) << ", exact "
+                          << std::get<2>(worst[k]) << ", u "
+                          << applied_vector[v];
+                  }
+                pcout << std::endl;
+              }
+              for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+                if (bem_problem.elastic_vertex_node[v] !=
+                    numbers::invalid_unsigned_int)
+                  {
+                    const double gap = estimate.vertex_gap[v];
+                    if (gap > 0)
+                      vertex_gap[v] =
+                        std::isfinite(gap) ?
+                          gap + approach - contact_deformed_safety_gap -
+                            applied_displacement[v] :
+                          gap;
+                    if (estimate.vertex_push[v].norm() > 0)
+                      vertex_push[v] = estimate.vertex_push[v];
+                  }
+              orient_vertex_push();
+            }
+          // Elastic model = half-space: the same for the estimated gap of
+          // every vertex of the deformable body, with the displacement of the
+          // vertex along the motion (zero off the deformable surface).
+          if (signorini_on_vertices && !use_elastic_bem)
+            for (unsigned int v = 0; v < tria.n_vertices(); ++v)
+              if (deformable_vertex[v])
+                {
+                  const double gap = estimate.vertex_gap[v];
+                  const double u   = v < applied_displacement.size() ?
+                                       applied_displacement[v] :
+                                       0.;
+                  if (gap > 0)
+                    vertex_gap[v] =
+                      std::isfinite(gap) ?
+                        gap + approach - contact_deformed_safety_gap - u :
+                        gap;
+                }
+          gap_of.clear();
+          for (auto &c : updated)
+            {
+              gap_of[c.id] = c.estimated_gap;
+              if (c.estimated_gap > 0)
+                {
+                  if (std::isfinite(c.estimated_gap))
+                    c.estimated_gap += approach - contact_deformed_safety_gap -
+                               applied_displacement_under(updated, c);
+                }
+              else
+                c.estimated_gap = previous_estimated_gap(c.id);
+            }
+          cells = std::move(updated);
+
+          if (by_force)
+            approach = approach_for_force(target);
+          contact = solve_contact(approach);
+          pcout << "    after the solve on the deformed configuration: "
+                   "approach "
+                << approach << ", force " << contact.solution.force
+                << std::endl;
+          report_gap_errors(approach);
+          if (continuation)
+            keep_last_displacement(contact);
+        };
+
       Contact last;
+      double  last_approach = 0;
       for (unsigned int k = 0; k < cases.size(); ++k)
         {
-          const auto [approach, target] = cases[k];
-          Contact      contact          = solve_contact(approach);
+          double       approach = cases[k].first;
+          const double target   = cases[k].second;
+          Contact      contact;
+          if (contact_deformed)
+            {
+              pcout << "\n  --- case " << k
+                    << ": on the deformed configuration ---" << std::endl;
+              if (contact_deformed_refinement == "current_gaps")
+                {
+                  // First solve at this approach on the mesh of the previous
+                  // case, then the refinement towards its gaps, and the
+                  // second solve on the refined mesh, which gives the gaps
+                  // of the contact.
+                  deformed_step(approach, target, contact);
+                  const unsigned int marked = refine_by_last_gaps();
+                  pcout << "    " << marked
+                        << " cells refined towards the gaps of this approach, "
+                        << tria.n_active_cells() << " cells" << std::endl;
+                  deformed_step(approach, target, contact);
+                }
+              else
+                {
+                  const unsigned int marked = refine_by_last_gaps();
+                  pcout << "    " << marked
+                        << " cells refined towards the gaps of the last "
+                           "solve, "
+                        << tria.n_active_cells() << " cells" << std::endl;
+                  deformed_step(approach, target, contact);
+                }
+            }
+          else
+            {
+              contact = solve_contact(approach);
+              report_gap_errors(approach);
+            }
           const auto  &solution         = contact.solution;
-          const double indentation      = approach - first_touch;
+          const double indentation      = approach - first_contact;
           const double hertz_force =
             indentation > 0 ? 4. / 3 * modulus * std::sqrt(hertz_R) *
                                 std::pow(indentation, 1.5) :
@@ -1354,25 +2813,25 @@ Driver<dim>::contact_detection_study()
             hertz_a > 0 ? 1.5 * hertz_force / (numbers::PI * hertz_a * hertz_a) :
                           0.;
           // On both bodies: the cells in contact and the error of their
-          // touch approach; on the rigid one, the reaction along the motion.
+          // estimated gap; on the rigid one, the reaction along the motion.
           unsigned int contact_rigid = 0, contact_deformable = 0;
-          double       touch_error = 0, force_on_rigid = 0;
+          double       gap_error = 0, force_on_rigid = 0;
           for (unsigned int i = 0; i < cells.size(); ++i)
             if (contact.pressure[i] > 0)
               {
                 const ContactCell &c = cells[i];
                 (c.is_deformable ? contact_deformable : contact_rigid) += 1;
-                touch_error =
-                  std::max(touch_error, std::abs(c.touch - exact_touch(c)));
+                gap_error =
+                  std::max(gap_error, std::abs(c.estimated_gap - exact_gap(c)));
                 if (!c.is_deformable)
                   force_on_rigid += contact.pressure[i] * c.projected_area;
               }
           pcout << "\n  --- case " << k << ": approach " << approach
-                << ", indentation beyond the first touch " << indentation;
+                << ", indentation beyond the first contact " << indentation;
           if (!std::isnan(target))
             pcout << ", imposed force " << target;
           pcout << " ---"
-                << "\n    flagged cells (touch approach < approach): "
+                << "\n    flagged cells (estimated gap < approach): "
                 << contact.flagged_rigid << " of the rigid body, "
                 << contact.flagged_deformable << " of the deformable one"
                 << "\n    in contact (p > 0): " << contact_rigid
@@ -1386,9 +2845,9 @@ Driver<dim>::contact_detection_study()
                 << "\n    contact radius sqrt(area / pi) " << radius
                 << ", Hertz " << hertz_a << "\n    peak pressure "
                 << solution.peak_pressure << ", Hertz " << hertz_peak
-                << "\n    largest error of the touch approach on the cells in "
+                << "\n    largest error of the estimated gap on the cells in "
                    "contact "
-                << touch_error << std::endl;
+                << gap_error << std::endl;
           if (contact.tilted > 0)
             pcout << "    Warning: " << contact.tilted
                   << " flagged deformable cells are not normal to the "
@@ -1403,8 +2862,8 @@ Driver<dim>::contact_detection_study()
                     << contact.flagged_rigid << ' '
                     << contact.flagged_deformable << ' ' << contact_rigid
                     << ' ' << contact_deformable << ' ' << force_on_rigid
-                    << ' ' << solution.converged << ' ' << touch_error
-                    << std::endl;
+                    << ' ' << solution.converged << ' ' << gap_error
+                    << ' ' << tria.n_active_cells() << std::endl;
               // The cells of both bodies near the contact.
               std::ofstream csv(name + "_contact_detection_" +
                                 Utilities::int_to_string(k, 2) + ".csv");
@@ -1413,23 +2872,30 @@ Driver<dim>::contact_detection_study()
                      "displacement\n"
                   << std::setprecision(12);
               for (unsigned int i = 0; i < cells.size(); ++i)
-                if (cells[i].touch <
-                    first_touch + 4 * std::max(indentation, 0.))
+                if (cells[i].estimated_gap <
+                    first_contact + 4 * std::max(indentation, 0.))
                   {
                     const ContactCell &c = cells[i];
                     csv << c.centre[0] << ',' << c.centre[1] << ','
                         << c.centre[2] << ',' << c.is_deformable << ','
-                        << c.flux << ',' << c.flux_back << ',' << c.touch
-                        << ',' << exact_touch(c) << ',' << contact.pressure[i]
+                        << c.flux << ',' << c.flux_back << ',' << c.estimated_gap
+                        << ',' << exact_gap(c) << ',' << contact.pressure[i]
                         << ','
-                        << (c.is_deformable ?
-                              displacement(contact, c.x, c.y) :
-                              0.)
+                        << (!c.is_deformable ? 0. :
+                            use_kelvin ?
+                                       contact.cell_u[kelvin_index[c.index]] *
+                                         direction :
+                            use_elastic_bem ?
+                                       bem_problem.elastic_cell_centre_value(
+                                         contact.node_u, c.index) *
+                                         direction :
+                                       displacement(contact, c.x, c.y))
                         << '\n';
                   }
             }
           write_frame(k, contact, approach);
-          last = std::move(contact);
+          last          = std::move(contact);
+          last_approach = approach;
         }
       if (this_mpi_process == 0)
         {
@@ -1440,7 +2906,7 @@ Driver<dim>::contact_detection_study()
       // 5. Leave the mesh deformed as in the last case: the deformable
       //    surface displaced by its pressure, and the rigid body moved by
       //    the approach together with its manifold.
-      const double approach = cases.back().first;
+      const double approach = last_approach;
       const double largest  = place_vertices(last, approach, false);
       computational_domain.translate_cells(rigid, approach * direction);
       body_centre += approach * direction;
@@ -1459,7 +2925,7 @@ Driver<dim>::contact_detection_study()
             << "; distance of its vertices from the moved rigid body at "
                "least "
             << deepest
-            << " (negative: penetration, from the error of the touch approach"
+            << " (negative: penetration, from the error of the estimated gap"
                " and of the piecewise constant pressure)"
             << std::endl;
     }
@@ -1516,6 +2982,8 @@ Driver<dim>::obstacle_distance_study()
       distance_data.duffy_order = near_quadrature_order;
       distance_data.use_fmm     = distance_evaluation == "fmm";
       distance_data.fmm_order   = distance_fmm_order;
+      distance_data.unbounded_domain =
+        computational_domain.unbounded_domain;
       const ObstacleDistance distance(*bem_problem.mapping,
                                       bem_problem.dh,
                                       geometry_degree,
@@ -1829,6 +3297,9 @@ Driver<dim>::obstacle_distance_study()
         }
       if (!contact_indentations.empty())
         {
+          AssertThrow(elastic_model != "bem",
+                      ExcMessage("Elastic model = bem is implemented for the "
+                                 "contact detection only."));
           if (elastic_model == "kelvin")
             kelvin_contact_study(distance);
           else
@@ -2075,8 +3546,12 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
             << std::setprecision(10);
 
       std::vector<std::vector<double>> last_pressures(2);
+      unsigned int                     indentation_index = 0;
       for (const double indentation : contact_indentations)
         {
+          // The pressures of this indentation, with the exact and with the
+          // screened gap.
+          std::vector<std::vector<double>> pressures(2);
           // Hertz, rigid flat and elastic sphere.
           const double a_hertz = std::sqrt(hertz * indentation);
           const double f_hertz =
@@ -2121,7 +3596,29 @@ Driver<dim>::half_space_contact_study(const ObstacleDistance &distance)
                     << ' ' << solution.iterations << std::endl;
               if (indentation == largest)
                 last_pressures[variant] = solution.pressure;
+              pressures[variant] = solution.pressure;
             }
+          // The pressures of this indentation with the Hertz profile
+          // p0 sqrt(1 - r^2 / a^2), in result_contact_pressure_<k>.csv, k the
+          // position of the indentation in the list.
+          std::ofstream csv(name + "_contact_pressure_" +
+                            Utilities::int_to_string(indentation_index, 2) +
+                            ".csv");
+          csv << "# indentation " << indentation
+              << "\nu,v,r,pressure_exact_gap,pressure_screened_gap,hertz\n"
+              << std::setprecision(10);
+          for (unsigned int i = 0; i < n_cells; ++i)
+            {
+              const auto   uv = contact.centre(i);
+              const double r  = std::hypot(uv[0], uv[1]);
+              csv << uv[0] << ',' << uv[1] << ',' << r << ','
+                  << pressures[0][i] << ',' << pressures[1][i] << ','
+                  << (r < a_hertz ?
+                        p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
+                        0.)
+                  << '\n';
+            }
+          ++indentation_index;
         }
 
       // The pressures at the largest indentation with the Hertz profile

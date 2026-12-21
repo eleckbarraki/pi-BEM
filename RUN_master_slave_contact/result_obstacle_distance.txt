@@ -1,0 +1,4 @@
+# kappa 12, contact band 0.5
+# position displacement exact_gap d_kappa_at_contact contact_error min_d_kappa band_points band_max_abs_error band_max_relative_error nonpositive_phi band_max_normal_angle_degrees band_max_gradient_norm_error
+0 0 0.02 0.02000021454 2.145405801e-07 0.02000021454 1897 2.777944327e-05 6.735477993e-05 0 0.0240352386 0.00011324288
+1 0.01 0.01 0.0100001157 1.157008598e-07 0.0100001157 1941 3.290042926e-05 7.098946439e-05 0 0.02568835996 0.000115460372

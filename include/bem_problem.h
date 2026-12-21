@@ -56,6 +56,7 @@
 #include <deal.II/lac/affine_constraints.h>
 #include <deal.II/lac/block_sparsity_pattern.h>
 #include <deal.II/lac/full_matrix.h>
+#include <deal.II/lac/lapack_full_matrix.h>
 #include <deal.II/lac/precondition.h>
 #include <deal.II/lac/solver_cg.h>
 #include <deal.II/lac/solver_control.h>
@@ -639,14 +640,14 @@ public:
   std::vector<double>
   cell_centre_values(const TrilinosWrappers::MPI::Vector &field);
 
-  /// The gap estimated on one cell from dphi_dn, and the curvatures k1 + k2
-  /// of the cell and of the facing cell used by the estimate. The gap is
-  /// infinite when no other surface is near or the cell was not estimated.
+  /// The gap estimated on one cell from dphi_dn, and the curvature k1 + k2
+  /// of the cell used by the estimate. The gap is infinite when no other
+  /// surface is near or the cell was not estimated.
   struct CellGap
   {
-    double gap     = std::numeric_limits<double>::infinity();
-    double k_own   = 0;
-    double k_other = 0;
+    double gap = std::numeric_limits<double>::infinity();
+    /// k1 + k2, the sum of the principal curvatures of the cell.
+    double cell_curv = 0;
   };
 
   /// The gap to the nearest other surface at every active cell, indexed by
@@ -666,9 +667,9 @@ public:
   ///     (GapModel, gap_model.h); with curvature_correction = false the
   ///     parallel-wall formula g = (2 / kappa) artanh(dphi_dn / kappa);
   ///  3. refine if diameter > ratio * g and diameter > minimum_size.
-  /// The curvatures k1 + k2 of the cell and of the facing one (the nearest
-  /// cell of another material) come from the divergence of the nodal
-  /// normals, so any mesh works, with or without a manifold. Returns the
+  /// The curvature k1 + k2 of the cell comes from the divergence of the
+  /// nodal normals, so any mesh works, with or without a manifold; the
+  /// other surface is taken as a plane. Returns the
   /// number of cells refined; call collectively after a solve.
   unsigned int
   gap_refinement(const TrilinosWrappers::MPI::Vector  &dphi_dn,
@@ -676,6 +677,209 @@ public:
                  const double                        ratio,
                  const double                        minimum_size,
                  const bool curvature_correction = true);
+
+  /// Refine the cells whose refine flag is set, with at most one level of
+  /// difference between neighbours (the last step of gap_refinement()). For
+  /// a refinement marked from gaps estimated elsewhere, for example on
+  /// another configuration of the same mesh.
+  void
+  refine_marked_cells();
+
+  /**
+   * @name Linear elastostatics of the deformable bodies
+   *
+   * Somigliana's identity at the boundary of a homogeneous isotropic body,
+   *
+   *   c_ij u_j(x) + p.v. int T_ij(x, y) u_j(y) dy = int U_ij(x, y) t_j(y) dy,
+   *
+   * with Kelvin's fundamental solution (r = y - x, r_,i = r_i / r, n the
+   * normal at y out of the body, mu the shear modulus, nu Poisson's ratio)
+   *
+   *   U_ij = [(3 - 4 nu) delta_ij + r_,i r_,j] / (16 pi mu (1 - nu) r),
+   *   T_ij = -[dr/dn ((1 - 2 nu) delta_ij + 3 r_,i r_,j)
+   *            - (1 - 2 nu) (r_,i n_j - r_,j n_i)] / (8 pi (1 - nu) r^2)
+   *
+   * (Brebbia and Dominguez, Boundary Elements, 1992, ch. 6). It is the
+   * vector counterpart of the scalar problem: the finite element of dh on
+   * the cells of the body, a mapping of the same degree, and the same rules
+   * as the collocation assembly of the scalar kernels: the regular rule
+   * (Quadrature order), the Duffy rule of the singular cells (Singular
+   * quadrature order) and the quasi-singular rules (Quasi singular
+   * quadrature type, orders and distance ratio). The displacement u and the
+   * traction t are both fields of that finite element with three
+   * components, collocated at the support points.
+   *
+   * The nodes of the elastic problem are the support points, split where
+   * the cells about a point have normals more than an angle apart
+   * (the edges and corners of a block): there one node per group of cells,
+   * all with the same displacement but each with its own traction (double
+   * nodes). The first node of the point is collocated; each of the others
+   * gets the continuity of the displacement with the first instead (or of
+   * the traction, when the displacement of both is prescribed). The
+   * hanging nodes take the values interpolated from their edge, as in the
+   * scalar problem.
+   *
+   * The strongly singular part of T, a principal value, is never
+   * integrated: on a singular cell T is integrated only against the shape
+   * functions that vanish at the collocation point, and the diagonal block
+   * of a row, which holds c_ij and that principal value, follows from a
+   * rigid translation, which gives no traction, so that every row of H
+   * sums to zero (the row sums of the scalar double layer).
+   *
+   * Besides the nodal tractions, a load can be a traction uniform on each
+   * cell (the pressure of a contact solved cell by cell): its single layer
+   * is integrated cell by cell with the same rules (the matrix G of the
+   * cells).
+   *
+   * The problem has its own DoFHandler (elastic_dh, with the finite element
+   * of dh) and mapping (MappingQ of the Mapping Q Degree), set up on the
+   * mesh as it is when setup_elastic_problem() is called: the undeformed
+   * configuration of the body, independently of dh and of the mapping of
+   * the scalar problem, which may follow a deformed mesh. After the setup,
+   * no function uses the DoFHandler or the mesh again.
+   *
+   * The matrices are dense, of 3 n_nodes rows and columns. Each node has
+   * either its displacement (Dirichlet) or its traction prescribed; the
+   * matrix of the unknowns is factorised once by LU, then any number of
+   * loads is solved. Implemented in 3D, collocation only; the adaptive
+   * quadrature is not used.
+   */
+  ///@{
+
+  /// A node of the elastic problem.
+  struct ElasticNode
+  {
+    /// The degree of freedom of dh at the node.
+    types::global_dof_index dof;
+    /// The support point.
+    Point<dim> point;
+    /// The mean normal of the cells of the node at the point, out of the
+    /// body.
+    Tensor<1, dim> normal;
+    /// The collocated node of the point (the smallest index of the nodes
+    /// there): the node itself, or the one whose displacement it takes.
+    unsigned int first;
+    /// For a hanging node, the nodes and weights that it interpolates;
+    /// empty otherwise.
+    std::vector<std::pair<unsigned int, double>> constraints;
+  };
+
+  /// The nodes of the elastic problem on the active cells of the given
+  /// material ids (all if empty), which must enclose the body. The cells
+  /// about a point whose normals are more than edge_angle degrees apart
+  /// get separate nodes. E and nu: Young's modulus and Poisson's ratio.
+  /// Call after reinit(), and again after any change of the mesh.
+  void
+  setup_elastic_problem(const std::set<types::material_id> &materials,
+                        const double                        young_modulus,
+                        const double                        poisson_ratio,
+                        const double                        edge_angle = 45.);
+
+  /// Assemble H (the double layer of T with the free term) and G (the
+  /// single layer of U), rows in parallel threads.
+  void
+  assemble_elastic_system();
+
+  /// Factorise for the nodes whose displacement is prescribed (one flag per
+  /// elastic node; the others have their traction prescribed).
+  void
+  factorize_elastic_system(const std::vector<bool> &dirichlet);
+
+  /// For prescribed values by node, the displacement on the Dirichlet
+  /// nodes and the traction on the others, the displacement and the
+  /// traction of every node. The prescribed values of the hanging nodes are
+  /// not used: they take those interpolated from their edge. cell_traction,
+  /// if not empty, is a further load uniform on each cell, by
+  /// active_cell_index() (zero on the cells outside the body); it is not
+  /// part of the returned nodal traction.
+  void
+  solve_elastic_system(
+    const std::vector<Tensor<1, dim>> &prescribed,
+    std::vector<Tensor<1, dim>>       &displacement,
+    std::vector<Tensor<1, dim>>       &traction,
+    const std::vector<Tensor<1, dim>> &cell_traction = {}) const;
+
+  /// The displacements at the centres of the cells targets under a unit
+  /// traction uniform on each of the cells sources, along its direction
+  /// (all other loads zero; cells by active_cell_index()): result[s][k] is
+  /// the displacement of targets[k] for sources[s]. One solve with many
+  /// right-hand sides.
+  std::vector<std::vector<Tensor<1, dim>>>
+  elastic_cell_responses(const std::vector<unsigned int>   &sources,
+                         const std::vector<Tensor<1, dim>> &directions,
+                         const std::vector<unsigned int>   &targets) const;
+
+  /// The displacements of the nodes targets under a unit nodal traction at
+  /// each of the nodes sources (nodes that are not hanging and whose
+  /// traction is prescribed), along its direction, all other
+  /// loads zero: result[s][k] is the displacement of targets[k] for
+  /// sources[s]. One solve with many right-hand sides.
+  std::vector<std::vector<Tensor<1, dim>>>
+  elastic_node_responses(const std::vector<unsigned int>   &sources,
+                         const std::vector<Tensor<1, dim>> &directions,
+                         const std::vector<unsigned int>   &targets) const;
+
+  /// The integral of the shape function of every node (that of a free node
+  /// including its share of the hanging nodes it is interpolated to) times
+  /// |n . direction|: with a pressure p_i at the nodes, the force along
+  /// direction is the sum of p_i times this. Zero for the hanging nodes.
+  std::vector<double>
+  elastic_node_areas(const Tensor<1, dim> &direction) const;
+
+  /// The value of a nodal field at the centre of a cell of the body
+  /// (active_cell_index()).
+  Tensor<1, dim>
+  elastic_cell_centre_value(const std::vector<Tensor<1, dim>> &nodal,
+                            const unsigned int                 cell) const;
+
+  /// The value of a nodal field at every vertex of the mesh (zero at the
+  /// vertices outside the body). At an edge of the body, where a vertex has
+  /// several nodes, that of the first; the displacement is the same.
+  std::vector<Tensor<1, dim>>
+  elastic_vertex_values(const std::vector<Tensor<1, dim>> &nodal) const;
+
+  /// The mean of the normals of the nodes of a cell of the body
+  /// (active_cell_index()), out of the body.
+  Tensor<1, dim>
+  elastic_cell_normal(const unsigned int cell) const;
+
+  DoFHandler<dim - 1, dim>                    elastic_dh;
+  std::unique_ptr<Mapping<dim - 1, dim>>      elastic_mapping;
+  std::vector<ElasticNode>                    elastic_nodes;
+  /// The first node of every vertex of the mesh, invalid_unsigned_int for
+  /// the vertices outside the body.
+  std::vector<unsigned int> elastic_vertex_node;
+  /// The number of every cell of the body among them, by
+  /// active_cell_index(); invalid_unsigned_int for the other cells.
+  std::vector<unsigned int> elastic_cell_index;
+  /// The values of the shape functions at the centre of a cell.
+  std::vector<double> elastic_centre_shapes;
+  /// The integral of the shape function of every node times the normal out
+  /// of the body, with the hanging nodes distributed to their masters.
+  std::vector<Tensor<1, dim>> elastic_node_normal_integrals;
+  /// The elastic node of each local degree of freedom of each cell of the
+  /// body, by active_cell_index(); empty for the other cells.
+  std::vector<std::vector<unsigned int>> elastic_cell_nodes;
+  std::set<types::material_id>           elastic_materials;
+  double                                 elastic_mu = 0, elastic_nu = 0;
+  /// +1 or -1: the normals of the mapping times this point out of the body.
+  double elastic_normal_sign = 1;
+  /// H and G: row 3 i + a, column 3 j + b, for the nodes i, j and the
+  /// components a, b. The rows of the nodes that are not collocated are
+  /// zero.
+  FullMatrix<double> elastic_H, elastic_G;
+  /// The single layer of a traction uniform on each cell: row 3 i + a,
+  /// column 3 c + b, for the node i and the cell c of the body.
+  FullMatrix<double> elastic_G_cells;
+  /// The unknowns of the free (not hanging) nodes: index of each node in
+  /// the system, numbers::invalid_unsigned_int for the hanging ones.
+  std::vector<unsigned int> elastic_free_index;
+  std::vector<bool>         elastic_dirichlet;
+  /// The system of the unknowns, factorised, and the matrix of the known
+  /// values: system z + known k = 0.
+  LAPACKFullMatrix<double> elastic_system;
+  FullMatrix<double>       elastic_known;
+  ///@}
 
   // the components are activated one at a time
   /// Return the number of real storage components, including imaginary parts.
@@ -1187,7 +1391,7 @@ public:
   std::string kernel_type;
   /// How collocation computes the free coefficient alpha: mantic |
   /// row_sums.
-  std::string free_coefficient = "mantic";
+  std::string free_coefficient = "row_sums";
 
   std::string dirichlet_rhs_treatment;
 

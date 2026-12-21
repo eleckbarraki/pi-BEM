@@ -13,37 +13,25 @@ amesos-failure.dat
 __pycache__/
 *.pyc
 
-# Run folders hold data and results, not code. Of RUN, RUN_contact_detection,
-# RUN_sphere and RUN_sphere_block_gap git keeps only the parameter files and
-# the scripts that run the studies and draw the plots, not what the
-# simulations write; the other run folders are not kept. The regression
-# suite is the exception: its script, frozen input files and reference
-# values are tracked, what a run writes is not.
+# Run folders. Git keeps only four of them:
+# - RUN: only the parameter files and the scripts, not what the simulations
+#   write;
+# - RUN_master_slave_contact and RUN_unbiased_contact: the parameter files,
+#   the scripts, the README and the results, so that the plots can be drawn
+#   again without running the simulations; not the vtu files and the
+#   executables (ignored above);
+# - RUN_REGRESSION: its script, frozen input files and reference values, not
+#   what a run writes.
+# The other run folders are not kept.
 /RUN*/
 !/RUN/
-!/RUN_contact_detection/
-!/RUN_sphere/
-!/RUN_sphere_block_gap/
+!/RUN_master_slave_contact/
+!/RUN_unbiased_contact/
 /RUN/**
-/RUN_contact_detection/**
-/RUN_sphere/**
-/RUN_sphere_block_gap/**
 !/RUN/**/
-!/RUN_contact_detection/**/
-!/RUN_sphere/**/
-!/RUN_sphere_block_gap/**/
 !/RUN/**/*.prm
-!/RUN_contact_detection/**/*.prm
-!/RUN_sphere/**/*.prm
-!/RUN_sphere_block_gap/**/*.prm
 !/RUN/**/*.py
-!/RUN_contact_detection/**/*.py
-!/RUN_sphere/**/*.py
-!/RUN_sphere_block_gap/**/*.py
 !/RUN/**/*.sh
-!/RUN_contact_detection/**/*.sh
-!/RUN_sphere/**/*.sh
-!/RUN_sphere_block_gap/**/*.sh
 used_parameters_bem_[23].prm
 !/RUN_REGRESSION/
 /RUN_REGRESSION/*.log

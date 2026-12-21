@@ -43,7 +43,9 @@ using namespace dealii;
  * V and D the single and double layer of the screened kernel and sigma the
  * orientation of the mesh normals, +1 when they point out of the region
  * they enclose. The points must lie in that region (inside the box of the
- * sphere-box grids). The layers are integrated either
+ * sphere-box grids), or, with AdditionalData::unbounded_domain, outside the
+ * obstacle, the normals pointing into it (the sphere_block grid). The layers
+ * are integrated either
  *
  * - directly, every cell for every point, by SurfacePotentialEvaluator:
  *   tensor Gauss rules on far panels, and on near panels Duffy rules about
@@ -78,6 +80,12 @@ public:
     bool use_fmm = false;
     /// Truncation order of the multipole expansions.
     unsigned int fmm_order = 10;
+    /// The domain of the boundary element problem is the unbounded region
+    /// outside the obstacle (Unbounded domain of ComputationalDomain). Its
+    /// normals then point into the obstacle, so that int_Gamma n . x is
+    /// negative although they point out of the region where phi is
+    /// evaluated: the orientation sigma is reversed.
+    bool unbounded_domain = false;
   };
 
   /// The trace and the flux are coefficients on dof_handler, every entry

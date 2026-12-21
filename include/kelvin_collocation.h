@@ -11,6 +11,7 @@
 #include <deal.II/lac/full_matrix.h>
 #include <deal.II/lac/lapack_full_matrix.h>
 
+#include <set>
 #include <vector>
 
 using namespace dealii;
@@ -50,11 +51,14 @@ class KelvinCollocation
 {
 public:
   /// Geometry of the cells from the mapping; the normals are oriented out
-  /// of the closed surface.
-  KelvinCollocation(const Triangulation<2, 3> &triangulation,
-                    const Mapping<2, 3>       &mapping,
-                    const double               young_modulus,
-                    const double               poisson_ratio);
+  /// of the closed surface. With materials, only the active cells of those
+  /// material ids make the body, in the order of the active cells of the
+  /// triangulation, so that a body can be one of several in a mesh.
+  KelvinCollocation(const Triangulation<2, 3>          &triangulation,
+                    const Mapping<2, 3>                &mapping,
+                    const double                        young_modulus,
+                    const double                        poisson_ratio,
+                    const std::set<types::material_id> &materials = {});
 
   unsigned int
   n_cells() const

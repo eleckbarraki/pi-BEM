@@ -1,0 +1,240 @@
+Driver::declare_parameters
+Manifold to boundary map is:
+manifold 1 is of type dirichlet with slot 0
+manifold 2 is of type dirichlet with slot 0
+manifold 110 is of type neumann with slot 0
+Body kept apart: 115 cells of the material ids 1, a sphere of centre -2.77001e-14 5.21462e-14 3.90408e-14 and radius 1; 256 cells left to the boundary element problem
+Refining and resizing mesh as required
+Aspect Ratio Reduction Cycle: 0 (0)
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 256
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 256
+...Done restoring mesh conformity
+Using an analytical unit sphere manifold, centre 0 0 0
+We have a tria of 256 cells.
+...done refining and resizing mesh
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 256
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 256
+...Done restoring mesh conformity
+We have a tria of 256 cells.
+...done refining and resizing mesh
+FE name FE_Q<2,3>(1)
+re-ordering vector
+phi dofs: 258 gradient phi dofs: 774
+you are using 4 bytes indices
+setting cpu_sets
+re-initializing sparsity patterns and matrices
+re-initialized sparsity patterns and matrices
+Number of Dirichlet dofs: 258
+Number of Neumann dofs: 0
+Number of Robin dofs: 0
+Number of Dirichlet flags: 258
+Number of Neumann flags: 0
+Number of Robin flags: 0
+solving for component 0
+Computing normal vector
+(Directly) Assembling system matrices
+4 
+Adaptive quadrature interactions: singular 1024, quasi Neumann 8168, quasi Dirichlet 8168
+Adaptive quadrature largest order: 47, unconverged singular-N/singular-D/quasi-N/quasi-D: 0/0/0/0
+done assembling system matrices
+  Free coefficient alpha: mean 0.577519 (unbounded domain)
+  Free coefficient alpha: mean -0.911354 (unbounded domain)
+  WARNING: the mean of alpha is far from 0.5: check the Unbounded domain parameter (ComputationalDomain).
+  Free coefficient by Mantic's formula: mean 0.577519
+  Error of the alpha of the integrals (screened kernel on the exact solution prod_d cosh(a_d x_d)) against Mantic's, hanging nodes excluded:
+    l1 norm 384.129 (relative 2.57805), l2 norm 34.6984 (relative 3.66008), largest 3.96009
+  WARNING: a difference near 1 means that the Unbounded domain parameter (ComputationalDomain) is wrong.
+  Free coefficient used: the row sums of the Laplace double layer (Free coefficient = row_sums)
+  Skipping hypersingular free coefficients: not required by the current solve
+
+==================== Linear solve ====================
+  GMRES iterations: 10, final residual: 3.59911e-11
+  Unpreconditioned system relative residual: 1.27539e-13
+
+==================== Obstacle distance ====================
+  kappa 12, orientation of the obstacle mesh 1, evaluation direct
+  the body has 7360 cells and 7362 vertices
+
+  --- position 0, displacement 0 ---
+    exact gap 0.02, d_kappa at the contact point 0.0200002 (error 2.14541e-07)
+    in the band 1897 points, largest error 2.77794e-05 (relative 6.73548e-05)
+    normal from grad d_kappa in the band:
+      largest angle to the exact normal 0.0240352 degrees
+      largest | |grad d_kappa| - 1 | 0.000113243
+    corrected gaps in the band:
+      largest error of d_kappa / |grad d_kappa| 4.65779e-05
+      largest error of d_kappa / a(pi(x)) 0.000626151
+
+  --- position 1, displacement 0.01 ---
+    exact gap 0.01, d_kappa at the contact point 0.0100001 (error 1.15701e-07)
+    in the band 1941 points, largest error 3.29004e-05 (relative 7.09895e-05)
+    normal from grad d_kappa in the band:
+      largest angle to the exact normal 0.0256884 degrees
+      largest | |grad d_kappa| - 1 | 0.00011546
+    corrected gaps in the band:
+      largest error of d_kappa / |grad d_kappa| 4.79711e-05
+      largest error of d_kappa / a(pi(x)) 0.000654556
+
+==================== Half-space contact ====================
+  E* 1.0989, sphere radius 1, grid of 64^2 cells, half width 0.197642
+  largest error of the screened gap on the grid 2.91096e-06
+
+  ======== indentation 0.0025 ========
+  exact gap:
+    force 0.00018336 (Hertz 0.00018315, relative error 0.00114394)
+    contact radius 0.0502559 (Hertz 0.05)
+    peak pressure 0.0348802 (Hertz 0.0349791)
+    208 cells in contact, 5 iterations
+  screened gap:
+    force 0.000183332 (Hertz 0.00018315, relative error 0.000991989)
+    contact radius 0.0502559 (Hertz 0.05)
+    peak pressure 0.0348826 (Hertz 0.0349791)
+    208 cells in contact, 5 iterations
+
+  ======== indentation 0.005 ========
+  exact gap:
+    force 0.000517847 (Hertz 0.000518027, relative error -0.000346512)
+    contact radius 0.0717527 (Hertz 0.0707107)
+    peak pressure 0.0494175 (Hertz 0.0494679)
+    424 cells in contact, 6 iterations
+  screened gap:
+    force 0.000517789 (Hertz 0.000518027, relative error -0.000460241)
+    contact radius 0.0717527 (Hertz 0.0707107)
+    peak pressure 0.0494212 (Hertz 0.0494679)
+    424 cells in contact, 6 iterations
+
+  ======== indentation 0.0075 ========
+  exact gap:
+    force 0.000951289 (Hertz 0.000951676, relative error -0.000407011)
+    contact radius 0.0870457 (Hertz 0.0866025)
+    peak pressure 0.0605534 (Hertz 0.0605856)
+    624 cells in contact, 6 iterations
+  screened gap:
+    force 0.000951199 (Hertz 0.000951676, relative error -0.000501461)
+    contact radius 0.0870457 (Hertz 0.0866025)
+    peak pressure 0.0605579 (Hertz 0.0605856)
+    624 cells in contact, 6 iterations
+
+  ======== indentation 0.01 ========
+  exact gap:
+    force 0.00146406 (Hertz 0.0014652, relative error -0.000779171)
+    contact radius 0.100027 (Hertz 0.1)
+    peak pressure 0.0699482 (Hertz 0.0699582)
+    824 cells in contact, 6 iterations
+  screened gap:
+    force 0.00146394 (Hertz 0.0014652, relative error -0.000863267)
+    contact radius 0.100027 (Hertz 0.1)
+    peak pressure 0.0699533 (Hertz 0.0699582)
+    824 cells in contact, 6 iterations
+
+  ======== indentation 0.0125 ========
+  exact gap:
+    force 0.00204561 (Hertz 0.00204768, relative error -0.00101261)
+    contact radius 0.112159 (Hertz 0.111803)
+    peak pressure 0.0782247 (Hertz 0.0782157)
+    1036 cells in contact, 6 iterations
+  screened gap:
+    force 0.00204545 (Hertz 0.00204768, relative error -0.00109069)
+    contact radius 0.112159 (Hertz 0.111803)
+    peak pressure 0.0782304 (Hertz 0.0782157)
+    1036 cells in contact, 6 iterations
+
+  ======== indentation 0.015 ========
+  exact gap:
+    force 0.00268809 (Hertz 0.00269175, relative error -0.00135875)
+    contact radius 0.122706 (Hertz 0.122474)
+    peak pressure 0.0857128 (Hertz 0.085681)
+    1240 cells in contact, 6 iterations
+  screened gap:
+    force 0.00268789 (Hertz 0.00269175, relative error -0.00143179)
+    contact radius 0.122706 (Hertz 0.122474)
+    peak pressure 0.0857189 (Hertz 0.085681)
+    1240 cells in contact, 6 iterations
+
+  ======== indentation 0.0175 ========
+  exact gap:
+    force 0.00338634 (Hertz 0.00339199, relative error -0.00166663)
+    contact radius 0.132415 (Hertz 0.132288)
+    peak pressure 0.0926006 (Hertz 0.092546)
+    1444 cells in contact, 6 iterations
+  screened gap:
+    force 0.0033861 (Hertz 0.00339199, relative error -0.00173581)
+    contact radius 0.132415 (Hertz 0.132288)
+    peak pressure 0.0926071 (Hertz 0.092546)
+    1444 cells in contact, 6 iterations
+
+  ======== indentation 0.02 ========
+  exact gap:
+    force 0.00413652 (Hertz 0.00414422, relative error -0.00185691)
+    contact radius 0.141803 (Hertz 0.141421)
+    peak pressure 0.0990105 (Hertz 0.0989359)
+    1656 cells in contact, 7 iterations
+  screened gap:
+    force 0.00413625 (Hertz 0.00414422, relative error -0.00192309)
+    contact radius 0.141803 (Hertz 0.141421)
+    peak pressure 0.0990173 (Hertz 0.0989359)
+    1656 cells in contact, 7 iterations
+
+  ======== indentation 0.0225 ========
+  exact gap:
+    force 0.00493447 (Hertz 0.00494505, relative error -0.00213951)
+    contact radius 0.149636 (Hertz 0.15)
+    peak pressure 0.105036 (Hertz 0.104937)
+    1844 cells in contact, 7 iterations
+  screened gap:
+    force 0.00493416 (Hertz 0.00494505, relative error -0.00220228)
+    contact radius 0.149636 (Hertz 0.15)
+    peak pressure 0.105043 (Hertz 0.104937)
+    1844 cells in contact, 7 iterations
+
+  ======== indentation 0.025 ========
+  exact gap:
+    force 0.00577757 (Hertz 0.00579172, relative error -0.00244231)
+    contact radius 0.158311 (Hertz 0.158114)
+    peak pressure 0.110738 (Hertz 0.110614)
+    2064 cells in contact, 6 iterations
+  screened gap:
+    force 0.00577722 (Hertz 0.00579172, relative error -0.00250332)
+    contact radius 0.158311 (Hertz 0.158114)
+    peak pressure 0.110745 (Hertz 0.110614)
+    2064 cells in contact, 6 iterations
+=================================================================================================================================
+
+                                              TimeMonitor results over 8 processors
+
+Timer Name                                           MinOverProcs      MeanOverProcs     MaxOverProcs      MeanOverCallCounts    
+---------------------------------------------------------------------------------------------------------------------------------
+Assemble Time                                        7.756 (1)         7.756 (1)         7.757 (1)         7.756 (1)             
+BEM Reinitialisation Time                            0.01794 (1)       0.01993 (1)       0.02201 (1)       0.01993 (1)           
+Compute Constraints Time                             0.03703 (1)       0.03704 (1)       0.03706 (1)       0.03704 (1)           
+Epetra_CrsMatrix::Multiply(TransA,X,Y)               0.001315 (28)     0.001436 (28)     0.001595 (28)     5.129e-05 (28)        
+Epetra_CrsMatrix::Solve(Upper,Trans,UnitDiag,X,Y)    3.334e-05 (24)    5.346e-05 (24)    8.659e-05 (24)    2.228e-06 (24)        
+Errors                                               0 (0)             0 (0)             0 (0)             0 (0)                 
+Gradient Time                                        0 (0)             0 (0)             0 (0)             0 (0)                 
+Ifpack_ILU::ApplyInverse                             7.894e-05 (12)    0.0001234 (12)    0.0001615 (12)    1.028e-05 (12)        
+Ifpack_ILU::ApplyInverse - Solve                     4.907e-05 (12)    7.724e-05 (12)    0.0001139 (12)    6.436e-06 (12)        
+Ifpack_ILU::Compute                                  0.0001427 (1)     0.000205 (1)      0.0003544 (1)     0.000205 (1)          
+---------------------------------------------------------------------------------------------------------------------------------
+Ifpack_ILU::ComputeSetup                             7.816e-05 (1)     9.973e-05 (1)     0.000152 (1)      9.973e-05 (1)         
+Ifpack_ILU::Initialize                               0.000223 (1)      0.0002618 (1)     0.0003819 (1)     0.0002618 (1)         
+LAC Solve Time                                       0.06076 (1)       0.06096 (1)       0.06099 (1)       0.06096 (1)           
+Mesh Time                                            0.009668 (1)      0.01269 (1)       0.0148 (1)        0.01269 (1)           
+Normals Time                                         0.03771 (1)       0.03772 (1)       0.03772 (1)       0.03772 (1)           
+Output                                               0 (0)             0 (0)             0 (0)             0 (0)                 
+Output Time                                          0 (0)             0 (0)             0 (0)             0 (0)                 
+PrepareBEMVectors                                    0.004139 (2)      0.004832 (2)      0.005283 (2)      0.002416 (2)          
+Solve Time                                           7.878 (1)         7.88 (1)          7.882 (1)         7.88 (1)              
+SurfaceGradientTime Time                             0.03559 (1)       0.03571 (1)       0.03579 (1)       0.03571 (1)           
+---------------------------------------------------------------------------------------------------------------------------------
+Total Time                                           27.19 (1)         30.52 (1)         53.58 (1)         30.52 (1)             
+=================================================================================================================================

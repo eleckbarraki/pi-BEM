@@ -1,0 +1,2 @@
+# position displacement gap closest_x closest_y closest_z phi_nodes_linf phi_l2 dphi_dn_nodes_linf dphi_dn_l2 dphi_dn_relative_l2 solver_steps
+0 0 0.01 0 0 -1 0 4.639978272e-16 30.54222782 124.1671569 124.1671569 48

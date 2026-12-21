@@ -858,6 +858,51 @@ ComputationalDomain<dim>::create_initial_mesh()
 namespace
 {
   std::atomic<unsigned int> checked_arclength_corrections{0};
+
+  // The centre of the sphere through the vertices of the cells of the given
+  // material, by least squares: |x|^2 = 2 c . x + k for every vertex x, with
+  // the unknowns c and k = r^2 - |c|^2. The vertices of the grid files lie on
+  // the sphere, so the fit is exact up to rounding. A sphere moved in the
+  // grid file keeps in this way its own centre, instead of the origin.
+  template <int dim>
+  Point<dim>
+  fitted_sphere_centre(const Triangulation<dim - 1, dim> &tria,
+                       const types::material_id           material)
+  {
+    FullMatrix<double> normal_matrix(dim + 1, dim + 1);
+    Vector<double>     right_hand_side(dim + 1), solution(dim + 1);
+    std::set<unsigned int> seen;
+    for (const auto &cell : tria.active_cell_iterators())
+      if (cell->material_id() == material)
+        for (const unsigned int v : cell->vertex_indices())
+          if (seen.insert(cell->vertex_index(v)).second)
+            {
+              const Point<dim> &x = cell->vertex(v);
+              double            row[dim + 1];
+              for (unsigned int d = 0; d < dim; ++d)
+                row[d] = 2 * x[d];
+              row[dim] = 1;
+              for (unsigned int i = 0; i < dim + 1; ++i)
+                {
+                  for (unsigned int j = 0; j < dim + 1; ++j)
+                    normal_matrix(i, j) += row[i] * row[j];
+                  right_hand_side(i) += row[i] * x.norm_square();
+                }
+            }
+    // No cell of the material, as when the sphere is not part of the
+    // boundary element problem: the manifold is never used, and the centre
+    // is the origin, as for the grid files of a sphere at the origin.
+    if (seen.empty())
+      return Point<dim>();
+    AssertThrow(seen.size() > dim + 1,
+                ExcMessage("Too few vertices to fit the sphere."));
+    normal_matrix.gauss_jordan();
+    normal_matrix.vmult(solution, right_hand_side);
+    Point<dim> centre;
+    for (unsigned int d = 0; d < dim; ++d)
+      centre[d] = std::abs(solution(d)) < 1e-10 ? 0. : solution(d);
+    return centre;
+  }
 }
 
 
@@ -1560,13 +1605,15 @@ ComputationalDomain<dim>::refine_and_resize_by_level(
       // These grids describe a unit sphere and planar box faces.  Analytical
       // manifolds make high-order mappings exact here and avoid repeated IGES
       // projections inside the adaptive quadrature.
-      static const SphericalManifold<dim - 1, dim> sphere_manifold{
-        Point<dim>()};
+      // The centre is fitted to the vertices of the sphere, so that a
+      // sphere moved in the grid file keeps its own centre.
+      const Point<dim> centre = fitted_sphere_centre(tria, 1);
       static const FlatManifold<dim - 1, dim> flat_manifold;
-      tria.set_manifold(1, sphere_manifold);
+      tria.set_manifold(1, SphericalManifold<dim - 1, dim>(centre));
       tria.set_manifold(2, flat_manifold);
       tria.set_manifold(3, flat_manifold);
-      pcout << "Using analytical sphere-box manifolds" << std::endl;
+      pcout << "Using analytical sphere-box manifolds, sphere centre "
+            << centre << std::endl;
 
       if (pre_global_refinements > 0)
         {
@@ -1639,15 +1686,17 @@ ComputationalDomain<dim>::refine_and_resize_by_level(
     {
       if (is_unit_sphere_grid())
         {
-          // A unit sphere at the origin (material 1), alone or with a block
+          // A unit sphere (material 1), alone or with a block
           // of planar faces (material 2): the new vertices of the refinement
           // on the exact surfaces.
-          static const SphericalManifold<dim - 1, dim> sphere_manifold{
-            Point<dim>()};
+          // The centre is fitted to the vertices of the sphere, so that a
+          // sphere moved in the grid file keeps its own centre.
+          const Point<dim> centre = fitted_sphere_centre(tria, 1);
           static const FlatManifold<dim - 1, dim> flat_manifold;
-          tria.set_manifold(1, sphere_manifold);
+          tria.set_manifold(1, SphericalManifold<dim - 1, dim>(centre));
           tria.set_manifold(2, flat_manifold);
-          pcout << "Using an analytical unit sphere manifold" << std::endl;
+          pcout << "Using an analytical unit sphere manifold, centre "
+                << centre << std::endl;
         }
       tria.refine_global(refinement_level);
     }

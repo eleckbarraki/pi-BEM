@@ -43,10 +43,12 @@ namespace
 } // namespace
 
 
-KelvinCollocation::KelvinCollocation(const Triangulation<2, 3> &triangulation,
-                                     const Mapping<2, 3>       &mapping,
-                                     const double               young_modulus,
-                                     const double               poisson_ratio)
+KelvinCollocation::KelvinCollocation(
+  const Triangulation<2, 3>          &triangulation,
+  const Mapping<2, 3>                &mapping,
+  const double                        young_modulus,
+  const double                        poisson_ratio,
+  const std::set<types::material_id> &materials)
   : mu(young_modulus / (2 * (1 + poisson_ratio)))
   , nu(poisson_ratio)
 {
@@ -73,6 +75,8 @@ KelvinCollocation::KelvinCollocation(const Triangulation<2, 3> &triangulation,
 
   for (const auto &cell : triangulation.active_cell_iterators())
     {
+      if (!materials.empty() && materials.count(cell->material_id()) == 0)
+        continue;
       at_centre.reinit(cell);
       centres.push_back(at_centre.quadrature_point(0));
       normals.push_back(at_centre.normal_vector(0));

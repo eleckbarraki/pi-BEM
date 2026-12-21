@@ -1,0 +1,537 @@
+Driver::declare_parameters
+Manifold to boundary map is:
+manifold 1 is of type dirichlet with slot 0
+manifold 2 is of type dirichlet with slot 0
+manifold 110 is of type neumann with slot 0
+Refining and resizing mesh as required
+Aspect Ratio Reduction Cycle: 0 (0)
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 371
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 371
+...Done restoring mesh conformity
+Using an analytical unit sphere manifold, centre 0 0 0
+We have a tria of 371 cells.
+...done refining and resizing mesh
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 371
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 371
+...Done restoring mesh conformity
+We have a tria of 371 cells.
+...done refining and resizing mesh
+====================================
+Rigid motion: position 0, displacement 0, gap 0.01 at 0 0 -1
+====================================
+FE name FE_Q<2,3>(1)
+re-ordering vector
+phi dofs: 375 gradient phi dofs: 1125
+you are using 4 bytes indices
+setting cpu_sets
+re-initializing sparsity patterns and matrices
+re-initialized sparsity patterns and matrices
+Number of Dirichlet dofs: 375
+Number of Neumann dofs: 0
+Number of Robin dofs: 0
+Number of Dirichlet flags: 375
+Number of Neumann flags: 0
+Number of Robin flags: 0
+solving for component 0
+Computing normal vector
+(Directly) Assembling system matrices
+4 
+done assembling system matrices
+  Free coefficient alpha: mean 0.58597 (unbounded domain)
+  Free coefficient alpha: mean -0.843874 (unbounded domain)
+  WARNING: the mean of alpha is far from 0.5: check the Unbounded domain parameter (ComputationalDomain).
+  Free coefficient by Mantic's formula: mean 0.58597
+  Error of the alpha of the integrals (screened kernel on the exact solution prod_d cosh(a_d x_d)) against Mantic's, hanging nodes excluded:
+    l1 norm 536.191 (relative 2.44013), l2 norm 34.2608 (relative 2.97465), largest 3.71899
+  WARNING: a difference near 1 means that the Unbounded domain parameter (ComputationalDomain) is wrong.
+  Free coefficient used: the row sums of the Laplace double layer (Free coefficient = row_sums)
+  Skipping hypersingular free coefficients: not required by the current solve
+
+==================== Linear solve ====================
+  GMRES iterations: 16, final residual: 1.26267e-11
+  Unpreconditioned system relative residual: 3.45559e-14
+  gap refinement cycle 1 of 10
+
+==================== Gap refinement ====================
+  smallest estimated gap 0.0640582 (ratio 1.5, minimum size 0.002)
+  at -0.15931 -0.149259 -0.950403, curvature k1 + k2 of the cell 2.01063
+  60 of 371 cells marked
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 551
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 551
+...Done restoring mesh conformity
+We have a tria of 551 cells.
+...done refining and resizing mesh
+FE name FE_Q<2,3>(1)
+re-ordering vector
+phi dofs: 603 gradient phi dofs: 1809
+you are using 4 bytes indices
+setting cpu_sets
+re-initializing sparsity patterns and matrices
+re-initialized sparsity patterns and matrices
+Number of Dirichlet dofs: 603
+Number of Neumann dofs: 0
+Number of Robin dofs: 0
+Number of Dirichlet flags: 603
+Number of Neumann flags: 0
+Number of Robin flags: 0
+solving for component 0
+Computing normal vector
+(Directly) Assembling system matrices
+4 
+done assembling system matrices
+  Free coefficient alpha: mean 0.55623 (unbounded domain)
+  Free coefficient alpha: mean 0.560939 (unbounded domain)
+  Free coefficient by Mantic's formula: mean 0.558017
+  Error of the alpha of the integrals (screened kernel on the exact solution prod_d cosh(a_d x_d)) against Mantic's, hanging nodes excluded:
+    l1 norm 213.439 (relative 0.743721), l2 norm 11.4894 (relative 0.88924), largest 1.25625
+  WARNING: a difference near 1 means that the Unbounded domain parameter (ComputationalDomain) is wrong.
+  Free coefficient used: the row sums of the Laplace double layer (Free coefficient = row_sums)
+  Skipping hypersingular free coefficients: not required by the current solve
+
+==================== Linear solve ====================
+  GMRES iterations: 25, final residual: 3.23688e-11
+  Unpreconditioned system relative residual: 1.48719e-12
+  gap refinement cycle 2 of 10
+
+==================== Gap refinement ====================
+  smallest estimated gap 0.0195444 (ratio 1.5, minimum size 0.002)
+  at -0.0785075 -0.0764569 -0.987486, curvature k1 + k2 of the cell 2.09631
+  53 of 551 cells marked
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 722
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 722
+...Done restoring mesh conformity
+We have a tria of 722 cells.
+...done refining and resizing mesh
+FE name FE_Q<2,3>(1)
+re-ordering vector
+phi dofs: 798 gradient phi dofs: 2394
+you are using 4 bytes indices
+setting cpu_sets
+re-initializing sparsity patterns and matrices
+re-initialized sparsity patterns and matrices
+Number of Dirichlet dofs: 798
+Number of Neumann dofs: 0
+Number of Robin dofs: 0
+Number of Dirichlet flags: 798
+Number of Neumann flags: 0
+Number of Robin flags: 0
+solving for component 0
+Computing normal vector
+(Directly) Assembling system matrices
+4 
+done assembling system matrices
+  Free coefficient alpha: mean 0.545418 (unbounded domain)
+  Free coefficient alpha: mean 0.36127 (unbounded domain)
+  Free coefficient by Mantic's formula: mean 0.547842
+  Error of the alpha of the integrals (screened kernel on the exact solution prod_d cosh(a_d x_d)) against Mantic's, hanging nodes excluded:
+    l1 norm 334.308 (relative 0.922326), l2 norm 15.6087 (relative 1.08837), largest 1.26587
+  WARNING: a difference near 1 means that the Unbounded domain parameter (ComputationalDomain) is wrong.
+  Free coefficient used: the row sums of the Laplace double layer (Free coefficient = row_sums)
+  Skipping hypersingular free coefficients: not required by the current solve
+
+==================== Linear solve ====================
+  GMRES iterations: 33, final residual: 4.75101e-11
+  Unpreconditioned system relative residual: 1.18958e-12
+  gap refinement cycle 3 of 10
+
+==================== Gap refinement ====================
+  smallest estimated gap 0.0122513 (ratio 1.5, minimum size 0.002)
+  at -0.0355208 -0.0381903 -0.997006, curvature k1 + k2 of the cell 2.0644
+  97 of 722 cells marked
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 1022
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 1022
+...Done restoring mesh conformity
+We have a tria of 1022 cells.
+...done refining and resizing mesh
+FE name FE_Q<2,3>(1)
+re-ordering vector
+phi dofs: 1130 gradient phi dofs: 3390
+you are using 4 bytes indices
+setting cpu_sets
+re-initializing sparsity patterns and matrices
+re-initialized sparsity patterns and matrices
+Number of Dirichlet dofs: 1130
+Number of Neumann dofs: 0
+Number of Robin dofs: 0
+Number of Dirichlet flags: 1130
+Number of Neumann flags: 0
+Number of Robin flags: 0
+solving for component 0
+Computing normal vector
+(Directly) Assembling system matrices
+4 
+done assembling system matrices
+  Free coefficient alpha: mean 0.533685 (unbounded domain)
+  Free coefficient alpha: mean 0.117815 (unbounded domain)
+  WARNING: the mean of alpha is far from 0.5: check the Unbounded domain parameter (ComputationalDomain).
+  Free coefficient by Mantic's formula: mean 0.535869
+  Error of the alpha of the integrals (screened kernel on the exact solution prod_d cosh(a_d x_d)) against Mantic's, hanging nodes excluded:
+    l1 norm 605.009 (relative 1.21474), l2 norm 22.9053 (relative 1.38308), largest 1.29123
+  WARNING: a difference near 1 means that the Unbounded domain parameter (ComputationalDomain) is wrong.
+  Free coefficient used: the row sums of the Laplace double layer (Free coefficient = row_sums)
+  Skipping hypersingular free coefficients: not required by the current solve
+
+==================== Linear solve ====================
+  GMRES iterations: 39, final residual: 6.64936e-11
+  Unpreconditioned system relative residual: 2.1068e-12
+  gap refinement cycle 4 of 10
+
+==================== Gap refinement ====================
+  smallest estimated gap 0.0105588 (ratio 1.5, minimum size 0.002)
+  at -0.0136517 -0.0188307 -0.999321, curvature k1 + k2 of the cell 2.05974
+  176 of 1022 cells marked
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 1550
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 1550
+...Done restoring mesh conformity
+We have a tria of 1550 cells.
+...done refining and resizing mesh
+FE name FE_Q<2,3>(1)
+re-ordering vector
+phi dofs: 1701 gradient phi dofs: 5103
+you are using 4 bytes indices
+setting cpu_sets
+re-initializing sparsity patterns and matrices
+re-initialized sparsity patterns and matrices
+Number of Dirichlet dofs: 1701
+Number of Neumann dofs: 0
+Number of Robin dofs: 0
+Number of Dirichlet flags: 1701
+Number of Neumann flags: 0
+Number of Robin flags: 0
+solving for component 0
+Computing normal vector
+(Directly) Assembling system matrices
+4 
+done assembling system matrices
+  Free coefficient alpha: mean 0.523259 (unbounded domain)
+  Free coefficient alpha: mean -0.120313 (unbounded domain)
+  WARNING: the mean of alpha is far from 0.5: check the Unbounded domain parameter (ComputationalDomain).
+  Free coefficient by Mantic's formula: mean 0.524941
+  Error of the alpha of the integrals (screened kernel on the exact solution prod_d cosh(a_d x_d)) against Mantic's, hanging nodes excluded:
+    l1 norm 1142.68 (relative 1.54021), l2 norm 33.5472 (relative 1.68397), largest 1.29445
+  WARNING: a difference near 1 means that the Unbounded domain parameter (ComputationalDomain) is wrong.
+  Free coefficient used: the row sums of the Laplace double layer (Free coefficient = row_sums)
+  Skipping hypersingular free coefficients: not required by the current solve
+
+==================== Linear solve ====================
+  GMRES iterations: 44, final residual: 5.9992e-11
+  Unpreconditioned system relative residual: 2.06655e-12
+  gap refinement cycle 5 of 10
+
+==================== Gap refinement ====================
+  smallest estimated gap 0.0101343 (ratio 1.5, minimum size 0.002)
+  at -0.00266097 -0.00912777 -0.999852, curvature k1 + k2 of the cell 2.05868
+  261 of 1550 cells marked
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 2333
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 2333
+...Done restoring mesh conformity
+We have a tria of 2333 cells.
+...done refining and resizing mesh
+FE name FE_Q<2,3>(1)
+re-ordering vector
+phi dofs: 2535 gradient phi dofs: 7605
+you are using 4 bytes indices
+setting cpu_sets
+re-initializing sparsity patterns and matrices
+re-initialized sparsity patterns and matrices
+Number of Dirichlet dofs: 2535
+Number of Neumann dofs: 0
+Number of Robin dofs: 0
+Number of Dirichlet flags: 2535
+Number of Neumann flags: 0
+Number of Robin flags: 0
+solving for component 0
+Computing normal vector
+(Directly) Assembling system matrices
+4 
+done assembling system matrices
+  Free coefficient alpha: mean 0.516017 (unbounded domain)
+  Free coefficient alpha: mean -0.296741 (unbounded domain)
+  WARNING: the mean of alpha is far from 0.5: check the Unbounded domain parameter (ComputationalDomain).
+  Free coefficient by Mantic's formula: mean 0.517236
+  Error of the alpha of the integrals (screened kernel on the exact solution prod_d cosh(a_d x_d)) against Mantic's, hanging nodes excluded:
+    l1 norm 1993.57 (relative 1.79788), l2 norm 46.0147 (relative 1.90931), largest 1.29504
+  WARNING: a difference near 1 means that the Unbounded domain parameter (ComputationalDomain) is wrong.
+  Free coefficient used: the row sums of the Laplace double layer (Free coefficient = row_sums)
+  Skipping hypersingular free coefficients: not required by the current solve
+
+==================== Linear solve ====================
+  GMRES iterations: 48, final residual: 7.22055e-11
+  Unpreconditioned system relative residual: 2.49225e-12
+  gap refinement cycle 6 of 10
+
+==================== Gap refinement ====================
+  smallest estimated gap 0.0100316 (ratio 1.5, minimum size 0.002)
+  at 0.00284358 -0.00427486 -0.999961, curvature k1 + k2 of the cell 2.05822
+  125 of 2333 cells marked
+Making edges conformal...
+Restoring mesh conformity on edges...
+cells before : 2708
+Computing infos for the double_vertex
+done double_vertex cache
+0
+cells after : 2708
+...Done restoring mesh conformity
+We have a tria of 2708 cells.
+...done refining and resizing mesh
+FE name FE_Q<2,3>(1)
+re-ordering vector
+phi dofs: 2939 gradient phi dofs: 8817
+you are using 4 bytes indices
+setting cpu_sets
+re-initializing sparsity patterns and matrices
+re-initialized sparsity patterns and matrices
+Number of Dirichlet dofs: 2939
+Number of Neumann dofs: 0
+Number of Robin dofs: 0
+Number of Dirichlet flags: 2939
+Number of Neumann flags: 0
+Number of Robin flags: 0
+solving for component 0
+Computing normal vector
+(Directly) Assembling system matrices
+4 
+done assembling system matrices
+  Free coefficient alpha: mean 0.513824 (unbounded domain)
+  Free coefficient alpha: mean -0.354502 (unbounded domain)
+  WARNING: the mean of alpha is far from 0.5: check the Unbounded domain parameter (ComputationalDomain).
+  Free coefficient by Mantic's formula: mean 0.514884
+  Error of the alpha of the integrals (screened kernel on the exact solution prod_d cosh(a_d x_d)) against Mantic's, hanging nodes excluded:
+    l1 norm 2415.36 (relative 1.88425), l2 norm 51.3012 (relative 1.9859), largest 1.29503
+  WARNING: a difference near 1 means that the Unbounded domain parameter (ComputationalDomain) is wrong.
+  Free coefficient used: the row sums of the Laplace double layer (Free coefficient = row_sums)
+  Skipping hypersingular free coefficients: not required by the current solve
+
+==================== Linear solve ====================
+  GMRES iterations: 48, final residual: 5.1225e-11
+  Unpreconditioned system relative residual: 1.6972e-12
+  gap refinement cycle 7 of 10
+
+==================== Gap refinement ====================
+  smallest estimated gap 0.0100363 (ratio 1.5, minimum size 0.002)
+  at 0.00284358 -0.00427486 -0.999961, curvature k1 + k2 of the cell 2.0192
+  0 of 2708 cells marked
+output component 0
+error for component 0
+computing boundary errors
+   Number of active cells:       2708
+   Number of degrees of freedom: 2939
+Phi Nodes error L_inf norm: 0
+Phi Cells maximum L2 contribution: 2.65856e-17
+Phi Cells maximum at cell 257, material 2, center 1.75 2 -1.76
+Phi Cells error L_2 norm: 4.63998e-16
+dPhidN Nodes error L_inf norm: 30.5422
+dPhidN Nodes error L_2 norm: 124.167
+dPhidN true quadrature L_2 norm: 124.167
+dPhidN true relative L_2 error: 124.167
+Exact nodal-normal dPhidN interpolation L_2 norm: 0
+Best global FE_Q dPhidN projection L_2 norm: 0
+Best global FE_Q dPhidN relative projection error: 0
+Galerkin error / best-projection error: 124.167
+dPhidN true maximum cell L2 contribution: 9.9403, at cell 154, material 2, center -1.75 1.75 -3.01
+dPhidN Cells maximum L2 contribution: 9.9403, at cell 154, material 2, center -1.75 1.75 -3.01
+Exact dPhidN discrete residual L_inf norm: 0.875
+Exact dPhidN discrete residual L_2 norm: 15.0908
+Exact dPhidN relative discrete residual: 1
+Laplace coordinate patch relative residuals: 0 0 0
+Recovered dPhidN error L_inf norm: 23.5798
+Recovered dPhidN error L_2 norm: 120.443
+dPhidN maximum error at dof 1556, point -2 -2 -3.01, numerical 30.5422, exact 0, duplicates 1
+Phi Gradient error split (integral): normal L_2 109.447, L_inf 17.1388; tangential L_2 33.5296, L_inf 13.7572
+Phi Gradient error split by material: 1: normal L_2 48.8826, tangential L_2 6.73758; 2: normal L_2 97.9239, tangential L_2 32.8457; largest normal error at -1.49156 2 -1.51844
+Phi Nodes Gradient error L_inf norm: 17.2577
+Phi gradient maximum nodal component at point -1.5 2 -1.51, component 1
+Phi Cells Gradient  error L_2 norm: 114.468
+----- summary -----
+  mesh              2708 cells, 2939 dofs, FE_Q<2,3>(1)
+  dPhidN L2 error   124.167  (relative 124.167)
+  best L2 projection 0  (Galerkin / best 0)
+  discrete residual 1 relative
+-------------------
+
+==================== Contact detection ====================
+  2708 cells: 1156 of the rigid body, 1552 of the deformable one
+  gap estimate: 1d_approximation
+  first contact at the approach 0.0100333, at 0.00390625 0.00390625 -1.01 (on the deformable body, dphi_dn 0.723697 here and nan moved back); exact 0.0100153
+  the vertices of the rigid body fit a sphere of radius 1 centred at 1.35864e-13 3.17385e-14 -1.08358e-13
+  effective modulus E / (1 - nu^2) = 1.0989
+      Signorini on the vertices: 253 candidates, largest pressure 0.0352254 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 760 cells near the contact: largest 0.000210103, mean 8.98632e-05
+      estimated gap - exact on the 505 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 8.63704e-05 at 0.0859375 0.046875 -1.01
+
+  --- case 0: approach 0.0125333, indentation beyond the first contact 0.0025 ---
+    flagged cells (estimated gap < approach): 151 of the rigid body, 256 of the deformable one
+    in contact (p > 0): 100 of the rigid body, 156 of the deformable one; Signorini converged in 5 iterations
+    force on the deformable body 0.000183107, reaction on the rigid body 0.000184998, Hertz 0.00018315
+    contact radius sqrt(area / pi) 0.0500622, Hertz 0.05
+    peak pressure 0.0352254, Hertz 0.0349791
+    largest error of the estimated gap on the cells in contact 0.000107717
+      Signorini on the vertices: 465 candidates, largest pressure 0.0497456 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1163 cells near the contact: largest 0.000480679, mean 0.000147059
+      estimated gap - exact on the 633 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.000127429 at -0.125 -0.0625 -1.01
+
+  --- case 1: approach 0.0150333, indentation beyond the first contact 0.005 ---
+    flagged cells (estimated gap < approach): 288 of the rigid body, 472 of the deformable one
+    in contact (p > 0): 179 of the rigid body, 292 of the deformable one; Signorini converged in 6 iterations
+    force on the deformable body 0.00051658, reaction on the rigid body 0.000517874, Hertz 0.000518027
+    contact radius sqrt(area / pi) 0.0701093, Hertz 0.0707107
+    peak pressure 0.0497456, Hertz 0.0494679
+    largest error of the estimated gap on the cells in contact 0.000152964
+      Signorini on the vertices: 521 candidates, largest pressure 0.0608953 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1374 cells near the contact: largest 0.000775536, mean 0.000183561
+      estimated gap - exact on the 757 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.000207977 at 0.140625 0.09375 -1.01
+
+  --- case 2: approach 0.0175333, indentation beyond the first contact 0.0075 ---
+    flagged cells (estimated gap < approach): 423 of the rigid body, 548 of the deformable one
+    in contact (p > 0): 254 of the rigid body, 432 of the deformable one; Signorini converged in 5 iterations
+    force on the deformable body 0.000948421, reaction on the rigid body 0.000947725, Hertz 0.000951676
+    contact radius sqrt(area / pi) 0.0864859, Hertz 0.0866025
+    peak pressure 0.0608953, Hertz 0.0605856
+    largest error of the estimated gap on the cells in contact 0.000198906
+      Signorini on the vertices: 585 candidates, largest pressure 0.0702085 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1536 cells near the contact: largest 0.00115095, mean 0.000223548
+      estimated gap - exact on the 889 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.000355875 at -0.171875 0.09375 -1.01
+
+  --- case 3: approach 0.0200333, indentation beyond the first contact 0.01 ---
+    flagged cells (estimated gap < approach): 547 of the rigid body, 616 of the deformable one
+    in contact (p > 0): 362 of the rigid body, 516 of the deformable one; Signorini converged in 6 iterations
+    force on the deformable body 0.00146555, reaction on the rigid body 0.00147544, Hertz 0.0014652
+    contact radius sqrt(area / pi) 0.100512, Hertz 0.1
+    peak pressure 0.0702085, Hertz 0.0699582
+    largest error of the estimated gap on the cells in contact 0.000291044
+      Signorini on the vertices: 653 candidates, largest pressure 0.078517 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1640 cells near the contact: largest 0.00161243, mean 0.00027234
+      estimated gap - exact on the 920 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.000375727 at -0.078125 0.1875 -1.01
+
+  --- case 4: approach 0.0225333, indentation beyond the first contact 0.0125 ---
+    flagged cells (estimated gap < approach): 604 of the rigid body, 676 of the deformable one
+    in contact (p > 0): 434 of the rigid body, 548 of the deformable one; Signorini converged in 6 iterations
+    force on the deformable body 0.00204499, reaction on the rigid body 0.00206196, Hertz 0.00204768
+    contact radius sqrt(area / pi) 0.110457, Hertz 0.111803
+    peak pressure 0.078517, Hertz 0.0782157
+    largest error of the estimated gap on the cells in contact 0.00036769
+      Signorini on the vertices: 709 candidates, largest pressure 0.0859966 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1726 cells near the contact: largest 0.00219508, mean 0.000330612
+      estimated gap - exact on the 953 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.000492306 at 0.09375 0.21875 -1.01
+
+  --- case 5: approach 0.0250333, indentation beyond the first contact 0.015 ---
+    flagged cells (estimated gap < approach): 638 of the rigid body, 736 of the deformable one
+    in contact (p > 0): 490 of the rigid body, 576 of the deformable one; Signorini converged in 5 iterations
+    force on the deformable body 0.0026879, reaction on the rigid body 0.00270159, Hertz 0.00269175
+    contact radius sqrt(area / pi) 0.119903, Hertz 0.122474
+    peak pressure 0.0859966, Hertz 0.085681
+    largest error of the estimated gap on the cells in contact 0.000457917
+      Signorini on the vertices: 773 candidates, largest pressure 0.0929004 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1782 cells near the contact: largest 0.00284957, mean 0.000371847
+      estimated gap - exact on the 989 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.000662637 at 0.25 -0.0625 -1.01
+
+  --- case 6: approach 0.0275333, indentation beyond the first contact 0.0175 ---
+    flagged cells (estimated gap < approach): 670 of the rigid body, 800 of the deformable one
+    in contact (p > 0): 553 of the rigid body, 616 of the deformable one; Signorini converged in 6 iterations
+    force on the deformable body 0.00338497, reaction on the rigid body 0.00337609, Hertz 0.00339199
+    contact radius sqrt(area / pi) 0.131051, Hertz 0.132288
+    peak pressure 0.0929004, Hertz 0.092546
+    largest error of the estimated gap on the cells in contact 0.000548247
+      Signorini on the vertices: 801 candidates, largest pressure 0.0993756 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1836 cells near the contact: largest 0.00342067, mean 0.000414763
+      estimated gap - exact on the 1009 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.000740701 at 0.09375 0.25 -1.01
+
+  --- case 7: approach 0.0300333, indentation beyond the first contact 0.02 ---
+    flagged cells (estimated gap < approach): 704 of the rigid body, 832 of the deformable one
+    in contact (p > 0): 576 of the rigid body, 636 of the deformable one; Signorini converged in 7 iterations
+    force on the deformable body 0.00412762, reaction on the rigid body 0.00408715, Hertz 0.00414422
+    contact radius sqrt(area / pi) 0.136853, Hertz 0.141421
+    peak pressure 0.0993756, Hertz 0.0989359
+    largest error of the estimated gap on the cells in contact 0.000568978
+      Signorini on the vertices: 817 candidates, largest pressure 0.105423 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1872 cells near the contact: largest 0.00449965, mean 0.000446426
+      estimated gap - exact on the 1045 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.00123975 at -0.1875 -0.21875 -1.01
+
+  --- case 8: approach 0.0325333, indentation beyond the first contact 0.0225 ---
+    flagged cells (estimated gap < approach): 732 of the rigid body, 868 of the deformable one
+    in contact (p > 0): 617 of the rigid body, 684 of the deformable one; Signorini converged in 6 iterations
+    force on the deformable body 0.00492295, reaction on the rigid body 0.00486311, Hertz 0.00494505
+    contact radius sqrt(area / pi) 0.148822, Hertz 0.15
+    peak pressure 0.105423, Hertz 0.104937
+    largest error of the estimated gap on the cells in contact 0.000725685
+      Signorini on the vertices: 824 candidates, largest pressure 0.111182 at 0 0 -1.01 (gap 0.0100333, area 6.10352e-05)
+      estimated gap - exact on the 1913 cells near the contact: largest 0.00529072, mean 0.000495011
+      estimated gap - exact on the 1069 vertices near the contact: 2.88252e-05 at 0.015625 0.0078125 -1.01; 2.92773e-05 at 0.015625 0.015625 -1.01; 2.98618e-05 at 0.0234375 0.0078125 -1.01; 3.1204e-05 at 0.0234375 0.015625 -1.01; 3.1896e-05 at 0.015625 0.0234375 -1.01; largest 0.00134586 at -0.25 0.15625 -1.01
+
+  --- case 9: approach 0.0350333, indentation beyond the first contact 0.025 ---
+    flagged cells (estimated gap < approach): 764 of the rigid body, 876 of the deformable one
+    in contact (p > 0): 631 of the rigid body, 712 of the deformable one; Signorini converged in 6 iterations
+    force on the deformable body 0.00575752, reaction on the rigid body 0.00568457, Hertz 0.00579172
+    contact radius sqrt(area / pi) 0.154962, Hertz 0.158114
+    peak pressure 0.111182, Hertz 0.110614
+    largest error of the estimated gap on the cells in contact 0.000833984
+Rigid motion: spherical manifold 1 recentred at 0 0 -0.0350333
+Rigid motion: 1249 vertices of the material ids 1 translated by 0 0 -0.0350333
+
+  The deformable body is deformed by the last case: largest displacement 0.025; distance of its vertices from the moved rigid body at least -0.00017165 (negative: penetration, from the error of the estimated gap and of the piecewise constant pressure)
+==============================================================================================================================
+
+                                            TimeMonitor results over 8 processors
+
+Timer Name                                           MinOverProcs     MeanOverProcs    MaxOverProcs     MeanOverCallCounts    
+------------------------------------------------------------------------------------------------------------------------------
+Assemble Time                                        440.4 (7)        440.4 (7)        440.4 (7)        62.91 (7)             
+BEM Reinitialisation Time                            0.4572 (7)       0.4828 (7)       0.5188 (7)       0.06897 (7)           
+Compute Constraints Time                             0.239 (7)        0.242 (7)        0.2445 (7)       0.03457 (7)           
+Epetra_CrsMatrix::Multiply(TransA,X,Y)               0.9097 (631)     1.016 (631)      1.129 (631)      0.00161 (631)         
+Epetra_CrsMatrix::Multiply(TransA,x,y)               0.02428 (466)    0.02496 (466)    0.02568 (466)    5.357e-05 (466)       
+Epetra_CrsMatrix::Solve(Upper,Trans,UnitDiag,X,Y)    0.01067 (534)    0.01314 (534)    0.01613 (534)    2.46e-05 (534)        
+Errors                                               0.1736 (1)       0.1891 (1)       0.2972 (1)       0.1891 (1)            
+Gradient Time                                        0.05752 (1)      0.05776 (1)      0.05794 (1)      0.05776 (1)           
+Ifpack_ILU::ApplyInverse                             0.01187 (267)    0.01457 (267)    0.01767 (267)    5.457e-05 (267)       
+Ifpack_ILU::ApplyInverse - Solve                     0.01118 (267)    0.01378 (267)    0.01686 (267)    5.159e-05 (267)       
+------------------------------------------------------------------------------------------------------------------------------
+Ifpack_ILU::Compute                                  0.01031 (7)      0.01284 (7)      0.01694 (7)      0.001834 (7)          
+Ifpack_ILU::ComputeSetup                             0.002979 (7)     0.003871 (7)     0.005187 (7)     0.0005529 (7)         
+Ifpack_ILU::Initialize                               0.004537 (7)     0.005145 (7)     0.00667 (7)      0.0007351 (7)         
+LAC Solve Time                                       2.159 (7)        2.16 (7)         2.16 (7)         0.3085 (7)            
+Mesh Time                                            0.006463 (1)     0.008005 (1)     0.009842 (1)     0.008005 (1)          
+Normals Time                                         0.2419 (7)       0.2422 (7)       0.2424 (7)       0.0346 (7)            
+Output                                               0.0285 (1)       0.116 (1)        0.1285 (1)       0.116 (1)             
+Output Time                                          0 (0)            0 (0)            0 (0)            0 (0)                 
+PrepareBEMVectors                                    0.1315 (14)      0.1428 (14)      0.1516 (14)      0.0102 (14)           
+Solve Time                                           443.4 (7)        443.4 (7)        443.4 (7)        63.34 (7)             
+------------------------------------------------------------------------------------------------------------------------------
+SurfaceGradientTime Time                             0.2165 (7)       0.2184 (7)       0.2199 (7)       0.03121 (7)           
+Total Time                                           448.8 (1)        453 (1)          466.1 (1)        453 (1)               
+==============================================================================================================================
