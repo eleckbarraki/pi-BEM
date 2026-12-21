@@ -55,11 +55,10 @@ using namespace dealii;
  *   six points no longer suffice, are taken out of the sum and integrated
  *   as in the direct way.
  *
- * The gradient of phi is integrated with it in the direct way, from the
- * gradients of the kernels; the multipole way, whose screened expansions
- * give potentials only, takes a central difference with a step of a
- * quarter of the distance, at most 1e-3: truncation about (kappa h)^2 / 6,
- * relative.
+ * The gradient of phi is integrated with it in both ways: in the direct
+ * one from the gradients of the kernels, in the multipole one from the
+ * gradients of the local expansions (LaplaceFMM::evaluate_with_gradient)
+ * and, on the near cells, of the kernels.
  *
  * The evaluator is built once from a solution and queried at any points:
  * moving the other body rigidly needs no new solve.

@@ -292,6 +292,14 @@ public:
   std::vector<std::pair<double, Point<dim>>>
   distance_to_surface(const std::vector<Point<dim>> &points) const;
 
+  /// The first hit of each ray points[i] + t directions[i], t >= 0, the
+  /// directions of unit length, on the surface of distance_to_surface(): the
+  /// same flat triangles, or the exact sphere. Infinity for a ray that
+  /// misses. In threads; 3d only.
+  std::vector<double>
+  ray_to_surface(const std::vector<Point<dim>>     &points,
+                 const std::vector<Tensor<1, dim>> &directions) const;
+
 private:
   /// Fill tria with the coarse cells of whole that are not of
   /// body_material_ids and body_tria with the others.

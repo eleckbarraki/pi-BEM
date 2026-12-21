@@ -132,6 +132,19 @@ public:
                          std::vector<dealii::Tensor<1, 3>> &gradients) const;
 
   /**
+   * The same for the screened kernel (kappa > 0), with charges and dipoles
+   * as in evaluate(): the potentials and their gradients with respect to the
+   * evaluation point, the far field from the gradients of the local
+   * expansions (YukawaExpansions::evaluate_local_gradient()), the near
+   * field from the derivatives of the kernel.
+   */
+  void
+  evaluate_with_gradient(const std::vector<double>               &charges,
+                         const std::vector<dealii::Tensor<1, 3>> &dipoles,
+                         std::vector<double>                     &potentials,
+                         std::vector<dealii::Tensor<1, 3>> &gradients) const;
+
+  /**
    * The potentials at all points, on every process, of several sets of
    * charges at once, Laplace kernel: the tree passes, the direct
    * interactions, whose kernel is computed once for all sets, and the sums
@@ -354,6 +367,16 @@ private:
                                 double            *u,
                                 double            *g) const;
 
+  /// The same for the screened kernel, with charges q and dipoles d (three
+  /// arrays, one per component), either may be null.
+  void
+  particle_to_particle_screened_gradient(const unsigned int a,
+                                         const unsigned int b,
+                                         const double      *q,
+                                         const double      *d,
+                                         double            *u,
+                                         double            *g) const;
+
   /// The far field through the expansions, from the multipoles of the own
   /// leaves to the potentials u at the own points, for each kernel, and for
   /// The multipoles of all boxes, k sets of n_boxes, converted in place
@@ -388,7 +411,8 @@ private:
   void
   far_field_yukawa(const std::vector<double>               &q,
                    const std::vector<dealii::Tensor<1, 3>> &d,
-                   std::vector<double>                     &u) const;
+                   std::vector<double>                     &u,
+                   std::vector<double>                     *g = nullptr) const;
 
   /// The far field of the Helmholtz kernel, complex, in the sorted order.
   void

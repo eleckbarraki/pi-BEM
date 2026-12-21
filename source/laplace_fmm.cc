@@ -2037,6 +2037,133 @@ LaplaceFMM::evaluate_mixed(
 
 
 void
+LaplaceFMM::particle_to_particle_screened_gradient(const unsigned int a,
+                                                   const unsigned int b,
+                                                   const double      *q,
+                                                   const double      *d,
+                                                   double            *u,
+                                                   double            *g) const
+{
+  // With r = x - y, G = e^{-kappa r} / r: q G, grad = -q (1 + kappa r)
+  // e^{-kappa r} r / r^3; the dipole term (d . r) h(r), h = (1 + kappa r)
+  // e^{-kappa r} / r^3, grad = h d - (d . r) (kappa^2 r^2 + 3 kappa r + 3)
+  // e^{-kappa r} r / r^5. The point itself, at distance zero, is skipped.
+  const Box         &A     = boxes[a];
+  const Box         &B     = boxes[b];
+  const double      *x     = sorted_coordinates[0].data();
+  const double      *y     = sorted_coordinates[1].data();
+  const double      *z     = sorted_coordinates[2].data();
+  const unsigned int n     = points.size();
+  const double       kappa = data.kappa;
+  double            *gx = g, *gy = g + n, *gz = g + 2 * n;
+  for (unsigned int i = A.begin; i < A.target_end; ++i)
+    {
+      double sum = 0, sx = 0, sy = 0, sz = 0;
+      for (unsigned int j = B.begin; j < B.end; ++j)
+        {
+          const double rx = x[i] - x[j], ry = y[i] - y[j], rz = z[i] - z[j];
+          const double r2 = rx * rx + ry * ry + rz * rz;
+          if (!(r2 > 0.))
+            continue;
+          const double r     = std::sqrt(r2);
+          const double kr    = kappa * r;
+          const double decay = std::exp(-kr);
+          const double inv3  = 1. / (r2 * r);
+          const double h     = (1. + kr) * decay * inv3;
+          double       f     = 0.;
+          if (q != nullptr)
+            {
+              sum += q[j] * decay / r;
+              f -= q[j] * h;
+            }
+          if (d != nullptr)
+            {
+              const double dx = d[j], dy = d[n + j], dz = d[2 * n + j];
+              const double dot = dx * rx + dy * ry + dz * rz;
+              sum += dot * h;
+              f -= dot * (kr * kr + 3. * kr + 3.) * decay * inv3 / r2;
+              sx += h * dx;
+              sy += h * dy;
+              sz += h * dz;
+            }
+          sx += f * rx;
+          sy += f * ry;
+          sz += f * rz;
+        }
+      u[i] += sum;
+      gx[i] += sx;
+      gy[i] += sy;
+      gz[i] += sz;
+    }
+}
+
+
+
+void
+LaplaceFMM::evaluate_with_gradient(const std::vector<double>       &charges,
+                                   const std::vector<Tensor<1, 3>> &dipoles,
+                                   std::vector<double>             &potentials,
+                                   std::vector<Tensor<1, 3>> &gradients) const
+{
+  AssertThrow(data.kappa > 0,
+              ExcMessage("The gradient with dipoles is for the screened "
+                         "kernel; the Laplace one takes charges only."));
+  const unsigned int n = points.size();
+  AssertThrow(charges.empty() || charges.size() == n,
+              ExcDimensionMismatch(charges.size(), n));
+  AssertThrow(dipoles.empty() || dipoles.size() == n,
+              ExcDimensionMismatch(dipoles.size(), n));
+  std::vector<double>       q(charges.empty() ? 0 : n);
+  std::vector<Tensor<1, 3>> d(dipoles.empty() ? 0 : n);
+  std::vector<double>       d_components(3 * d.size());
+  for (unsigned int i = 0; i < q.size(); ++i)
+    q[i] = charges[permutation[i]];
+  for (unsigned int i = 0; i < d.size(); ++i)
+    {
+      d[i] = dipoles[permutation[i]];
+      for (unsigned int c = 0; c < 3; ++c)
+        d_components[c * n + i] = d[i][c];
+    }
+
+  // Potentials and the three components of the gradient, sorted numbering.
+  std::vector<double> u(n, 0.), g(3 * n, 0.);
+  far_field_yukawa(q, d, u, &g);
+  auto start = std::chrono::steady_clock::now();
+  for (const auto &[a, b] : my_p2p_pairs)
+    particle_to_particle_screened_gradient(
+      a,
+      b,
+      q.empty() ? nullptr : q.data(),
+      d.empty() ? nullptr : d_components.data(),
+      u.data(),
+      g.data());
+  phase_time[4] += seconds_since(start);
+
+  start = std::chrono::steady_clock::now();
+  std::vector<double> all(4 * n, 0.);
+  for (unsigned int i = 0; i < n; ++i)
+    {
+      all[4 * permutation[i]] = u[i];
+      for (unsigned int c = 0; c < 3; ++c)
+        all[4 * permutation[i] + 1 + c] = g[c * n + i];
+    }
+  if (n_mpi_processes > 1)
+    sum_over_processes(all, mpi_communicator);
+  potentials.resize(n);
+  gradients.resize(n);
+  for (unsigned int k = 0; k < n; ++k)
+    {
+      potentials[k] = all[4 * k];
+      for (unsigned int c = 0; c < 3; ++c)
+        gradients[k][c] = all[4 * k + 1 + c];
+    }
+  phase_time[5] += seconds_since(start);
+  ++n_evaluations;
+}
+
+
+
+void
 LaplaceFMM::evaluate_with_gradient(const std::vector<double> &charges,
                                    std::vector<double>       &potentials,
                                    std::vector<Tensor<1, 3>> &gradients) const
@@ -2259,7 +2386,8 @@ LaplaceFMM::far_field_laplace(const std::vector<double>       &q,
 void
 LaplaceFMM::far_field_yukawa(const std::vector<double>       &q,
                              const std::vector<Tensor<1, 3>> &d,
-                             std::vector<double>             &u) const
+                             std::vector<double>             &u,
+                             std::vector<double>             *g) const
 {
   const unsigned int p     = data.order;
   const unsigned int nc    = YE::n_coefficients(p);
@@ -2393,11 +2521,25 @@ LaplaceFMM::far_field_yukawa(const std::vector<double>       &q,
       const Box   &box = boxes[leaf];
       const double rho = yukawa_radius(box);
       for (unsigned int i = box.begin; i < box.target_end; ++i)
-        u[i] += YE::evaluate_local(w,
-                                   kappa,
-                                   rho,
-                                   &yukawa_locals[leaf * nc],
-                                   sorted_points[i] - box.center);
+        {
+          u[i] += YE::evaluate_local(w,
+                                     kappa,
+                                     rho,
+                                     &yukawa_locals[leaf * nc],
+                                     sorted_points[i] - box.center);
+          if (g != nullptr)
+            {
+              const Tensor<1, 3> gradient =
+                YE::evaluate_local_gradient(w,
+                                            kappa,
+                                            rho,
+                                            &yukawa_locals[leaf * nc],
+                                            sorted_points[i] - box.center);
+              const unsigned int n = points.size();
+              for (unsigned int c = 0; c < 3; ++c)
+                (*g)[c * n + i] += gradient[c];
+            }
+        }
     }
   phase_time[3] += seconds_since(start);
 }

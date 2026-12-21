@@ -204,7 +204,7 @@
   "distance_band_error": "3.21512e-06",
   "distance_contact_error": "8.14948e-09",
   "iterations": "16",
-  "normal_angle": "0.0292777"
+  "normal_angle": "0.00556208"
  },
  "obstacle_distance_galerkin": {
   "distance_band_error": "2.42839e-06",

@@ -2808,5 +2808,126 @@ ComputationalDomain<dim>::distance_to_surface(
   return result;
 }
 
+namespace
+{
+  // The parameter t >= 0 of the hit of the ray p + t v on the triangle abc
+  // (Moller and Trumbore), infinity if it misses; the barycentric bounds
+  // with a margin of rounding, so that a ray through a shared edge hits.
+  double
+  ray_triangle(const Point<3>     &p,
+               const Tensor<1, 3> &v,
+               const Point<3>     &a,
+               const Point<3>     &b,
+               const Point<3>     &c)
+  {
+    const double       miss = std::numeric_limits<double>::infinity();
+    const Tensor<1, 3> e1 = b - a, e2 = c - a;
+    const Tensor<1, 3> h   = cross_product_3d(v, e2);
+    const double       det = e1 * h;
+    if (std::abs(det) < 1e-300)
+      return miss;
+    const Tensor<1, 3> w     = p - a;
+    const double       alpha = (w * h) / det;
+    const double       tol   = 1e-12;
+    if (alpha < -tol || alpha > 1 + tol)
+      return miss;
+    const Tensor<1, 3> q    = cross_product_3d(w, e1);
+    const double       beta = (v * q) / det;
+    if (beta < -tol || alpha + beta > 1 + tol)
+      return miss;
+    const double t = (e2 * q) / det;
+    return t >= 0 ? t : miss;
+  }
+} // namespace
+
+template <int dim>
+std::vector<double>
+ComputationalDomain<dim>::ray_to_surface(
+  const std::vector<Point<dim>>     &points,
+  const std::vector<Tensor<1, dim>> &directions) const
+{
+  AssertThrow(dim == 3, ExcNotImplemented());
+  AssertDimension(points.size(), directions.size());
+  const double        miss = std::numeric_limits<double>::infinity();
+  std::vector<double> result(points.size(), miss);
+  if constexpr (dim == 3)
+    {
+      if (obstacle_is_sphere)
+        {
+          // |p + t v - c|^2 = R^2: the first root t >= 0, in the forms
+          // without cancellation.
+          const double R2 = obstacle_sphere_radius * obstacle_sphere_radius;
+          for (unsigned int i = 0; i < points.size(); ++i)
+            {
+              const Tensor<1, 3> e = points[i] - obstacle_sphere_centre;
+              const double       b = e * directions[i];
+              const double       c = e.norm_square() - R2;
+              const double       disc = b * b - c;
+              if (disc < 0)
+                continue;
+              const double root = std::sqrt(disc);
+              if (c > 0)
+                {
+                  if (b < 0)
+                    result[i] = c / (-b + root);
+                }
+              else
+                result[i] = b > 0 ? -c / (b + root) : -b + root;
+            }
+          return result;
+        }
+
+      // The cells as in distance_to_surface(): two triangles through the
+      // vertices, in spheres about their centres.
+      std::vector<CellVertices<3>> vertices;
+      std::vector<Point<3>>        centres;
+      std::vector<double>          radii;
+      for (const auto &cell : tria.active_cell_iterators())
+        {
+          CellVertices<3> v;
+          Point<3>        centre;
+          for (unsigned int k = 0; k < v.size(); ++k)
+            {
+              v[k] = cell->vertex(k);
+              centre += v[k] / double(v.size());
+            }
+          double radius = 0;
+          for (const Point<3> &x : v)
+            radius = std::max(radius, centre.distance(x));
+          vertices.push_back(v);
+          centres.push_back(centre);
+          radii.push_back(radius * (1 + 1e-12));
+        }
+      parallel::apply_to_subranges(
+        0u,
+        static_cast<unsigned int>(points.size()),
+        [&](const unsigned int begin, const unsigned int end) {
+          for (unsigned int i = begin; i < end; ++i)
+            {
+              const Point<3>     &p    = points[i];
+              const Tensor<1, 3> &v    = directions[i];
+              double              best = miss;
+              for (unsigned int c = 0; c < vertices.size(); ++c)
+                {
+                  // Skip a cell whose sphere the ray misses, or reaches only
+                  // beyond the best hit.
+                  const Tensor<1, 3> e     = centres[c] - p;
+                  const double       along = e * v;
+                  if (along + radii[c] < 0 || along - radii[c] > best ||
+                      (e - along * v).norm() > radii[c])
+                    continue;
+                  const auto &q = vertices[c];
+                  best = std::min({best,
+                                   ray_triangle(p, v, q[0], q[1], q[3]),
+                                   ray_triangle(p, v, q[0], q[3], q[2])});
+                }
+              result[i] = best;
+            }
+        },
+        16);
+    }
+  return result;
+}
+
 template class ComputationalDomain<2>;
 template class ComputationalDomain<3>;

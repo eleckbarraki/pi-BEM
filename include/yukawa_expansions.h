@@ -467,6 +467,46 @@ namespace YukawaExpansions
     return u;
   }
 
+  /**
+   * L2P with the gradient: the gradient with respect to x of the local
+   * expansion L at x - c, by a complex step along each axis, as for the
+   * dipoles in add_dipole(): J_a(x - c + i h e_k) = J_a(x - c)
+   * + i h dJ_a/dx_k + O(h^2), so the imaginary part over h is the
+   * derivative to rounding, with no cancellation.
+   */
+  inline dealii::Tensor<1, 3>
+  evaluate_local_gradient(Workspace                  &w,
+                          const double                kappa,
+                          const double                rho,
+                          const double               *L,
+                          const dealii::Tensor<1, 3> &x_minus_c)
+  {
+    using complex        = std::complex<double>;
+    const unsigned int p = w.p;
+    const double       h = 1e-30 * std::max(x_minus_c.norm(), rho);
+    w.set_radius(false, kappa, rho);
+    dealii::Tensor<1, 3> gradient;
+    for (unsigned int k = 0; k < 3; ++k)
+      {
+        const complex x(x_minus_c[0], k == 0 ? h : 0.),
+          y(x_minus_c[1], k == 1 ? h : 0.), z(x_minus_c[2], k == 2 ? h : 0.);
+        const complex r = std::sqrt(x * x + y * y + z * z);
+        bessel_i<complex>(p, kappa * r, w.complex_radial.data());
+        real_harmonics<complex>(
+          p, x, y, z, w.complex_harmonics.data(), w.norms.data());
+        complex sum = 0.;
+        for (unsigned int n = 0; n <= p; ++n)
+          {
+            complex part = 0.;
+            for (int m = -int(n); m <= int(n); ++m)
+              part += L[index(n, m)] * w.complex_harmonics[index(n, m)];
+            sum += part * w.complex_radial[n] / w.radial_rho[n];
+          }
+        gradient[k] = sum.imag() / h;
+      }
+    return gradient;
+  }
+
   /// M2P: the value of the outgoing expansion M at x - c.
   inline double
   evaluate_outgoing(Workspace                  &w,

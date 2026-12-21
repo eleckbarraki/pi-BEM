@@ -209,8 +209,14 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points,
   fmm_data.order = data.fmm_order;
   fmm_data.kappa = kappa;
   fmm.reinit(all, fmm_data, targets);
-  std::vector<double> far;
-  fmm.evaluate(q, d, far);
+  std::vector<double>       far;
+  std::vector<Tensor<1, 3>> far_gradient;
+  if (gradients != nullptr)
+    fmm.evaluate_with_gradient(q, d, far, far_gradient);
+  else
+    fmm.evaluate(q, d, far);
+  std::vector<double> gradient(gradients != nullptr ? 3 * n : 0, 0.);
+  evaluator->set_gradients(gradients != nullptr);
 
   // The near cells: out the point sums, in the accurate integrals. The
   // points of this process in threads, as in the direct way.
@@ -225,25 +231,51 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points,
           const Point<3>                 &x    = points[i];
           const std::vector<unsigned int> near = near_cells(x);
           double                          sum  = 0;
+          Tensor<1, 3>                    sum_gradient;
           for (const unsigned int c : near)
             for (unsigned int s = first_source[c]; s < first_source[c + 1];
                  ++s)
               {
                 const Tensor<1, 3> r      = x - sources[s];
                 const double       length = r.norm();
-                const double       decay  = std::exp(-kappa * length);
-                sum += charges[s] * decay / length +
-                       (dipoles[s] * r) * (1 + kappa * length) * decay /
-                         (length * length * length);
+                const double       kr     = kappa * length;
+                const double       decay  = std::exp(-kr);
+                const double       inv3 = 1. / (length * length * length);
+                const double       h    = (1 + kr) * decay * inv3;
+                const double       dot  = dipoles[s] * r;
+                sum += charges[s] * decay / length + dot * h;
+                // The gradients of the point sums: -q h r for the charge,
+                // h d - (d . r) (kr^2 + 3 kr + 3) e^{-kr} r / r^5 for the
+                // dipole.
+                if (gradients != nullptr)
+                  sum_gradient += -charges[s] * h * r + h * dipoles[s] -
+                                  dot * (kr * kr + 3 * kr + 3) * decay * inv3 /
+                                    (length * length) * r;
               }
           const auto values =
             evaluator->evaluate(x, Tensor<1, 3>(), 0., near);
           potential[i] = sigma * (far[m + i] - sum + values.single_layer -
                                   values.double_layer);
+          if (gradients != nullptr)
+            for (unsigned int c = 0; c < 3; ++c)
+              gradient[3 * i + c] =
+                sigma * (far_gradient[m + i][c] - sum_gradient[c] +
+                         values.single_layer_gradient[c] -
+                         values.double_layer_gradient[c]);
         }
     },
     1);
+  evaluator->set_gradients(false);
   MPI_Allreduce(MPI_IN_PLACE, potential.data(), n, MPI_DOUBLE, MPI_SUM, comm);
+  if (gradients != nullptr)
+    {
+      MPI_Allreduce(
+        MPI_IN_PLACE, gradient.data(), 3 * n, MPI_DOUBLE, MPI_SUM, comm);
+      gradients->resize(n);
+      for (unsigned int i = 0; i < n; ++i)
+        for (unsigned int c = 0; c < 3; ++c)
+          (*gradients)[i][c] = gradient[3 * i + c];
+    }
   return potential;
 }
 
@@ -253,13 +285,12 @@ ObstacleDistance::evaluate(const std::vector<Point<3>> &points,
                            const bool                   with_gradient) const
 {
   const unsigned int n = points.size();
-  // The direct way integrates the gradient with the potential; the
-  // multipole way, whose screened expansions give potentials only, takes
-  // central differences.
-  const bool                analytic = with_gradient && !data.use_fmm;
+  // Both ways give the gradient of phi with phi: the direct one from the
+  // gradients of the kernels, the multipole one from the gradients of the
+  // local expansions and of the kernels.
   std::vector<Tensor<1, 3>> potential_gradients;
   const std::vector<double> potential =
-    potentials(points, analytic ? &potential_gradients : nullptr);
+    potentials(points, with_gradient ? &potential_gradients : nullptr);
   std::vector<Value> result(n);
   for (unsigned int i = 0; i < n; ++i)
     {
@@ -268,42 +299,10 @@ ObstacleDistance::evaluate(const std::vector<Point<3>> &points,
                               -std::log(potential[i]) / kappa :
                               std::numeric_limits<double>::infinity();
     }
-  if (!with_gradient)
-    return result;
-  if (analytic)
-    {
-      for (unsigned int i = 0; i < n; ++i)
-        result[i].distance_gradient =
-          -potential_gradients[i] / (kappa * potential[i]);
-      return result;
-    }
-
-  // Central differences, the step a quarter of the distance, at most 1e-3,
-  // so the points stay off the obstacle.
-  std::vector<Point<3>> stencil;
-  std::vector<double>   steps(n);
-  for (unsigned int i = 0; i < n; ++i)
-    {
-      steps[i] = std::isfinite(result[i].distance) ?
-                   std::min(1e-3, 0.25 * result[i].distance) :
-                   1e-3;
-      for (unsigned int k = 0; k < 3; ++k)
-        for (const double side : {1., -1.})
-          {
-            Point<3> y = points[i];
-            y[k] += side * steps[i];
-            stencil.push_back(y);
-          }
-    }
-  const std::vector<double> around = potentials(stencil);
-  for (unsigned int i = 0; i < n; ++i)
-    {
-      Tensor<1, 3> gradient;
-      for (unsigned int k = 0; k < 3; ++k)
-        gradient[k] =
-          (around[6 * i + 2 * k] - around[6 * i + 2 * k + 1]) / (2 * steps[i]);
-      result[i].distance_gradient = -gradient / (kappa * potential[i]);
-    }
+  if (with_gradient)
+    for (unsigned int i = 0; i < n; ++i)
+      result[i].distance_gradient =
+        -potential_gradients[i] / (kappa * potential[i]);
   return result;
 }
 

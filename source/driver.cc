@@ -37,6 +37,66 @@ RCP<Time> SolveTime  = Teuchos::TimeMonitor::getNewTimer("Solve Time");
 
 using namespace std;
 
+namespace
+{
+  // Two gaps of report/directions from the screened field at points y off
+  // the obstacle, beyond the normalised one z = d_kappa / m,
+  // m = |grad d_kappa|, n = grad d_kappa / m:
+  // - the cubic correction by the Hessian, z_H = z + beta z^2 / (2 m) with
+  //   beta = n^T Hess d_kappa n (theorem "Cubic correction using the
+  //   Hessian"); beta by a central difference of the gradient along n with
+  //   the step min(z / 4, 1e-3), two more gradients per point;
+  // - the gap along the ray against n, the first hit of y - t n on the
+  //   obstacle (theorem "Cubic consistency of the ray-guided gap"): no
+  //   second derivative and no value of the field, only its direction.
+  // A ray that misses gives NaN. Collective, as ObstacleDistance::evaluate.
+  struct HessianAndRayGaps
+  {
+    std::vector<double> hessian, ray;
+  };
+
+  HessianAndRayGaps
+  hessian_and_ray_gaps_of(const ObstacleDistance                    &distance,
+                       const ComputationalDomain<3>              &domain,
+                       const std::vector<Point<3>>               &y,
+                       const std::vector<ObstacleDistance::Value> &field)
+  {
+    const unsigned int        m = y.size();
+    std::vector<Point<3>>     shifted(2 * m);
+    std::vector<Tensor<1, 3>> towards(m);
+    std::vector<double>       z(m), step(m), slope(m);
+    for (unsigned int i = 0; i < m; ++i)
+      {
+        slope[i]                 = field[i].distance_gradient.norm();
+        const Tensor<1, 3> n     = field[i].distance_gradient / slope[i];
+        z[i]                     = field[i].distance / slope[i];
+        step[i]                  = std::min(0.25 * std::max(z[i], 0.), 1e-3);
+        shifted[2 * i]           = y[i] + step[i] * n;
+        shifted[2 * i + 1]       = y[i] - step[i] * n;
+        towards[i]               = -n;
+      }
+    const auto         around = distance.evaluate(shifted, true);
+    HessianAndRayGaps  gaps;
+    gaps.hessian.resize(m);
+    const double       nan = std::numeric_limits<double>::quiet_NaN();
+    for (unsigned int i = 0; i < m; ++i)
+      {
+        const double beta =
+          step[i] > 0 ? -towards[i] *
+                          (around[2 * i].distance_gradient -
+                           around[2 * i + 1].distance_gradient) /
+                          (2 * step[i]) :
+                        0.;
+        gaps.hessian[i] = z[i] + beta * z[i] * z[i] / (2 * slope[i]);
+      }
+    gaps.ray = domain.ray_to_surface(y, towards);
+    for (double &t : gaps.ray)
+      if (!std::isfinite(t))
+        t = nan;
+    return gaps;
+  }
+} // namespace
+
 template <int dim>
 Driver<dim>::Driver(unsigned int n_components)
   : pcout(std::cout)
@@ -268,6 +328,18 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "_kelvin_iterations.txt). It evaluates the gap at 18 points per active "
       "cell, about as much as the iteration itself, so it is off by "
       "default; false: only the observed ratio of the corrections.");
+    prm.declare_entry(
+      "Hessian and ray gaps",
+      "false",
+      Patterns::Bool(),
+      "obstacle distance and kelvin: two more gaps from the screened field, "
+      "the cubic correction z + beta z^2 / (2 m) of z = d_kappa / m, "
+      "m = |grad d_kappa|, with beta the second derivative of d_kappa along "
+      "its gradient (two more gradients per point, by a central difference), "
+      "and the first hit on the obstacle of the ray from the point against "
+      "grad d_kappa (report/directions, direction VII): their errors in the "
+      "band of the distance study, and the variants hessian+normal and "
+      "ray+normal of the contact.");
   }
   prm.leave_subsection();
 }
@@ -341,6 +413,7 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     linearisation_iterations  = prm.get_integer("Linearisation iterations");
     linearisation_tolerance   = prm.get_double("Linearisation tolerance");
     linearisation_analysis    = prm.get_bool("Linearisation analysis");
+    hessian_and_ray_gaps      = prm.get_bool("Hessian and ray gaps");
     selective_extrapolation =
       prm.get("Linearisation extrapolation") == "selective";
   }
@@ -850,6 +923,38 @@ Driver<dim>::obstacle_distance_study()
                   exact_gap = std::min(exact_gap, exact[i]);
             }
 
+          // The Hessian and ray gaps at the points of the band, NaN
+          // elsewhere: the same points on every process, as the exact
+          // distances are.
+          const double        nan = std::numeric_limits<double>::quiet_NaN();
+          std::vector<double> hessian_gap(points.size(), nan),
+            ray_gap(points.size(), nan);
+          if (hessian_and_ray_gaps)
+            {
+              std::vector<unsigned int>             in_band;
+              std::vector<Point<3>>                 y;
+              std::vector<ObstacleDistance::Value> field;
+              for (unsigned int i = 0; i < points.size(); ++i)
+                if (used[i] && values[i].potential > 0 &&
+                    exact[i] < contact_band)
+                  {
+                    in_band.push_back(i);
+                    y.push_back(points[i]);
+                    field.push_back(values[i]);
+                  }
+              const auto gaps = hessian_and_ray_gaps_of(distance,
+                                                        computational_domain,
+                                                        y,
+                                                        field);
+              for (unsigned int j = 0; j < in_band.size(); ++j)
+                {
+                  hessian_gap[in_band[j]] = gaps.hessian[j];
+                  ray_gap[in_band[j]]     = gaps.ray[j];
+                }
+            }
+          double       band_hessian = 0, band_ray = 0;
+          unsigned int ray_misses   = 0;
+
           double min_distance = std::numeric_limits<double>::max();
           double band_abs = 0, band_rel = 0, band_angle = 0, band_norm = 0;
           // Against the exact screened field of a spherical cavity,
@@ -890,6 +995,17 @@ Driver<dim>::obstacle_distance_study()
                       std::max(band_matched,
                                std::abs(values[i].distance / slopes[i] -
                                         exact[i]));
+                    if (hessian_and_ray_gaps)
+                      {
+                        band_hessian =
+                          std::max(band_hessian,
+                                   std::abs(hessian_gap[i] - exact[i]));
+                        if (std::isfinite(ray_gap[i]))
+                          band_ray =
+                            std::max(band_ray, std::abs(ray_gap[i] - exact[i]));
+                        else
+                          ++ray_misses;
+                      }
                     if (cavity)
                       {
                         const double R =
@@ -946,6 +1062,12 @@ Driver<dim>::obstacle_distance_study()
                 << ", corrected gaps in the band: largest error of d_kappa / "
                 << "|grad d_kappa| " << band_corrected
                 << ", of d_kappa / a(pi(x)) " << band_matched << std::endl;
+          if (hessian_and_ray_gaps)
+            pcout << "Obstacle distance: position " << k
+                  << ", Hessian and ray gaps in the band: largest error of "
+                  << "the Hessian gap " << band_hessian
+                  << ", of the ray gap " << band_ray << ", rays missed "
+                  << ray_misses << std::endl;
           if (cavity)
             pcout << "Obstacle distance: position " << k
                   << ", against the exact screened field of the cavity in the "
@@ -966,18 +1088,24 @@ Driver<dim>::obstacle_distance_study()
                                        Utilities::int_to_string(k, 2);
               std::ofstream csv(stem + ".csv");
               csv << "x,y,z,exact_distance,d_kappa,phi,grad_x,grad_y,grad_z,"
-                     "exact_normal_x,exact_normal_y,exact_normal_z\n"
+                     "exact_normal_x,exact_normal_y,exact_normal_z"
+                  << (hessian_and_ray_gaps ? ",hessian_gap,ray_gap\n" : "\n")
                   << std::setprecision(12);
               for (unsigned int i = 0; i < points.size(); ++i)
                 if (used[i])
-                  csv << points[i][0] << ',' << points[i][1] << ','
-                      << points[i][2] << ',' << exact[i] << ','
-                      << values[i].distance << ',' << values[i].potential << ','
-                      << values[i].distance_gradient[0] << ','
-                      << values[i].distance_gradient[1] << ','
-                      << values[i].distance_gradient[2] << ','
-                      << exact_normal[i][0] << ',' << exact_normal[i][1] << ','
-                      << exact_normal[i][2] << '\n';
+                  {
+                    csv << points[i][0] << ',' << points[i][1] << ','
+                        << points[i][2] << ',' << exact[i] << ','
+                        << values[i].distance << ',' << values[i].potential
+                        << ',' << values[i].distance_gradient[0] << ','
+                        << values[i].distance_gradient[1] << ','
+                        << values[i].distance_gradient[2] << ','
+                        << exact_normal[i][0] << ',' << exact_normal[i][1]
+                        << ',' << exact_normal[i][2];
+                    if (hessian_and_ray_gaps)
+                      csv << ',' << hessian_gap[i] << ',' << ray_gap[i];
+                    csv << '\n';
+                  }
 
               // The values at the vertices as a field of FE_Q(1) on the
               // body.
@@ -1498,6 +1626,34 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             std::max(largest_gap_error,
                      std::abs(screened[k].distance - exact[k]));
         }
+      // The gap variants: exact, screened (both with the exact normals),
+      // screened+normal, normalised+normal, matched+normal and, with
+      // "Hessian and ray gaps", hessian+normal and ray+normal, all with the
+      // normal grad d_kappa / |grad d_kappa|. A ray that misses the
+      // obstacle falls back on the exact distance, counted.
+      const unsigned int n_variants   = hessian_and_ray_gaps ? 7 : 5;
+      const char        *variant_names[7] = {"exact",
+                                             "screened",
+                                             "screened+normal",
+                                             "normalised+normal",
+                                             "matched+normal",
+                                             "hessian+normal",
+                                             "ray+normal"};
+      unsigned int       ray_fallbacks    = 0;
+      HessianAndRayGaps  candidate_gaps;
+      if (hessian_and_ray_gaps)
+        {
+          candidate_gaps = hessian_and_ray_gaps_of(distance,
+                                                   computational_domain,
+                                                   points,
+                                                   screened);
+          for (unsigned int k = 0; k < n_candidates; ++k)
+            if (!std::isfinite(candidate_gaps.ray[k]))
+              {
+                candidate_gaps.ray[k] = exact[k];
+                ++ray_fallbacks;
+              }
+        }
 
       // The contacts: the candidates grouped by their exact normal (within
       // 20 degrees of the first cell of a group); each has its contact
@@ -1663,7 +1819,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       // The boundary slopes at the closest points, for the matched gap.
       const std::vector<double> slopes =
         distance.boundary_slopes(closest_points);
-      std::vector<std::vector<double>> last_pressures(5);
+      std::vector<std::vector<double>> last_pressures(n_variants);
       std::vector<double>              last_force(n_contacts, 0.);
       // The push that makes the exact surfaces overlap by the indentation at
       // the first contact.
@@ -1704,10 +1860,10 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             summary << k << ' ' << contact_indentations[k] << ' '
                     << (reference + contact_indentations[k]) / rate << '\n';
         }
-      std::vector<std::vector<double>> state_pressures(5);
+      std::vector<std::vector<double>> state_pressures(n_variants);
       unsigned int                     state = 0;
       for (const double indentation : contact_indentations)
-        for (unsigned int variant = 0; variant < 5; ++variant)
+        for (unsigned int variant = 0; variant < n_variants; ++variant)
           {
             // Variants: exact gap, screened gap (both with the exact
             // obstacle normals, Strategy A), screened gap and normal
@@ -1725,6 +1881,8 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                   variant == 3 ? screened[k].distance /
                                    screened[k].distance_gradient.norm() :
                   variant == 4 ? screened[k].distance / slopes[k] :
+                  variant == 5 ? candidate_gaps.hessian[k] :
+                  variant == 6 ? candidate_gaps.ray[k] :
                                  screened[k].distance;
                 gap[k] = g0 + travel * (field ? field_approach_gap[k] :
                                                 approach_gap[k]);
@@ -1741,11 +1899,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             AssertThrow(solution.converged,
                         ExcMessage("The contact active set did not "
                                    "converge."));
-            const char *gap_name = variant == 0 ? "exact" :
-                                   variant == 1 ? "screened" :
-                                   variant == 2 ? "screened+normal" :
-                                   variant == 3 ? "normalised+normal" :
-                                                  "matched+normal";
+            const char *gap_name = variant_names[variant];
             for (unsigned int c = 0; c < n_contacts; ++c)
               {
                 // This contact alone: its force (resultant along the
@@ -1800,7 +1954,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
             if (indentation == largest)
               last_pressures[variant] = solution.pressure;
             state_pressures[variant] = solution.pressure;
-            if (write_contact_fields && variant == 4)
+            if (write_contact_fields && variant + 1 == n_variants)
               {
                 // The displacement of every cell with the exact gap: the cap
                 // moved, the pressures of the exact gap on the candidates.
@@ -1815,14 +1969,15 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                 std::ofstream out(name + "_kelvin_state_" +
                                   Utilities::int_to_string(state, 3) + ".csv");
                 out << "cell,ux,uy,uz,p_exact,p_screened,p_screened_normal,"
-                       "p_normalised,p_matched\n"
+                       "p_normalised,p_matched"
+                    << (n_variants > 5 ? ",p_hessian,p_ray\n" : "\n")
                     << std::setprecision(10);
                 for (unsigned int i = 0; i < n_cells; ++i)
                   {
                     const Tensor<1, 3> u =
                       dirichlet[i] ? travel * push : unknowns[i];
                     out << i << ',' << u[0] << ',' << u[1] << ',' << u[2];
-                    for (unsigned int w = 0; w < 5; ++w)
+                    for (unsigned int w = 0; w < n_variants; ++w)
                       out << ','
                           << (candidate_of[i] >= 0 ?
                                 state_pressures[w][candidate_of[i]] :
@@ -1840,7 +1995,11 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
       csv << "contact,r,area,pressure_exact_gap,pressure_screened_gap,"
              "pressure_screened_gap_and_normal,"
              "pressure_normalised_gap_and_normal,"
-             "pressure_matched_gap_and_normal,hertz\n"
+             "pressure_matched_gap_and_normal,"
+          << (n_variants > 5 ? "pressure_hessian_gap_and_normal,"
+                               "pressure_ray_gap_and_normal," :
+                               "")
+          << "hertz\n"
           << std::setprecision(10);
       for (unsigned int k = 0; k < n_candidates; ++k)
         {
@@ -1856,7 +2015,10 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
           csv << c << ',' << r << ',' << areas[k] << ',' << last_pressures[0][k]
               << ',' << last_pressures[1][k] << ',' << last_pressures[2][k]
               << ',' << last_pressures[3][k] << ',' << last_pressures[4][k]
-              << ','
+              << ',';
+          for (unsigned int w = 5; w < n_variants; ++w)
+            csv << last_pressures[w][k] << ',';
+          csv
               << (r < a_hertz ?
                     p_hertz * std::sqrt(1 - r * r / (a_hertz * a_hertz)) :
                     0.)
@@ -1933,14 +2095,24 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
         std::vector<double> slope;
         if (variant == 4)
           slope = distance.boundary_slopes(closest);
+        HessianAndRayGaps corrected;
+        if (variant >= 5)
+          corrected =
+            hessian_and_ray_gaps_of(distance, computational_domain, y, field);
         field_timer[in_analysis].stop();
         for (unsigned int i = 0; i < m; ++i)
           {
             const double       g    = field[i].distance;
             const Tensor<1, 3> grad = field[i].distance_gradient;
-            value[i]       = variant == 3 ? g / grad.norm() :
-                             variant == 4 ? g / slope[i] :
-                                            g;
+            if (variant == 6 && !std::isfinite(corrected.ray[i]))
+              ++ray_fallbacks;
+            value[i] = variant == 3 ? g / grad.norm() :
+                       variant == 4 ? g / slope[i] :
+                       variant == 5 ? corrected.hessian[i] :
+                       variant == 6 ? (std::isfinite(corrected.ray[i]) ?
+                                         corrected.ray[i] :
+                                         value[i]) :
+                                      g;
             unit_normal[i] = variant == 1 ? exact_n[i] : grad / grad.norm();
           }
       };
@@ -2252,11 +2424,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                  << "largest_normal_change_active "
                  << "largest_tangential_change_active\n"
                  << std::setprecision(12);
-      const char *names[5] = {"exact",
-                              "screened",
-                              "screened+normal",
-                              "normalised+normal",
-                              "matched+normal"};
+      const char *const *names = variant_names;
       for (const double indentation : contact_indentations)
         {
           const double              travel = (reference + indentation) / rate;
@@ -2264,7 +2432,7 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
           for (unsigned int k = 0; k < n_candidates; ++k)
             rigid[k] = travel * moved[candidates[k]];
           std::vector<double> exact_force(n_contacts, 0.);
-          for (unsigned int variant = 0; variant < 5; ++variant)
+          for (unsigned int variant = 0; variant < n_variants; ++variant)
             {
               std::vector<Tensor<1, 3>> u(n_candidates);
               std::vector<double>       value;
@@ -2281,6 +2449,8 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
                   value[k]       = variant == 0 ? exact[k] :
                                    variant == 3 ? g / grad.norm() :
                                    variant == 4 ? g / slopes[k] :
+                                   variant == 5 ? candidate_gaps.hessian[k] :
+                                   variant == 6 ? candidate_gaps.ray[k] :
                                                   g;
                   unit_normal[k] = variant <= 1 ? exact_normal[k] :
                                                   grad / grad.norm();
@@ -2466,6 +2636,8 @@ Driver<dim>::kelvin_contact_study(const ObstacleDistance &distance)
              << " s, analysis " << analysis_timer.wall_time()
              << " s (of which screened field " << field_timer[1].wall_time()
              << " s, " << field_points[1] << " points)";
+      if (hessian_and_ray_gaps)
+        timing << ", rays missed (exact distance instead) " << ray_fallbacks;
       pcout << "Kelvin contact: " << timing.str() << std::endl;
       iterations << "# timing " << timing.str() << '\n';
     }
