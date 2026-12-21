@@ -112,6 +112,9 @@ public:
   /// the panels near a point; 0: adaptive, chosen for each panel by the
   /// ratio of its distance from the point to its diameter, from 48 points
   /// below 0.1 down to 24 from 0.3 (near_quadrature_order).
+  /// far_rules_on_demand: the quadrature points of the far field, some
+  /// 26 kB per cell, are computed by prepare() alone, for the cells asked
+  /// there; closest_point() does without.
   SurfacePotentialEvaluator(const Mapping<2, 3>    &mapping,
                             const DoFHandler<2, 3> &dof_handler,
                             const unsigned int      geometry_degree,
@@ -119,7 +122,13 @@ public:
                             const unsigned int      duffy_order   = 10,
                             const double            near_ratio    = 0.5,
                             const unsigned int      maximum_depth = 10,
-                            const double            screening     = 0.0);
+                            const double            screening     = 0.0,
+                            const bool far_rules_on_demand        = false);
+
+  /// With far_rules_on_demand, before evaluate(): compute the quadrature
+  /// points of these cells, where still missing. Not from several threads.
+  void
+  prepare(const std::vector<unsigned int> &cell_indices);
 
   /// Potentials at x on the surface, with n_x its normal and phi_x the trace
   /// used by the regularisation of the double layer.
@@ -250,6 +259,13 @@ private:
     std::vector<double>                trace_local;
     std::array<std::vector<Source>, 5> far_rules;
   };
+
+  /// The sources of the far rule r of a cell, values on its quadrature.
+  void
+  compute_far_rule(Scratch           &scratch,
+                   CellData          &data,
+                   FEValues<2, 3>    &values,
+                   const unsigned int r) const;
 
   Source
   source(Scratch        &scratch,

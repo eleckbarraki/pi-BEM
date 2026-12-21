@@ -227,6 +227,8 @@ private:
   /// Whether the normals of the mapping point inside.
   bool inward = false;
 
+  std::vector<Triangulation<2, 3>::active_cell_iterator> cells;
+
   std::vector<Point<3>>     centres;
   std::vector<Tensor<1, 3>> normals;
   std::vector<double>       areas;
@@ -258,9 +260,22 @@ private:
   unsigned int
   rule_of(const unsigned int i, const unsigned int j) const;
 
-  /// Compute the rules 1 to 3 of the near cells of the rows of this process.
+  /// Compute the rules 1 to 3 of the cells near to those of the given rows,
+  /// some 30 kB per cell; returns these cells.
+  std::vector<unsigned int>
+  compute_near_rules(const std::vector<unsigned int> &rows);
+
+  /// Free the rules 1 to 3 of these cells.
   void
-  compute_near_rules();
+  clear_near_rules(const std::vector<unsigned int> &cells);
+
+  /// Call add_H(j, block) and add_G(j, block) for the near corrections of
+  /// the cell my_rows[row].
+  template <typename AddH, typename AddG>
+  void
+  for_near_blocks(const unsigned int row,
+                  const AddH        &add_H,
+                  const AddG        &add_G) const;
 
   /// Deal the cells out in compact blocks (blocks, my_blocks, my_rows).
   void
@@ -283,13 +298,19 @@ private:
   MultipoleData                multipole;
   Point<3>                     origin;
   std::vector<GradientStencil> stencils;
-  /// The near corrections of H and G by rows, blocks of three; the diagonal
-  /// of H is apart.
-  struct SparseBlocks
+  /// The near corrections of the rows of this process, by groups of
+  /// near_rows consecutive ones of my_rows: from start[r] to start[r + 1] the
+  /// columns of row r and their blocks, nine numbers for H and, symmetric,
+  /// six for G. In single precision: they correct the multipole method,
+  /// whose truncation is larger. The diagonal of H is apart.
+  struct NearBlocks
   {
-    std::vector<std::vector<std::pair<unsigned int, Tensor<2, 3>>>> rows;
+    std::vector<unsigned int>         start_H, start_G, columns_H, columns_G;
+    std::vector<std::array<float, 9>> H;
+    std::vector<std::array<float, 6>> G;
   };
-  SparseBlocks              near_H, near_G;
+  static constexpr unsigned int near_rows = 256;
+  std::vector<NearBlocks>       near;
   std::vector<Tensor<2, 3>> diagonal_H;
   /// Compact blocks of cells, all of them, the range of this process and the
   /// cells in it; the inverses are those of this process.

@@ -78,6 +78,7 @@ KelvinCollocation::KelvinCollocation(const Triangulation<2, 3> &triangulation,
   for (const auto &cell : triangulation.active_cell_iterators())
     {
       at_centre.reinit(cell);
+      cells.push_back(cell);
       centres.push_back(at_centre.quadrature_point(0));
       normals.push_back(at_centre.normal_vector(0));
       diameters.push_back(cell->diameter());
@@ -134,18 +135,28 @@ KelvinCollocation::sum(std::vector<Tensor<1, 3>> &values) const
 }
 
 
-void
-KelvinCollocation::compute_near_rules()
+std::vector<unsigned int>
+KelvinCollocation::compute_near_rules(const std::vector<unsigned int> &rows)
 {
-  const unsigned int N = n_cells();
-  std::vector<bool>  needed(N, false);
-  for (unsigned int j = 0; j < N; ++j)
-    for (const unsigned int i : my_rows)
-      if (rule_of(i, j) != 0)
-        {
-          needed[j] = true;
-          break;
-        }
+  std::vector<unsigned int> needed;
+  if (rows.empty())
+    return needed;
+  // A ball about the centres of the rows rules most cells out.
+  Point<3> middle;
+  for (const unsigned int i : rows)
+    middle += centres[i] / double(rows.size());
+  double radius = 0;
+  for (const unsigned int i : rows)
+    radius = std::max(radius, middle.distance(centres[i]));
+  for (unsigned int j = 0; j < n_cells(); ++j)
+    if (middle.distance(centres[j]) <= (radius + 4 * diameters[j]) * 1.001)
+      for (const unsigned int i : rows)
+        if (rule_of(i, j) != 0)
+          {
+            needed.push_back(j);
+            break;
+          }
+
   const FE_DGQ<2, 3>                 fe(0);
   const std::array<Quadrature<2>, 3> quadratures{
     {QGauss<2>(4), QIterated<2>(QGauss<1>(4), 4), centre_duffy_rule(8)}};
@@ -156,22 +167,54 @@ KelvinCollocation::compute_near_rules()
                             quadratures[r],
                             update_quadrature_points | update_normal_vectors |
                               update_JxW_values);
-      unsigned int   index = 0;
-      for (const auto &cell : triangulation.active_cell_iterators())
+      for (const unsigned int j : needed)
         {
-          if (needed[index])
-            {
-              values.reinit(cell);
-              Rule &rule = rules[index][r + 1];
-              rule       = {values.get_quadrature_points(),
-                            values.get_normal_vectors(),
-                            values.get_JxW_values()};
-              if (inward)
-                for (auto &n : rule.normals)
-                  n *= -1;
-            }
-          ++index;
+          values.reinit(cells[j]);
+          Rule &rule = rules[j][r + 1];
+          rule       = {values.get_quadrature_points(),
+                        values.get_normal_vectors(),
+                        values.get_JxW_values()};
+          if (inward)
+            for (auto &n : rule.normals)
+              n *= -1;
         }
+    }
+  return needed;
+}
+
+
+void
+KelvinCollocation::clear_near_rules(const std::vector<unsigned int> &cells)
+{
+  for (const unsigned int j : cells)
+    for (unsigned int r = 1; r < 4; ++r)
+      rules[j][r] = Rule();
+}
+
+
+template <typename AddH, typename AddG>
+void
+KelvinCollocation::for_near_blocks(const unsigned int row,
+                                   const AddH        &add_H,
+                                   const AddG        &add_G) const
+{
+  const NearBlocks  &group = near[row / near_rows];
+  const unsigned int r     = row % near_rows;
+  Tensor<2, 3>       block;
+  for (unsigned int k = group.start_G[r]; k < group.start_G[r + 1]; ++k)
+    {
+      unsigned int e = 0;
+      for (unsigned int a = 0; a < 3; ++a)
+        for (unsigned int b = a; b < 3; ++b)
+          block[a][b] = block[b][a] = group.G[k][e++];
+      add_G(group.columns_G[k], block);
+    }
+  for (unsigned int k = group.start_H[r]; k < group.start_H[r + 1]; ++k)
+    {
+      for (unsigned int a = 0; a < 3; ++a)
+        for (unsigned int b = 0; b < 3; ++b)
+          block[a][b] = group.H[k][3 * a + b];
+      add_H(group.columns_H[k], block);
     }
 }
 
@@ -290,8 +333,8 @@ KelvinCollocation::assemble(const bool linear_displacements)
   H.reinit(3 * my_rows.size(), 3 * N);
   G.reinit(3 * my_rows.size(), 3 * N);
 
-  fmm = nullptr;
-  compute_near_rules();
+  fmm                         = nullptr;
+  const auto cells_with_rules = compute_near_rules(my_rows);
 
   const auto rows = [&](const unsigned int begin, const unsigned int end) {
     for (unsigned int row = begin; row < end; ++row)
@@ -341,6 +384,7 @@ KelvinCollocation::assemble(const bool linear_displacements)
                                static_cast<unsigned int>(my_rows.size()),
                                rows,
                                8);
+  clear_near_rules(cells_with_rules);
 }
 
 
@@ -650,58 +694,100 @@ KelvinCollocation::assemble_multipole(const bool           linear_displacements,
   // The near cells: their integrals less those of the far rule, which the
   // multipole method includes. The one of T over a cell from its own centre
   // belongs to the diagonal, the row sum.
-  compute_near_rules();
-  near_H.rows.assign(N, {});
-  near_G.rows.assign(N, {});
-  parallel::apply_to_subranges(
-    0u,
-    static_cast<unsigned int>(my_rows.size()),
-    [&](const unsigned int begin, const unsigned int end) {
-      for (unsigned int m = begin; m < end; ++m)
-        {
-          const unsigned int i   = my_rows[m];
-          auto              &row = near_H.rows[i];
-          for (unsigned int j = 0; j < N; ++j)
+  // The rules of the near cells are kept only for the rows of a group.
+  near.assign((my_rows.size() + near_rows - 1) / near_rows, NearBlocks());
+  using Row = std::vector<std::pair<unsigned int, Tensor<2, 3>>>;
+  for (unsigned int g = 0; g < near.size(); ++g)
+    {
+      const std::vector<unsigned int> rows(
+        my_rows.begin() + g * near_rows,
+        my_rows.begin() +
+          std::min<std::size_t>((g + 1) * near_rows, my_rows.size()));
+      const auto       near_cells = compute_near_rules(rows);
+      std::vector<Row> rows_H(rows.size()), rows_G(rows.size());
+      parallel::apply_to_subranges(
+        0u,
+        static_cast<unsigned int>(rows.size()),
+        [&](const unsigned int begin, const unsigned int end) {
+          for (unsigned int m = begin; m < end; ++m)
             {
-              const unsigned int r = rule_of(i, j);
-              if (r == 0)
-                continue;
-              PairIntegrals       change = integrate(i, j, r);
-              const PairIntegrals far    = integrate(i, j, 0);
-              if (j == i)
-                change.h = 0;
-              change.h -= far.h;
-              near_G.rows[i].emplace_back(j, change.g - far.g);
-              for (unsigned int k = 0; k < stencils[j].cells.size(); ++k)
+              const unsigned int i   = rows[m];
+              Row               &row = rows_H[m];
+              for (const unsigned int j : near_cells)
                 {
-                  Tensor<2, 3> c;
-                  for (unsigned int d = 0; d < 3; ++d)
-                    c += stencils[j].weights[k][d] *
-                         (change.moment[d] - far.moment[d]);
-                  row.emplace_back(stencils[j].cells[k], c);
-                  change.h -= c;
+                  const unsigned int r = rule_of(i, j);
+                  if (r == 0)
+                    continue;
+                  PairIntegrals       change = integrate(i, j, r);
+                  const PairIntegrals far    = integrate(i, j, 0);
+                  if (j == i)
+                    change.h = 0;
+                  change.h -= far.h;
+                  rows_G[m].emplace_back(j, change.g - far.g);
+                  for (unsigned int k = 0; k < stencils[j].cells.size(); ++k)
+                    {
+                      Tensor<2, 3> c;
+                      for (unsigned int d = 0; d < 3; ++d)
+                        c += stencils[j].weights[k][d] *
+                             (change.moment[d] - far.moment[d]);
+                      row.emplace_back(stencils[j].cells[k], c);
+                      change.h -= c;
+                    }
+                  row.emplace_back(j, change.h);
                 }
-              row.emplace_back(j, change.h);
+              // One entry per column.
+              std::sort(row.begin(),
+                        row.end(),
+                        [](const auto &a, const auto &b) {
+                          return a.first < b.first;
+                        });
+              unsigned int last = 0;
+              for (unsigned int k = 1; k < row.size(); ++k)
+                if (row[k].first == row[last].first)
+                  row[last].second += row[k].second;
+                else
+                  row[++last] = row[k];
+              row.resize(last + 1);
             }
-          // One entry per column.
-          std::sort(row.begin(), row.end(), [](const auto &a, const auto &b) {
-            return a.first < b.first;
-          });
-          unsigned int last = 0;
-          for (unsigned int k = 1; k < row.size(); ++k)
-            if (row[k].first == row[last].first)
-              row[last].second += row[k].second;
-            else
-              row[++last] = row[k];
-          row.resize(last + 1);
-          row.shrink_to_fit();
+        },
+        8);
+      clear_near_rules(near_cells);
+
+      NearBlocks &group = near[g];
+      group.start_H     = {0};
+      group.start_G     = {0};
+      for (unsigned int m = 0; m < rows.size(); ++m)
+        {
+          group.start_H.push_back(group.start_H.back() + rows_H[m].size());
+          group.start_G.push_back(group.start_G.back() + rows_G[m].size());
         }
-    },
-    8);
-  // Only the far rules are needed from here on.
-  for (auto &cell_rules : rules)
-    for (unsigned int r = 1; r < 4; ++r)
-      cell_rules[r] = Rule();
+      group.columns_H.reserve(group.start_H.back());
+      group.H.reserve(group.start_H.back());
+      group.columns_G.reserve(group.start_G.back());
+      group.G.reserve(group.start_G.back());
+      for (unsigned int m = 0; m < rows.size(); ++m)
+        {
+          for (const auto &[j, block] : rows_H[m])
+            {
+              group.columns_H.push_back(j);
+              std::array<float, 9> values;
+              for (unsigned int a = 0; a < 3; ++a)
+                for (unsigned int b = 0; b < 3; ++b)
+                  values[3 * a + b] = block[a][b];
+              group.H.push_back(values);
+            }
+          for (const auto &[j, block] : rows_G[m])
+            {
+              group.columns_G.push_back(j);
+              group.G.push_back({{float(block[0][0]),
+                                  float(block[0][1]),
+                                  float(block[0][2]),
+                                  float(block[1][1]),
+                                  float(block[1][2]),
+                                  float(block[2][2])}});
+            }
+        }
+    }
 
   // A rigid translation: the rows of H sum to zero.
   diagonal_H.assign(N, Tensor<2, 3>());
@@ -785,7 +871,10 @@ KelvinCollocation::residual(const std::vector<Tensor<1, 3>> &u,
     }
   std::vector<std::vector<double>>       V;
   std::vector<std::vector<Tensor<1, 3>>> dV;
-  fmm->evaluate_combined_sets_with_gradient(charges, dipoles, V, dV);
+  fmm->evaluate_combined_sets_with_gradient(std::move(charges),
+                                            std::move(dipoles),
+                                            V,
+                                            dV);
 
   parallel::apply_to_subranges(
     0u,
@@ -794,18 +883,21 @@ KelvinCollocation::residual(const std::vector<Tensor<1, 3>> &u,
       for (unsigned int row = begin; row < end; ++row)
         {
           const unsigned int i = my_rows[row];
-          const unsigned int k = N * n_q + i;
           const Tensor<1, 3> x = centres[i] - origin;
-          Tensor<1, 3>       r = dV[3][k] - diagonal_H[i] * u[i];
+          Tensor<1, 3>       r = dV[3][i] - diagonal_H[i] * u[i];
           for (unsigned int c = 0; c < 3; ++c)
             {
-              r[c] += (3 - 4 * nu) * V[c][k];
-              r -= x[c] * dV[c][k];
+              r[c] += (3 - 4 * nu) * V[c][i];
+              r -= x[c] * dV[c][i];
             }
-          for (const auto &[j, block] : near_G.rows[i])
-            r += block * t[j];
-          for (const auto &[j, block] : near_H.rows[i])
-            r -= block * u[j];
+          for_near_blocks(
+            row,
+            [&](const unsigned int j, const Tensor<2, 3> &block) {
+              r -= block * u[j];
+            },
+            [&](const unsigned int j, const Tensor<2, 3> &block) {
+              r += block * t[j];
+            });
           result[i] = r;
         }
     },
@@ -883,6 +975,10 @@ KelvinCollocation::build_preconditioner()
   const unsigned int N = n_cells();
   block_inverses.clear();
   block_inverses.resize(my_blocks.second - my_blocks.first);
+  // The position in my_rows of the first cell of each block.
+  std::vector<unsigned int> first_row = {0};
+  for (unsigned int b = my_blocks.first; b < my_blocks.second; ++b)
+    first_row.push_back(first_row.back() + blocks[b].size());
   parallel::apply_to_subranges(
     my_blocks.first,
     my_blocks.second,
@@ -927,12 +1023,16 @@ KelvinCollocation::build_preconditioner()
                 }
               if (!dirichlet[i])
                 add(row, i, diagonal_H[i], 1.);
-              for (const auto &[j, block] : near_G.rows[i])
-                if (dirichlet[j])
-                  add(row, j, block, -1.);
-              for (const auto &[j, block] : near_H.rows[i])
-                if (!dirichlet[j])
-                  add(row, j, block, 1.);
+              for_near_blocks(
+                first_row[b - my_blocks.first] + row,
+                [&](const unsigned int j, const Tensor<2, 3> &block) {
+                  if (!dirichlet[j])
+                    add(row, j, block, 1.);
+                },
+                [&](const unsigned int j, const Tensor<2, 3> &block) {
+                  if (dirichlet[j])
+                    add(row, j, block, -1.);
+                });
             }
           for (const unsigned int i : cells)
             position[i] = -1;

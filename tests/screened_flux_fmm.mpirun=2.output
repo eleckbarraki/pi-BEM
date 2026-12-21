@@ -1,0 +1,3 @@
+
+DEAL::Sphere, 120 cells: with and without the multipole method the flux agrees to 1e-6 1, the gap to 1e-6 1, the gradient of the distance to 1e-5 1, iterations of the solver below 40 1
+DEAL::Block, 120 cells: with and without the multipole method the flux agrees to 1e-6 1, the gap to 1e-6 1, the gradient of the distance to 1e-5 1, iterations of the solver below 40 1

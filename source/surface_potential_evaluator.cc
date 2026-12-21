@@ -16,6 +16,13 @@
 
 namespace
 {
+  // The Gauss points in each direction of the far-field rules, from the
+  // coarsest to the finest; evaluate() picks one by the separation of the
+  // panel.
+  constexpr std::array<unsigned int, 5> far_orders{{3, 4, 6, 8, 12}};
+  const UpdateFlags far_flags = update_values | update_quadrature_points |
+                                update_normal_vectors | update_JxW_values;
+
   constexpr unsigned int maximum_nodes = 12;
   using Basis                          = std::array<double, maximum_nodes>;
 
@@ -145,7 +152,8 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
   const unsigned int      duffy_order,
   const double            near_ratio,
   const unsigned int      maximum_depth,
-  const double            screening)
+  const double            screening,
+  const bool              far_rules_on_demand)
   : mapping(mapping)
   , dof_handler(dof_handler)
   , geometry_degree(std::max(1U, geometry_degree))
@@ -237,17 +245,13 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
         }
     }
 
-  // Far-field rules, from the coarsest to the finest; evaluate() picks one
-  // by the separation of the panel.
-  const std::array<unsigned int, 5>            far_orders{{3, 4, 6, 8, 12}};
+  // Without the far rules the first one, for the orientation and the check
+  // of the map, and it is not kept.
+  const unsigned int n_rules = far_rules_on_demand ? 1 : far_orders.size();
   std::vector<std::unique_ptr<FEValues<2, 3>>> far_values;
-  for (const unsigned int order : far_orders)
+  for (unsigned int k = 0; k < n_rules; ++k)
     far_values.push_back(std::make_unique<FEValues<2, 3>>(
-      mapping,
-      fe,
-      QGauss<2>(order),
-      update_values | update_quadrature_points | update_normal_vectors |
-        update_JxW_values));
+      mapping, fe, QGauss<2>(far_orders[k]), far_flags));
 
   projected_mapping =
     dynamic_cast<const ExactGeometry::ProjectedMapping<2, 3> *>(&mapping);
@@ -307,7 +311,7 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
       data.radius   = 1.05 * radius;
       data.diameter = 2.0 * data.radius;
 
-      for (unsigned int r = 0; r < far_orders.size(); ++r)
+      for (unsigned int r = 0; r < n_rules; ++r)
         {
           FEValues<2, 3> &values = *far_values[r];
           values.reinit(cell);
@@ -320,62 +324,26 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
               data.orientation =
                 (g.normal * values.normal_vector(0) < 0.0) ? -1.0 : 1.0;
             }
-          data.far_rules[r].resize(rule.size());
-          for (unsigned int q = 0; q < rule.size(); ++q)
-            {
-              Source &s = data.far_rules[r][q];
-              s.point   = values.quadrature_point(q);
-              s.normal  = values.normal_vector(q);
-              s.weight  = values.JxW(q);
-              if (densities.flux_coefficients != nullptr)
-                {
-                  s.flux = 0.0;
-                  for (unsigned int k = 0; k < fe.dofs_per_cell; ++k)
-                    s.flux += data.flux_local[k] * values.shape_value(k, q);
-                }
-              else
-                {
-                  on_cell(*densities.flux_gradient, cell)
-                    .vector_value(s.point, scratch.gradient_buffer);
-                  s.flux = 0.0;
-                  for (unsigned int d = 0; d < 3; ++d)
-                    s.flux += scratch.gradient_buffer[d] * s.normal[d];
-                }
-              if (densities.trace_coefficients != nullptr)
-                {
-                  s.trace = 0.0;
-                  for (unsigned int k = 0; k < fe.dofs_per_cell; ++k)
-                    s.trace += data.trace_local[k] * values.shape_value(k, q);
-                }
-              else
-                s.trace =
-                  on_cell(*densities.trace_function, cell).value(s.point);
-              if (wants_curl)
-                {
-                  on_cell(*densities.trace_gradient, cell)
-                    .vector_value(s.point, scratch.gradient_buffer);
-                  Tensor<1, 3> g;
-                  for (unsigned int d = 0; d < 3; ++d)
-                    g[d] = scratch.gradient_buffer[d];
-                  s.curl_density = cross_product_3d(s.normal, g);
-                }
-
-              // The reconstructed map must reproduce the library's.
-              if (r + 1 == far_orders.size())
-                {
-                  const Geometry g = geometry(scratch, data, rule.point(q));
-                  const double   deviation =
-                    std::max((g.point - s.point).norm() / data.diameter,
-                             std::max((g.normal - s.normal).norm(),
-                                      std::abs(g.jacobian * rule.weight(q) -
-                                               s.weight) /
-                                        std::max(s.weight, 1e-300)));
-                  maximum_geometry_deviation =
-                    std::max(maximum_geometry_deviation, deviation);
-                }
-            }
+          compute_far_rule(scratch, data, values, r);
+          // The reconstructed map must reproduce the library's.
+          if (r + 1 == n_rules)
+            for (unsigned int q = 0; q < rule.size(); ++q)
+              {
+                const Source  &s = data.far_rules[r][q];
+                const Geometry g = geometry(scratch, data, rule.point(q));
+                const double   deviation =
+                  std::max((g.point - s.point).norm() / data.diameter,
+                           std::max((g.normal - s.normal).norm(),
+                                    std::abs(g.jacobian * rule.weight(q) -
+                                             s.weight) /
+                                      std::max(s.weight, 1e-300)));
+                maximum_geometry_deviation =
+                  std::max(maximum_geometry_deviation, deviation);
+              }
         }
 
+      if (far_rules_on_demand)
+        data.far_rules[0] = std::vector<Source>();
       cell_position[cell->active_cell_index()] = cells.size();
       cells.push_back(std::move(data));
     }
@@ -394,6 +362,77 @@ SurfacePotentialEvaluator::SurfacePotentialEvaluator(
     }
   centre_tree = pack_rtree(centres);
   box_tree    = pack_rtree(boxes);
+}
+
+
+void
+SurfacePotentialEvaluator::prepare(
+  const std::vector<unsigned int> &cell_indices)
+{
+  std::vector<std::unique_ptr<FEValues<2, 3>>> far_values;
+  Scratch                                     &scratch = thread_scratch();
+  for (const unsigned int c : cell_indices)
+    if (cells[c].far_rules[0].empty())
+      {
+        if (far_values.empty())
+          for (const unsigned int order : far_orders)
+            far_values.push_back(std::make_unique<FEValues<2, 3>>(
+              mapping, dof_handler.get_fe(), QGauss<2>(order), far_flags));
+        for (unsigned int r = 0; r < far_orders.size(); ++r)
+          {
+            far_values[r]->reinit(cells[c].cell);
+            compute_far_rule(scratch, cells[c], *far_values[r], r);
+          }
+      }
+}
+
+
+void
+SurfacePotentialEvaluator::compute_far_rule(Scratch           &scratch,
+                                            CellData          &data,
+                                            FEValues<2, 3>    &values,
+                                            const unsigned int r) const
+{
+  const unsigned int dofs_per_cell = values.dofs_per_cell;
+  data.far_rules[r].resize(values.n_quadrature_points);
+  for (const unsigned int q : values.quadrature_point_indices())
+    {
+      Source &s = data.far_rules[r][q];
+      s.point   = values.quadrature_point(q);
+      s.normal  = values.normal_vector(q);
+      s.weight  = values.JxW(q);
+      if (densities.flux_coefficients != nullptr)
+        {
+          s.flux = 0.0;
+          for (unsigned int k = 0; k < dofs_per_cell; ++k)
+            s.flux += data.flux_local[k] * values.shape_value(k, q);
+        }
+      else
+        {
+          on_cell(*densities.flux_gradient, data.cell)
+            .vector_value(s.point, scratch.gradient_buffer);
+          s.flux = 0.0;
+          for (unsigned int d = 0; d < 3; ++d)
+            s.flux += scratch.gradient_buffer[d] * s.normal[d];
+        }
+      if (densities.trace_coefficients != nullptr)
+        {
+          s.trace = 0.0;
+          for (unsigned int k = 0; k < dofs_per_cell; ++k)
+            s.trace += data.trace_local[k] * values.shape_value(k, q);
+        }
+      else
+        s.trace = on_cell(*densities.trace_function, data.cell).value(s.point);
+      if (wants_curl)
+        {
+          on_cell(*densities.trace_gradient, data.cell)
+            .vector_value(s.point, scratch.gradient_buffer);
+          Tensor<1, 3> g;
+          for (unsigned int d = 0; d < 3; ++d)
+            g[d] = scratch.gradient_buffer[d];
+          s.curl_density = cross_product_3d(s.normal, g);
+        }
+    }
 }
 
 
@@ -1144,6 +1183,8 @@ SurfacePotentialEvaluator::add_cell(Scratch            &scratch,
                                 gap >= 1.0 * data.diameter  ? 3 :
                                                               4;
       ++scratch.n_far;
+      AssertThrow(!data.far_rules[rule].empty(),
+                  ExcMessage("The cell was not given to prepare()."));
       for (const Source &s : data.far_rules[rule])
         add(x, normal, trace_at_x, s, values);
       return;

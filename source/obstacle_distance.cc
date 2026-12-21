@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 #include "../include/laplace_fmm.h"
 
@@ -58,9 +59,12 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
           const Tensor<1, 3> &n = values.normal_vector(q);
           const double        w = values.JxW(q) / (4 * numbers::PI);
           position_flux += (n * y) * values.JxW(q);
-          sources.push_back(y);
-          charges.push_back(w * flux_values[q]);
-          dipoles.push_back(-w * trace_values[q] * n);
+          if (data.use_fmm)
+            {
+              sources.push_back(y);
+              charges.push_back(w * flux_values[q]);
+              dipoles.push_back(-w * trace_values[q] * n);
+            }
         }
       cell_iterators.push_back(cell);
       centres.push_back(cell->center());
@@ -83,7 +87,8 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
                                                           data.duffy_order,
                                                           data.near_ratio,
                                                           16,
-                                                          kappa);
+                                                          kappa,
+                                                          true);
 
   // Buckets of the cell centres, as wide as the farthest reach of a near
   // list: a near cell of x has its centre in a bucket next to that of x.
@@ -157,6 +162,9 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points,
       // The points of this process, i = rank + k n_ranks, in threads: each
       // point is integrated on its own, so the result does not depend on
       // the threads.
+      std::vector<unsigned int> all_cells(cell_iterators.size());
+      std::iota(all_cells.begin(), all_cells.end(), 0u);
+      evaluator->prepare(all_cells);
       evaluator->set_gradients(gradients != nullptr);
       std::vector<double> gradient(gradients != nullptr ? 3 * n : 0, 0.);
       const unsigned int  n_mine = rank < n ? (n - rank - 1) / n_ranks + 1 : 0;
@@ -222,15 +230,26 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points,
   // The near cells: out the point sums, in the accurate integrals. The
   // points of this process in threads, as in the direct way.
   const unsigned int n_mine = rank < n ? (n - rank - 1) / n_ranks + 1 : 0;
+  std::vector<std::vector<unsigned int>> near_of(n_mine);
+  parallel::apply_to_subranges(
+    0u,
+    n_mine,
+    [&](const unsigned int begin, const unsigned int end) {
+      for (unsigned int k = begin; k < end; ++k)
+        near_of[k] = near_cells(points[rank + k * n_ranks]);
+    },
+    16);
+  for (const auto &near : near_of)
+    evaluator->prepare(near);
   parallel::apply_to_subranges(
     0u,
     n_mine,
     [&](const unsigned int begin, const unsigned int end) {
       for (unsigned int k = begin; k < end; ++k)
         {
-          const unsigned int              i    = rank + k * n_ranks;
-          const Point<3>                 &x    = points[i];
-          const std::vector<unsigned int> near = near_cells(x);
+          const unsigned int               i    = rank + k * n_ranks;
+          const Point<3>                  &x    = points[i];
+          const std::vector<unsigned int> &near = near_of[k];
           double                          sum  = 0;
           Tensor<1, 3>                    sum_gradient;
           for (const unsigned int c : near)

@@ -9,6 +9,8 @@
 
 #include <deal.II/lac/vector.h>
 
+#include "laplace_fmm.h"
+
 using namespace dealii;
 
 /**
@@ -30,11 +32,16 @@ using namespace dealii;
  * discontinuous (FE_DGQ); with a continuous one, it must have no hanging
  * nodes.
  *
- * The matrix is dense: n_dofs^2 doubles, and an assembly that grows with
- * the square of the cells. It is meant for the few thousand cells of a body
- * in contact, outside of the solver of BEMProblem. The assembly and the
- * products are split over the processes, each of which holds the matrix and
- * gets the whole flux. Collective.
+ * Without fmm the matrix is dense: n_dofs^2 doubles on every process, and an
+ * assembly that grows with the square of the cells, for a few thousand cells.
+ * With fmm, the parameters of the expansions but for kappa, it is a
+ * GalerkinFMMOperator: the same integrals on the near pairs, the same rule
+ * by the fast multipole method on the others, and its overlapping patches as
+ * the preconditioner; memory and work grow with the cells. The work is split
+ * over the processes, each of which gets the whole flux. The subdomains of
+ * the cells are changed and put back. Collective.
+ *
+ * iterations, if given, receives those of the conjugate gradients.
  */
 Vector<double>
 screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
@@ -43,6 +50,8 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
                         const double            kappa,
                         const bool              exterior         = false,
                         const unsigned int      quadrature_order = 4,
-                        const MPI_Comm          comm = MPI_COMM_WORLD);
+                        const MPI_Comm          comm = MPI_COMM_WORLD,
+                        const LaplaceFMM::AdditionalData *fmm = nullptr,
+                        unsigned int *iterations              = nullptr);
 
 #endif

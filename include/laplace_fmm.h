@@ -203,13 +203,17 @@ public:
    * potentials with respect to the evaluation point: the set s has the
    * charges[s] and the dipoles[s]. At most four sets. The expansions of the
    * sets and the direct interactions run in the threads of deal.II.
+   *
+   * To save memory the results are only those of the targets marked in
+   * reinit(), in the order of the points, and the sources, when moved in,
+   * are freed once sorted.
    */
   void
   evaluate_combined_sets_with_gradient(
-    const std::vector<std::vector<double>>               &charges,
-    const std::vector<std::vector<dealii::Tensor<1, 3>>> &dipoles,
-    std::vector<std::vector<double>>                     &potentials,
-    std::vector<std::vector<dealii::Tensor<1, 3>>>       &gradients) const;
+    std::vector<std::vector<double>>                charges,
+    std::vector<std::vector<dealii::Tensor<1, 3>>>  dipoles,
+    std::vector<std::vector<double>>               &potentials,
+    std::vector<std::vector<dealii::Tensor<1, 3>>> &gradients) const;
 
   /**
    * The Helmholtz kernel (AdditionalData::wavenumber): the potentials at all
@@ -371,15 +375,18 @@ private:
                              double            *g) const;
 
   /// Direct interaction of k sets of charges and dipoles of the source leaf
-  /// b with the points of the target leaf a, Laplace kernel: sources and
-  /// results, in sorted numbering, hold four arrays of the points per set,
-  /// the charge and the dipole, the potential and the gradient.
+  /// b with the points of the target leaf a, Laplace kernel. Per set the
+  /// sources are four arrays of the sorted points, the charge and the
+  /// dipole; the results four arrays of n_results targets, the potential and
+  /// the gradient, those of a starting at first.
   void
   particle_to_particle_sets_gradient(const unsigned int a,
                                      const unsigned int b,
                                      const unsigned int k,
                                      const double      *sources,
-                                     double            *results) const;
+                                     double            *results,
+                                     const unsigned int n_results,
+                                     const unsigned int first) const;
 
   /// Direct interaction of the charges of the source leaf b with the points
   /// of the target leaf a, potentials u and gradients g (three arrays, one

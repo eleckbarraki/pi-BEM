@@ -9,8 +9,108 @@
 #include <deal.II/lac/full_matrix.h>
 #include <deal.II/lac/diagonal_matrix.h>
 #include <deal.II/lac/solver_cg.h>
+#include <deal.II/lac/trilinos_vector.h>
 
+#include "galerkin_fmm_operator.h"
 #include "galerkin_panel_pair_integrator.h"
+
+namespace
+{
+  // Closer pairs of cells, in diameters, may take the near-singular rules.
+  constexpr double near_distance_ratio = 0.5;
+
+  // The same equation with a GalerkinFMMOperator. The moments are those of
+  // the trace, sigma the orientation.
+  Vector<double>
+  flux_by_fmm(const Mapping<2, 3>                  &mapping,
+              const DoFHandler<2, 3>               &dof_handler,
+              const Function<3>                    &trace,
+              const GalerkinPanelPairIntegrator<3> &integrator,
+              const unsigned int                    quadrature_order,
+              const LaplaceFMM::AdditionalData     &fmm,
+              const double                          sigma,
+              const Vector<double>                 &moments,
+              const MPI_Comm                        comm,
+              unsigned int                         *iterations)
+  {
+    const unsigned int rank  = Utilities::MPI::this_mpi_process(comm),
+                       ranks = Utilities::MPI::n_mpi_processes(comm);
+    const unsigned int n     = dof_handler.n_dofs();
+    const unsigned int n_cells =
+      dof_handler.get_triangulation().n_active_cells();
+
+    // Consecutive cells to each process, by subdomains that are put back
+    // afterwards; an unknown belongs to the process of its first cell.
+    std::vector<types::subdomain_id>     subdomains;
+    IndexSet                             owned(n);
+    std::vector<bool>                    seen(n, false);
+    std::vector<types::global_dof_index> indices(
+      dof_handler.get_fe().n_dofs_per_cell());
+    for (const auto &cell : dof_handler.active_cell_iterators())
+      {
+        const unsigned int process =
+          std::size_t(cell->active_cell_index()) * ranks / n_cells;
+        subdomains.push_back(cell->subdomain_id());
+        cell->set_subdomain_id(process);
+        cell->get_dof_indices(indices);
+        for (const auto i : indices)
+          if (!seen[i])
+            {
+              seen[i] = true;
+              if (process == rank)
+                owned.add_index(i);
+            }
+      }
+    owned.compress();
+
+    AffineConstraints<double> constraints;
+    constraints.close();
+    GalerkinFMMOperator::AdditionalData data;
+    data.quadrature_order    = quadrature_order;
+    data.near_distance_ratio = near_distance_ratio;
+    data.fmm                 = fmm;
+    GalerkinFMMOperator::RightHandSideData rhs_data;
+    rhs_data.dirichlet  = &trace;
+    rhs_data.regularize = false;
+    GalerkinFMMOperator single_layer(comm);
+    single_layer.reinit(dof_handler,
+                        mapping,
+                        constraints,
+                        integrator,
+                        owned,
+                        data,
+                        rhs_data);
+    for (const auto &cell : dof_handler.active_cell_iterators())
+      cell->set_subdomain_id(subdomains[cell->active_cell_index()]);
+    single_layer.setup_patch_preconditioner();
+
+    // The operator returns -K phi, as the integrator.
+    TrilinosWrappers::MPI::Vector rhs(owned, comm), flux(owned, comm);
+    single_layer.double_layer_rhs(rhs);
+    for (const auto i : owned)
+      rhs(i) = 0.5 * sigma * moments(i) - rhs(i);
+    rhs.compress(VectorOperation::insert);
+
+    struct Patches
+    {
+      const GalerkinFMMOperator &single_layer;
+      void
+      vmult(TrilinosWrappers::MPI::Vector       &dst,
+            const TrilinosWrappers::MPI::Vector &src) const
+      {
+        single_layer.apply_patch_preconditioner(dst, src);
+      }
+    };
+    // Beyond the truncation of the expansions, 1e-8 at best.
+    SolverControl                           control(1000, 1e-9 * rhs.l2_norm());
+    SolverCG<TrilinosWrappers::MPI::Vector> solver(control);
+    solver.solve(single_layer, flux, rhs, Patches{single_layer});
+    if (iterations != nullptr)
+      *iterations = control.last_step();
+    return Vector<double>(flux);
+  }
+} // namespace
+
 
 Vector<double>
 screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
@@ -19,7 +119,9 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
                         const double            kappa,
                         const bool              exterior,
                         const unsigned int      quadrature_order,
-                        const MPI_Comm          comm)
+                        const MPI_Comm          comm,
+                        const LaplaceFMM::AdditionalData *fmm,
+                        unsigned int                     *iterations)
 {
   AssertThrow(kappa > 0,
               ExcMessage("The exterior and the interior field need the "
@@ -55,11 +157,32 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
 
   // The parameters of the singular and near rules of BEMProblem.
   GalerkinPanelPairIntegrator<3> integrator(
-    mapping, fe, GalerkinSingularQuadrature::sauter_schwab, 7, 4, 0.5, 3, 6);
+    mapping,
+    fe,
+    GalerkinSingularQuadrature::sauter_schwab,
+    7,
+    4,
+    near_distance_ratio,
+    3,
+    6);
   integrator.set_screening(kappa);
   integrator.set_light_geometry(true);
   AffineConstraints<double> constraints;
   constraints.close();
+
+  const unsigned int rank  = Utilities::MPI::this_mpi_process(comm),
+                     ranks = Utilities::MPI::n_mpi_processes(comm);
+  if (fmm != nullptr)
+    return flux_by_fmm(mapping,
+                       dof_handler,
+                       trace,
+                       integrator,
+                       quadrature_order,
+                       *fmm,
+                       sigma,
+                       moments,
+                       comm,
+                       iterations);
 
   // The integrator returns -K phi, the sign of the right-hand side in the
   // convention of BEMProblem.
@@ -67,8 +190,6 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
   Vector<double>     minus_double_layer(n);
   // The test cells are dealt out in turn to the processes, by subdomains
   // that are put back afterwards.
-  const unsigned int rank  = Utilities::MPI::this_mpi_process(comm),
-                     ranks = Utilities::MPI::n_mpi_processes(comm);
   std::vector<types::subdomain_id> subdomains;
   for (const auto &cell : dof_handler.active_cell_iterators())
     {
@@ -128,5 +249,7 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
                flux,
                rhs,
                DiagonalMatrix<Vector<double>>(diagonal));
+  if (iterations != nullptr)
+    *iterations = control.last_step();
   return flux;
 }

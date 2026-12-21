@@ -209,11 +209,15 @@ make_block(const double        young,
 }
 
 
-// The distance to B. With computed_flux the screened field outside of it;
-// without, only its closest points.
+// The distance to B. With computed_flux the screened field outside of it, by
+// the multipole method where fmm gives the parameters; without, only its
+// closest points.
 struct Distance
 {
-  Distance(const Body &B, const double kappa, const bool computed_flux)
+  Distance(const Body                       &B,
+           const double                      kappa,
+           const bool                        computed_flux,
+           const LaplaceFMM::AdditionalData *fmm = nullptr)
     : fe(1)
     , dof_handler(B.tria)
   {
@@ -225,9 +229,15 @@ struct Distance
                                      dof_handler,
                                      Functions::ConstantFunction<3>(1.),
                                      kappa,
-                                     true);
+                                     true,
+                                     4,
+                                     MPI_COMM_WORLD,
+                                     fmm);
     ObstacleDistance::AdditionalData data;
     data.exterior = true;
+    data.use_fmm  = fmm != nullptr;
+    if (fmm != nullptr)
+      data.fmm_order = fmm->order;
     distance      = std::make_unique<ObstacleDistance>(
       B.mapping, dof_handler, 2, trace, flux, kappa, MPI_COMM_WORLD, data);
   }

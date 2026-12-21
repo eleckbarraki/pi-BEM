@@ -2224,7 +2224,9 @@ LaplaceFMM::particle_to_particle_sets_gradient(const unsigned int a,
                                                const unsigned int b,
                                                const unsigned int k,
                                                const double      *sources,
-                                               double            *results) const
+                                               double            *results,
+                                               const unsigned int n_results,
+                                               const unsigned int first) const
 {
   const Box         &A = boxes[a];
   const Box         &B = boxes[b];
@@ -2235,7 +2237,8 @@ LaplaceFMM::particle_to_particle_sets_gradient(const unsigned int a,
   for (unsigned int i = A.begin; i < A.target_end; ++i)
     {
       const double xi = x[i], yi = y[i], zi = z[i];
-      unsigned int j = B.begin;
+      const unsigned int target = first + i - A.begin;
+      unsigned int       j      = B.begin;
 #if defined(__AVX2__) && defined(__FMA__)
       const __m256d vx = _mm256_set1_pd(xi), vy = _mm256_set1_pd(yi),
                     vz = _mm256_set1_pd(zi), three = _mm256_set1_pd(3.);
@@ -2298,7 +2301,7 @@ LaplaceFMM::particle_to_particle_sets_gradient(const unsigned int a,
             }
         }
       for (unsigned int c = 0; c < 4 * k; ++c)
-        results[c * n + i] += horizontal_sum(sums[c]);
+        results[c * n_results + target] += horizontal_sum(sums[c]);
 #else
       for (; j < B.end; ++j)
         {
@@ -2315,11 +2318,11 @@ LaplaceFMM::particle_to_particle_sets_gradient(const unsigned int a,
                            dz  = source[3 * n];
               const double m   = cube * (dx * rx + dy * ry + dz * rz);
               const double f   = q * cube + 3 * m * square;
-              double      *sum = results + 4 * s * n + i;
+              double      *sum = results + 4 * s * n_results + target;
               sum[0] += q * inverse + m;
-              sum[n] += dx * cube - f * rx;
-              sum[2 * n] += dy * cube - f * ry;
-              sum[3 * n] += dz * cube - f * rz;
+              sum[n_results] += dx * cube - f * rx;
+              sum[2 * n_results] += dy * cube - f * ry;
+              sum[3 * n_results] += dz * cube - f * rz;
             }
         }
 #endif
@@ -2330,10 +2333,10 @@ LaplaceFMM::particle_to_particle_sets_gradient(const unsigned int a,
 
 void
 LaplaceFMM::evaluate_combined_sets_with_gradient(
-  const std::vector<std::vector<double>>         &charges,
-  const std::vector<std::vector<Tensor<1, 3>>>   &dipoles,
-  std::vector<std::vector<double>>               &potentials,
-  std::vector<std::vector<Tensor<1, 3>>>         &gradients) const
+  std::vector<std::vector<double>>        charges,
+  std::vector<std::vector<Tensor<1, 3>>>  dipoles,
+  std::vector<std::vector<double>>       &potentials,
+  std::vector<std::vector<Tensor<1, 3>>> &gradients) const
 {
   AssertThrow(data.kappa == 0. && data.wavenumber == 0.,
               ExcMessage("Gradients of combined sets are implemented for the "
@@ -2346,8 +2349,26 @@ LaplaceFMM::evaluate_combined_sets_with_gradient(
     AssertThrow(charges[s].size() == n && dipoles[s].size() == n,
                 ExcMessage("One charge and one dipole per point."));
 
-  // Sources and results by set, component and sorted point.
-  std::vector<double> sources(4 * k * n), results(4 * k * n, 0.);
+  // The targets in the sorted order, leaf after leaf: the first of each leaf
+  // and, for each one, its position among the targets of the user.
+  std::vector<unsigned int> first_target(boxes.size(), 0), number(n, 0),
+    targets;
+  unsigned int nt = 0;
+  for (unsigned int i = 0; i < n; ++i)
+    if (target_flags.empty() || target_flags[i])
+      number[i] = nt++;
+  targets.reserve(nt);
+  for (unsigned int b = 0; b < boxes.size(); ++b)
+    if (boxes[b].is_leaf())
+      {
+        first_target[b] = targets.size();
+        for (unsigned int i = boxes[b].begin; i < boxes[b].target_end; ++i)
+          targets.push_back(number[permutation[i]]);
+      }
+
+  // The sources by set, component and sorted point, the results by set,
+  // component and sorted target.
+  std::vector<double> sources(4 * k * n), results(4 * std::size_t(k) * nt, 0.);
   const auto          each_set = [&](const auto &work) {
     parallel::apply_to_subranges(
       0u,
@@ -2359,7 +2380,17 @@ LaplaceFMM::evaluate_combined_sets_with_gradient(
       1);
   };
   const std::array<double, 6>           times_before = phase_time;
-  std::vector<std::vector<LE::complex>> M(k), L(k);
+  std::vector<std::vector<LE::complex>> M(k);
+  // Zero pages, touched only for the boxes of this process.
+  using Buffer = std::unique_ptr<LE::complex[], void (*)(void *)>;
+  std::vector<Buffer> L;
+  for (unsigned int s = 0; s < k; ++s)
+    {
+      L.emplace_back(static_cast<LE::complex *>(
+                       std::calloc(boxes.size() * nc, sizeof(LE::complex))),
+                     std::free);
+      AssertThrow(L.back() != nullptr, ExcMessage("Out of memory."));
+    }
 
   auto start = std::chrono::steady_clock::now();
   each_set([&](const unsigned int s) {
@@ -2370,6 +2401,8 @@ LaplaceFMM::evaluate_combined_sets_with_gradient(
         for (unsigned int c = 0; c < 3; ++c)
           source[(c + 1) * n + i] = dipoles[s][permutation[i]][c];
       }
+    std::vector<double>().swap(charges[s]);
+    std::vector<Tensor<1, 3>>().swap(dipoles[s]);
     M[s].assign(boxes.size() * nc, 0.);
     LE::Workspace w(p);
     for (const unsigned int leaf : my_leaves)
@@ -2406,19 +2439,19 @@ LaplaceFMM::evaluate_combined_sets_with_gradient(
 
   start = std::chrono::steady_clock::now();
   each_set([&](const unsigned int s) {
-    L[s].assign(boxes.size() * nc, 0.);
     real_multipoles(M[s].data(), 1);
     multipole_to_local(reinterpret_cast<const double *>(M[s].data()),
-                       reinterpret_cast<double *>(L[s].data()),
+                       reinterpret_cast<double *>(L[s].get()),
                        1);
-    complex_locals(L[s].data(), 1);
+    complex_locals(L[s].get(), 1);
+    std::vector<LE::complex>().swap(M[s]);
   });
   phase_time[2] += seconds_since(start);
 
   start = std::chrono::steady_clock::now();
   each_set([&](const unsigned int s) {
     LE::Workspace w(p);
-    double *const result = &results[4 * s * n];
+    double *const result = results.data() + 4 * std::size_t(s) * nt;
     for (const unsigned int b : my_target_boxes)
       if (boxes[b].parent != invalid)
         {
@@ -2434,13 +2467,15 @@ LaplaceFMM::evaluate_combined_sets_with_gradient(
         for (unsigned int i = box.begin; i < box.target_end; ++i)
           {
             const Tensor<1, 3> offset = sorted_points[i] - box.center;
-            result[i] = LE::evaluate_local(w, &L[s][leaf * nc], offset);
+            const unsigned int target = first_target[leaf] + i - box.begin;
+            result[target] = LE::evaluate_local(w, &L[s][leaf * nc], offset);
             const Tensor<1, 3> g =
               LE::evaluate_local_gradient(w, &L[s][leaf * nc], offset);
             for (unsigned int c = 0; c < 3; ++c)
-              result[(c + 1) * n + i] = g[c];
+              result[(c + 1) * nt + target] = g[c];
           }
       }
+    L[s].reset();
   });
   phase_time[3] += seconds_since(start);
 
@@ -2459,8 +2494,13 @@ LaplaceFMM::evaluate_combined_sets_with_gradient(
     n_groups,
     [&](const unsigned int begin, const unsigned int end) {
       for (unsigned int i = groups[begin]; i < groups[end]; ++i)
-        particle_to_particle_sets_gradient(
-          pairs[i].first, pairs[i].second, k, sources.data(), results.data());
+        particle_to_particle_sets_gradient(pairs[i].first,
+                                           pairs[i].second,
+                                           k,
+                                           sources.data(),
+                                           results.data(),
+                                           nt,
+                                           first_target[pairs[i].first]);
     },
     4);
   phase_time[4] += seconds_since(start);
@@ -2468,15 +2508,15 @@ LaplaceFMM::evaluate_combined_sets_with_gradient(
   start = std::chrono::steady_clock::now();
   if (n_mpi_processes > 1)
     sum_over_processes(results, mpi_communicator);
-  potentials.assign(k, std::vector<double>(n));
-  gradients.assign(k, std::vector<Tensor<1, 3>>(n));
+  potentials.assign(k, std::vector<double>(nt));
+  gradients.assign(k, std::vector<Tensor<1, 3>>(nt));
   for (unsigned int s = 0; s < k; ++s)
-    for (unsigned int i = 0; i < n; ++i)
+    for (unsigned int i = 0; i < nt; ++i)
       {
-        const double *result          = &results[4 * s * n + i];
-        potentials[s][permutation[i]] = result[0];
+        const double *result      = &results[4 * std::size_t(s) * nt + i];
+        potentials[s][targets[i]] = result[0];
         for (unsigned int c = 0; c < 3; ++c)
-          gradients[s][permutation[i]][c] = result[(c + 1) * n];
+          gradients[s][targets[i]][c] = result[(c + 1) * nt];
       }
   phase_time[5] += seconds_since(start);
   ++n_evaluations;
