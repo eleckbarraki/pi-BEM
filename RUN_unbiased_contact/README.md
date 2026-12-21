@@ -2,7 +2,7 @@
 
 Frictionless contact between an elastic block and a rigid sphere. The gap between the bodies is estimated from the normal derivative `dphi_dn` of the solution of the screened Poisson equation on the two surfaces.
 
-The screened Poisson equation is solved only once, with the bodies at their initial position. For every imposed indentation, the gaps used for contact detection are the estimated gaps of this solve, less the approach of the sphere. This is the same test as [`RUN_master_slave_contact`](../RUN_master_slave_contact), so that the two ways of computing the gap can be compared. The version in which the block is deformed and the problem is solved again for every indentation is [`RUN_self_contact_cycle`](../RUN_self_contact_cycle).
+The screened Poisson equation is solved only once, with the bodies at their initial position. For every imposed indentation, the gaps used for contact detection are the estimated gaps of this solve, less the approach of the sphere. This is the same test as [`RUN_master_slave_contact`](../RUN_master_slave_contact), so that the two ways of computing the gap can be compared. The block can also be deformed and the problem solved again for every indentation, with `Deformed configuration = true` ([`parameters_bem_3.prm`, line 197](parameters_bem_3.prm#L197)).
 
 The elastic deformation of the block is computed with the Boussinesq solution of an elastic half-space.
 
@@ -33,7 +33,14 @@ From the normal derivative dphi_dn we compute on every node of the mesh an estim
 
     g_est = (2 / kappa) artanh(dphi_dn / kappa).
 
-The other methods, `linear_extrapolation` and `curvature_correction`, are described in the README of [`RUN_self_contact_cycle`](../RUN_self_contact_cycle/README.md#estimated-distance).
+The other methods are:
+- `linear_extrapolation`: a second solve with the sphere moved back by 0.1 / kappa; the line through the two values of `dphi_dn` is extrapolated to zero. This is the distance along the motion, and costs one more solve.
+- `curvature_correction`: the same formula corrected for the curvature of the cell (`GapModel`, [`gap_model.h`](../include/gap_model.h)):
+
+      g_est = g_0 - cell_curv * ( cosh(kappa g_0)
+          - kappa g_0 / sinh(kappa g_0) )
+          / (2 kappa^2) ,
+  where `g_0` is the 1d distance approximation and `cell_curv` is the curvature of the cell considered.
 
 ## What the run does
 
@@ -78,7 +85,7 @@ Results with the parameters of this folder (errors against Hertz):
 
 The contact radius is computed from the area of the cells with a positive pressure, so it grows by one ring of cells at a time: this is why its error jumps from one indentation to the next.
 
-`plot_pressure_profile.py` reads `result_contact_detection_<k>.vtu` for the indentations 0.0025, 0.0125 and 0.025 and writes `pressure_profile.png`: the pressure along the x axis through the centre of the contact area, against Hertz's profile p0 sqrt(1 - r^2 / a^2) along the same line. The profile is made of the cells of the top face of the block crossed by this line, each drawn at the x of its centre; the pressure of a cell is the mean of the pressures of its vertices.
+`plot_pressure_profile.py` reads `result_contact_detection_<k>.csv` for the indentations 0.0025, 0.0125 and 0.025, and `meshResult.inp` for the size of the cells, and writes `pressure_profile.png`: the pressure along the x axis through the centre of the contact area, against Hertz's profile p0 sqrt(1 - r^2 / a^2) along the same line. The profile is made of the cells of the top face of the block crossed by this line, each drawn at the x of its centre; the pressure of a cell is the mean of the pressures of its vertices.
 
 ## How to run
 
@@ -99,7 +106,7 @@ The script compiles the code, copies the executable here, runs it on 8 processor
 ## Other possible tests
 
 - **Deformed configuration = true**
-  ([line 197](parameters_bem_3.prm#L197)): for every indentation the block is deformed and the problem is solved again; this is the test of [`RUN_self_contact_cycle`](../RUN_self_contact_cycle).
+  ([line 197](parameters_bem_3.prm#L197)): for every indentation the mesh is refined with the gaps of the previous solve, the block is deformed by the Boussinesq displacement of the current pressure, the sphere is placed at the approach less the `Deformed safety gap` ([line 199](parameters_bem_3.prm#L199)), the problem is solved again, and Signorini is solved on the new estimated gaps. The mesh grows with the indentations, and the run takes about 20 minutes.
 - **Gap refinement ratio**
   ([line 185](parameters_bem_3.prm#L185)): a smaller ratio gives smaller cells and a better estimate of the gaps, but a larger mesh. With ratio 3 the mesh has 977 cells and the run takes about 3 minutes; the errors are up to +1.6 % on the force and +1.7 to +2.8 % on the peak pressure, and the contact radius jumps between -5.4 % and +8.0 %.
 - **Gap estimate**
@@ -108,4 +115,14 @@ The script compiles the code, copies the executable here, runs it on 8 processor
   ([line 20](parameters_bem_3.prm#L20)): the screening parameter sets the length scale 1 / kappa of the gap estimate. A larger kappa makes `dphi_dn` change more with small gaps, so the estimate is more sensitive to them; but cells farther than 1 / kappa are taken never to touch, so the gaps are seen over a shorter range.
 - **Forces**
   ([line 192](parameters_bem_3.prm#L192)): it's possible to impose forces instead of indentations; the approach related to the imposed force is found by bisection.
-- **Quasi-singular quadrature, collocation or Galerkin, solver settings**: as in the README of [`RUN_self_contact_cycle`](../RUN_self_contact_cycle/README.md#other-possible-tests).
+- **Quasi-singular quadrature**
+  ([lines 35-46](parameters_bem_3.prm#L35-L46)): the integrals over cells close to the collocation node can be computed with different rules. For collocation, `Quasi singular quadrature type` is `telles`, `sinh` or
+  `subdivision`. For Galerkin there are `pair_subdivision`, `telles_telles` and `sinh_sinh`, with their own distance ratio, depth and order.
+- **Collocation or Galerkin**
+  ([line 21](parameters_bem_3.prm#L21)): `Boundary integral formulation` chooses the collocation or the Galerkin formulation of the boundary integral equation.
+- **Solver settings**:
+  `Solution method` ([line 22](parameters_bem_3.prm#L22)) assembles the dense matrices (`Direct`) or uses the fast multipole method (`FMA`, with the parameters of `subsection BEMFMA<3>`, [lines 3-14](parameters_bem_3.prm#L3-L14));
+
+  `Linear solver` and `Preconditioner` ([lines 23-24](parameters_bem_3.prm#L23-L24)) choose the iterative or direct solver and its preconditioner;
+
+  `subsection Solver` ([lines 58-64](parameters_bem_3.prm#L58-L64)) sets the tolerance and the maximum number of iterations.
