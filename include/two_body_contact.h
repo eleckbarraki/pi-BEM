@@ -10,6 +10,7 @@
 
 #include <deal.II/lac/full_matrix.h>
 
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -64,7 +65,9 @@ using namespace dealii;
  *
  *   p_(k+1) = the contact with C_0 and the gaps h + n . t + (C - C_0) p_k,
  *
- * a few steps, since C - C_0 is smooth. C_0 is dense, on process 0 only.
+ * a few steps, since C - C_0 is smooth. C_0 is not formed either: point
+ * loads by the multipole method, with a sparse matrix for the near cells.
+ * Memory and time then grow in proportion to the cells.
  *
  * The search of the candidates, the transfer, the compliances and the
  * solutions of the bodies are split over the processes of the
@@ -200,9 +203,14 @@ private:
   void
   assemble_compliances(const Body &A, const Body &B);
 
-  /// C_0 of the iterations, on process 0.
+  /// The sparse part of C_0 and its multipole method.
   void
   assemble_half_space_compliance(const Body &A, const Body &B);
+
+  /// The product with C_0.
+  void
+  apply_half_space_compliance(std::vector<double>       &gap,
+                              const std::vector<double> &pressure) const;
 
   Solution
   solve_iteratively(const std::vector<double> &gap0) const;
@@ -220,7 +228,14 @@ private:
   double                    cell_ratio = 0;
   Rows                      W, P;
   bool                      iterative;
-  FullMatrix<double>        C_A, C_B, C_0;
+  FullMatrix<double>        C_A, C_B;
+
+  /// C_0: the loads p_j times these, at the centres of the cells, through
+  /// their potential, the differences of the near cells in the rows of this
+  /// process, and the diagonal.
+  std::unique_ptr<LaplaceFMM> fmm;
+  std::vector<double>         point_loads, diagonal;
+  Rows                        near_rows;
 };
 
 #endif

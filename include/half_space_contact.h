@@ -112,4 +112,21 @@ solve_signorini(
   const bool                                               symmetric,
   const std::vector<bool>                                 &start = {});
 
+/**
+ * The same without the matrix: product(y, x) gives y = C x, and the active
+ * pressures come from GMRES, preconditioned by the diagonal of C, to a
+ * relative residual tolerance, starting from the given pressures and the
+ * cells where they are positive. With a product over several processes the
+ * call is collective.
+ */
+HalfSpaceContact::Solution
+solve_signorini(
+  const std::function<void(std::vector<double> &, const std::vector<double> &)>
+                            &product,
+  const std::vector<double> &diagonal,
+  const std::vector<double> &gap0,
+  const std::vector<double> &area,
+  const std::vector<double> &initial_pressure,
+  const double               tolerance);
+
 #endif

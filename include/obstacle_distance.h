@@ -126,6 +126,10 @@ public:
   SurfacePotentialEvaluator::ClosestPoint
   closest_point(const Point<3> &x) const;
 
+  /// The same on one cell of the mesh, given by its active index.
+  SurfacePotentialEvaluator::ClosestPoint
+  closest_point(const Point<3> &x, const unsigned int cell) const;
+
   /// The number of cells of the obstacle mesh.
   unsigned int
   n_cells() const

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <tuple>
 
 #include "../include/cellwise_function.h"
 #include "../include/tensor_map_kernel.h"
@@ -838,6 +839,22 @@ SurfacePotentialEvaluator::closest_point(const Point<3> &x) const
   result.cell   = cells[closest].cell->active_cell_index();
   result.point  = g.point;
   result.normal = g.normal;
+  return result;
+}
+
+
+SurfacePotentialEvaluator::ClosestPoint
+SurfacePotentialEvaluator::closest_point(const Point<3>    &x,
+                                         const unsigned int cell) const
+{
+  Scratch        &scratch = thread_scratch();
+  const CellData &data    = cells[cell_position[cell]];
+  ClosestPoint    result;
+  std::tie(result.reference, result.distance) = closest_point(scratch, data, x);
+  const Geometry g = geometry(scratch, data, result.reference, false);
+  result.cell      = cell;
+  result.point     = g.point;
+  result.normal    = g.normal;
   return result;
 }
 

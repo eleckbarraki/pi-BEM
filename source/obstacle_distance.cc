@@ -361,3 +361,12 @@ ObstacleDistance::closest_point(const Point<3> &x) const
   result.normal *= -sigma;
   return result;
 }
+
+
+SurfacePotentialEvaluator::ClosestPoint
+ObstacleDistance::closest_point(const Point<3> &x, const unsigned int cell) const
+{
+  auto result = evaluator->closest_point(x, cell);
+  result.normal *= -sigma;
+  return result;
+}

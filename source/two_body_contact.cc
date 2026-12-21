@@ -545,8 +545,11 @@ TwoBodyContact::assemble_transfer(const Body             &A,
     [&](const unsigned int begin, const unsigned int end) {
       for (unsigned int k = begin; k < end; ++k)
         {
-          const auto closest = distance_to_B.closest_point(points[k]);
-          feet[k]            = closest.point;
+          const auto closest =
+            cell_of_B[k] == unknown ?
+              distance_to_B.closest_point(points[k]) :
+              distance_to_B.closest_point(points[k], cell_of_B[k]);
+          feet[k] = closest.point;
           if (cell_of_B[k] == unknown)
             cell_of_B[k] = closest.cell;
         }
@@ -690,9 +693,21 @@ TwoBodyContact::assemble_half_space_compliance(const Body &A, const Body &B)
   const double c_A = A.kelvin.half_space_compliance(),
                c_B = B.kelvin.half_space_compliance();
 
-  const unsigned int  N    = cells_A.size();
-  const auto          mine = my_range(N, comm);
-  std::vector<double> rows(std::size_t(mine.second - mine.first) * N);
+  // Far cells are point loads, for both bodies.
+  const unsigned int    N = cells_A.size();
+  std::vector<Point<3>> centres;
+  point_loads.clear();
+  for (unsigned int i = 0; i < N; ++i)
+    {
+      centres.push_back(A.kelvin.centre(cells_A[i]));
+      point_loads.push_back((c_A + c_B) * area[i]);
+    }
+  fmm = std::make_unique<LaplaceFMM>(comm);
+  fmm->reinit(centres, LaplaceFMM::AdditionalData());
+
+  near_rows.assign(N, {});
+  diagonal.assign(N, 0.);
+  const auto mine = my_range(N, comm);
   parallel::apply_to_subranges(
     mine.first,
     mine.second,
@@ -700,57 +715,43 @@ TwoBodyContact::assemble_half_space_compliance(const Body &A, const Body &B)
       for (unsigned int i = begin; i < end; ++i)
         for (unsigned int j = 0; j < N; ++j)
           {
-            const Point<3> &x        = A.kelvin.centre(cells_A[i]),
-                           &y        = A.kelvin.centre(cells_A[j]);
-            double          c        = c_A * integral_A(x, cells_A[j]);
-            const double    distance = x.distance(y);
+            const double distance = centres[i].distance(centres[j]);
             if (distance > 4 * (std::sqrt(area[i]) + std::sqrt(area[j])))
-              c += c_B * area[j] / distance;
+              continue;
+            double c = c_A * integral_A(centres[i], cells_A[j]);
+            for (const auto &[l, w] : P[i])
+              for (const auto &[m, v] : W[j])
+                c += c_B * w / area[i] * v / B.kelvin.area(m) *
+                     integral_B(B.kelvin.centre(l), m);
+            if (i == j)
+              diagonal[i] = c;
             else
-              for (const auto &[l, w] : P[i])
-                for (const auto &[m, v] : W[j])
-                  c += c_B * w / area[i] * v / B.kelvin.area(m) *
-                       integral_B(B.kelvin.centre(l), m);
-            rows[std::size_t(i - mine.first) * N + j] = c;
+              c -= point_loads[j] / distance;
+            near_rows[i].emplace_back(j, c);
           }
     },
     4);
+  Utilities::MPI::sum(diagonal, comm, diagonal);
+}
 
-  // By rows on process 0.
-  const unsigned int rank  = Utilities::MPI::this_mpi_process(comm),
-                     ranks = Utilities::MPI::n_mpi_processes(comm);
-  const std::vector<unsigned int> first =
-    Utilities::MPI::all_gather(comm, mine.first);
-  if (rank == 0)
-    {
-      C_0.reinit(N, N);
-      for (unsigned int sender = 0; sender < ranks; ++sender)
-        {
-          const unsigned int begin = first[sender],
-                             end = sender + 1 < ranks ? first[sender + 1] : N;
-          if (begin == end)
-            continue;
-          if (sender > 0)
-            {
-              rows.resize(std::size_t(end - begin) * N);
-              const int ierr = MPI_Recv(rows.data(),
-                                        rows.size(),
-                                        MPI_DOUBLE,
-                                        sender,
-                                        0,
-                                        comm,
-                                        MPI_STATUS_IGNORE);
-              AssertThrowMPI(ierr);
-            }
-          std::copy(rows.begin(), rows.end(), &C_0(begin, 0));
-        }
-    }
-  else if (!rows.empty())
-    {
-      const int ierr =
-        MPI_Send(rows.data(), rows.size(), MPI_DOUBLE, 0, 0, comm);
-      AssertThrowMPI(ierr);
-    }
+
+void
+TwoBodyContact::apply_half_space_compliance(
+  std::vector<double>       &gap,
+  const std::vector<double> &pressure) const
+{
+  const unsigned int  N = cells_A.size();
+  std::vector<double> loads(N), near(N, 0.);
+  for (unsigned int j = 0; j < N; ++j)
+    loads[j] = point_loads[j] * pressure[j];
+  fmm->evaluate(loads, {}, gap);
+  const auto mine = my_range(N, comm);
+  for (unsigned int i = mine.first; i < mine.second; ++i)
+    for (const auto &[j, c] : near_rows[i])
+      near[i] += c * pressure[j];
+  Utilities::MPI::sum(near, comm, near);
+  for (unsigned int i = 0; i < N; ++i)
+    gap[i] += near[i];
 }
 
 
@@ -758,57 +759,33 @@ TwoBodyContact::Solution
 TwoBodyContact::solve_iteratively(const std::vector<double> &gap0) const
 {
   const unsigned int        N = cells_A.size();
-  const bool                root = Utilities::MPI::this_mpi_process(comm) == 0;
   Solution                  solution;
   std::vector<Tensor<1, 3>> u_A(kelvin_A.n_cells()), u_B(kelvin_B.n_cells());
-  std::vector<double>       pressure(N, 0.), exact(N, 0.), result(2 * N + 7);
-  std::vector<bool>         start;
+  std::vector<double>       pressure(N, 0.), exact(N, 0.), approximate(N, 0.);
   for (unsigned int step = 1; step <= 50; ++step)
     {
-      // The contact with C_0; the exact part C p of the last pressures.
-      std::fill(result.begin(), result.end(), 0.);
-      if (root)
-        {
-          std::vector<double> gap = gap0;
-          for (unsigned int i = 0; i < N; ++i)
-            {
-              gap[i] += exact[i];
-              for (unsigned int j = 0; j < N; ++j)
-                gap[i] -= C_0(i, j) * pressure[j];
-            }
-          const auto s = solve_signorini(
-            [&](const unsigned int i, const unsigned int j) {
-              return C_0(i, j);
-            },
-            gap,
-            area,
-            false,
-            start);
-          std::copy(s.pressure.begin(), s.pressure.end(), result.begin());
-          std::copy(s.gap.begin(), s.gap.end(), result.begin() + N);
-          result[2 * N]     = s.force;
-          result[2 * N + 1] = s.contact_area;
-          result[2 * N + 2] = s.peak_pressure;
-          result[2 * N + 3] = s.active_cells;
-          result[2 * N + 4] = s.converged;
-        }
-      Utilities::MPI::sum(result, comm, result);
-      AssertThrow(result[2 * N + 4] == 1, ExcMessage("No active set found."));
-      solution.pressure.assign(result.begin(), result.begin() + N);
-      solution.gap.assign(result.begin() + N, result.begin() + 2 * N);
-      solution.force         = result[2 * N];
-      solution.contact_area  = result[2 * N + 1];
-      solution.peak_pressure = result[2 * N + 2];
-      solution.active_cells  = static_cast<unsigned int>(result[2 * N + 3]);
-      solution.iterations    = step;
+      // The contact with C_0, corrected by (C - C_0) p of the last pressures.
+      std::vector<double> gap = gap0;
+      for (unsigned int i = 0; i < N; ++i)
+        gap[i] += exact[i] - approximate[i];
+      static_cast<HalfSpaceContact::Solution &>(solution) = solve_signorini(
+        [&](std::vector<double> &y, const std::vector<double> &x) {
+          apply_half_space_compliance(y, x);
+        },
+        diagonal,
+        gap,
+        area,
+        pressure,
+        1e-2 * tolerance);
+      AssertThrow(solution.converged, ExcMessage("No active set found."));
+      solution.converged  = false;
+      solution.iterations = step;
 
       double change = 0, norm = 0;
-      start.assign(N, false);
       for (unsigned int i = 0; i < N; ++i)
         {
           change += area[i] * std::pow(solution.pressure[i] - pressure[i], 2);
           norm += area[i] * std::pow(solution.pressure[i], 2);
-          start[i] = solution.pressure[i] > 0;
         }
       pressure = solution.pressure;
       if (std::sqrt(change) <= tolerance * std::sqrt(norm))
@@ -826,6 +803,7 @@ TwoBodyContact::solve_iteratively(const std::vector<double> &gap0) const
           for (const auto &[m, w] : W[j])
             t_B[m] += pressure[j] * w / kelvin_B.area(m) * n[j];
         }
+      apply_half_space_compliance(approximate, pressure);
       u_A = kelvin_A.solve(t_A, u_A);
       u_B = kelvin_B.solve(t_B, u_B);
       for (unsigned int i = 0; i < N; ++i)

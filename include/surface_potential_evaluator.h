@@ -168,6 +168,10 @@ public:
   ClosestPoint
   closest_point(const Point<3> &x) const;
 
+  /// The same on one cell, given by its active index.
+  ClosestPoint
+  closest_point(const Point<3> &x, const unsigned int cell) const;
+
   /// Largest distance between the reconstructed map and FEValues at the
   /// far-field points, relative to the cell diameter.
   double

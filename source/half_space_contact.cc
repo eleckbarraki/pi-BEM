@@ -4,6 +4,7 @@
 #include <deal.II/base/numbers.h>
 
 #include <deal.II/lac/lapack_full_matrix.h>
+#include <deal.II/lac/solver_gmres.h>
 #include <deal.II/lac/vector.h>
 
 #include <algorithm>
@@ -94,6 +95,26 @@ HalfSpaceContact::solve(const std::vector<double> &gap0) const
 }
 
 
+namespace
+{
+  // The force, the area, the peak and the number of the active cells.
+  void
+  add_totals(HalfSpaceContact::Solution &solution,
+             const std::vector<double>  &area)
+  {
+    for (unsigned int i = 0; i < area.size(); ++i)
+      if (solution.pressure[i] > 0)
+        {
+          solution.force += solution.pressure[i] * area[i];
+          solution.contact_area += area[i];
+          solution.peak_pressure =
+            std::max(solution.peak_pressure, solution.pressure[i]);
+          ++solution.active_cells;
+        }
+  }
+} // namespace
+
+
 HalfSpaceContact::Solution
 solve_signorini(
   const std::function<double(unsigned int, unsigned int)> &coefficient,
@@ -179,14 +200,119 @@ solve_signorini(
         }
     }
 
+  add_totals(solution, area);
+  return solution;
+}
+
+
+HalfSpaceContact::Solution
+solve_signorini(
+  const std::function<void(std::vector<double> &, const std::vector<double> &)>
+                            &product,
+  const std::vector<double> &diagonal,
+  const std::vector<double> &gap0,
+  const std::vector<double> &area,
+  const std::vector<double> &initial_pressure,
+  const double               tolerance)
+{
+  const unsigned int N = gap0.size();
+  AssertThrow(area.size() == N && diagonal.size() == N &&
+                initial_pressure.size() == N,
+              ExcMessage("One value per cell."));
+  HalfSpaceContact::Solution solution;
+  solution.pressure = initial_pressure;
+  solution.gap      = gap0;
+
+  std::vector<bool> active(N);
+  double            scale = 0;
+  bool              any   = false;
   for (unsigned int i = 0; i < N; ++i)
-    if (solution.pressure[i] > 0)
+    {
+      active[i] = initial_pressure[i] > 0;
+      any       = any || active[i];
+      scale     = std::max(scale, -gap0[i]);
+    }
+  if (!any)
+    for (unsigned int i = 0; i < N; ++i)
+      active[i] = gap0[i] < 0;
+
+  std::vector<double> x(N), y(N);
+  for (unsigned int iteration = 1; iteration <= 200; ++iteration)
+    {
+      solution.iterations = iteration;
+      std::vector<unsigned int> set;
+      for (unsigned int i = 0; i < N; ++i)
+        if (active[i])
+          set.push_back(i);
+      const unsigned int m = set.size();
+
+      struct Operator
       {
-        solution.force += solution.pressure[i] * area[i];
-        solution.contact_area += area[i];
-        solution.peak_pressure =
-          std::max(solution.peak_pressure, solution.pressure[i]);
-        ++solution.active_cells;
-      }
+        std::function<void(Vector<double> &, const Vector<double> &)> action;
+        void
+        vmult(Vector<double> &dst, const Vector<double> &src) const
+        {
+          action(dst, src);
+        }
+      } matrix, preconditioner;
+      matrix.action = [&](Vector<double> &dst, const Vector<double> &src) {
+        std::fill(x.begin(), x.end(), 0.);
+        for (unsigned int a = 0; a < m; ++a)
+          x[set[a]] = src(a);
+        product(y, x);
+        for (unsigned int a = 0; a < m; ++a)
+          dst(a) = y[set[a]];
+      };
+      preconditioner.action = [&](Vector<double>       &dst,
+                                  const Vector<double> &src) {
+        for (unsigned int a = 0; a < m; ++a)
+          dst(a) = src(a) / diagonal[set[a]];
+      };
+      Vector<double> rhs(m), pressure(m);
+      for (unsigned int a = 0; a < m; ++a)
+        {
+          rhs(a)      = -gap0[set[a]];
+          pressure(a) = solution.pressure[set[a]];
+        }
+      if (m > 0 && rhs.l2_norm() > 0)
+        {
+          SolverControl control(1000, tolerance * rhs.l2_norm());
+          SolverGMRES<Vector<double>>::AdditionalData data;
+          data.max_basis_size        = 100;
+          data.right_preconditioning = true;
+          SolverGMRES<Vector<double>>(control, data)
+            .solve(matrix, pressure, rhs, preconditioner);
+        }
+      std::fill(solution.pressure.begin(), solution.pressure.end(), 0.);
+      bool changed = false;
+      for (unsigned int a = 0; a < m; ++a)
+        if (pressure(a) < 0)
+          {
+            active[set[a]] = false;
+            changed        = true;
+          }
+        else
+          solution.pressure[set[a]] = pressure(a);
+      if (changed)
+        continue;
+
+      // The gaps, compared with the accuracy of the pressures.
+      product(y, solution.pressure);
+      for (unsigned int i = 0; i < N; ++i)
+        {
+          solution.gap[i] = gap0[i] + y[i];
+          if (!active[i] && solution.gap[i] < -10 * tolerance * scale)
+            {
+              active[i] = true;
+              changed   = true;
+            }
+        }
+      if (!changed)
+        {
+          solution.converged = true;
+          break;
+        }
+    }
+  add_totals(solution, area);
   return solution;
 }
