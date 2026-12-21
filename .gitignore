@@ -33,6 +33,10 @@ __pycache__/
 !/RUN/**/*.py
 !/RUN/**/*.sh
 used_parameters_bem_[23].prm
+# The parameters used by the runs of the two contact folders, kept with their
+# results.
+!/RUN_master_slave_contact/used_parameters_bem_3.prm
+!/RUN_unbiased_contact/used_parameters_bem_3.prm
 !/RUN_REGRESSION/
 /RUN_REGRESSION/*.log
 /RUN_REGRESSION/logs/

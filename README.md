@@ -188,18 +188,27 @@ writes one with the default values:
 mpirun -np 1 bem_fma_3d
 ```
 
-The `RUN*` folders contain the parameter files and the plotting scripts of the
-studies done with the code:
+The `RUN*` folders contain the parameter files and the scripts of the
+studies done with the code. Git keeps four of them:
 
-<!-- TODO: one line for each folder, to be checked. -->
-- `RUN`: contact detection between a sphere and a block.
-- `RUN_contact_detection`: contact detection study and comparison with Hertz.
-- `RUN_sphere`: studies on a single sphere.
-- `RUN_sphere_block_gap`: refinement of the gap between a sphere and a block.
-- `RUN_REGRESSION`: the regression test suite.
+- [`RUN`](RUN): contact detection between a sphere and a block, with the
+  parameter file and the script that runs it.
+- [`RUN_master_slave_contact`](RUN_master_slave_contact): frictionless
+  contact between a rigid sphere and an elastic block, compared with Hertz.
+  The screened Poisson equation is solved once on the block alone, and the
+  gap is the distance d_kappa = -ln(phi) / kappa at the points of the sphere.
+- [`RUN_unbiased_contact`](RUN_unbiased_contact): the same test, with
+  phi = 1 on both bodies. The screened Poisson equation is solved once, the
+  gap of every node is estimated from dphi_dn, and the Signorini problem is
+  solved on the vertices of the block.
+- [`RUN_REGRESSION`](RUN_REGRESSION): the regression test suite.
 
-The outputs of the simulations (`.vtu`, `.csv` and the other generated files)
-are not tracked by git.
+In `RUN` git keeps only the parameter file, the scripts and a CAD file. In
+`RUN_master_slave_contact` and `RUN_unbiased_contact` it also keeps the README
+and the results of the run (logs, tables, `.csv` files and figures), so that
+the plots can be drawn again without running the simulations; the `.vtu`
+files and the executables are not kept. Each of these two folders has a
+README that describes the test, its parameters and its results.
 
 The documentation in [docs](docs) describes the parameters in more detail:
 
