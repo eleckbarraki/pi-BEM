@@ -16,9 +16,12 @@
 // extension along the axis changes nothing in the relation of the two. The
 // flat side on top is held and moves down, instead of the pressure of the
 // paper, until the force per length in the middle is 300. On finer cells the
-// peak goes to 0.8 percent above Hertz's (829 with cells of 0.025): the
-// contact is a quarter of the radius wide, where the circle leaves the
-// parabola of Hertz.
+// pressures do not go to Hertz's, but to those of the plane section by finite
+// elements (benchmarks/cylinder_plane_contact.cc): a peak 1.0 percent and an
+// L2 norm of the difference 3.1 percent off Hertz's, for two reasons of
+// similar size: the contact is a quarter of the radius wide, where the circle
+// leaves the parabola, and the bodies are no half-spaces. With cells of
+// 0.0125 the L2 distance to that reference is 0.3 percent.
 //
 // With "ellipse" as the first argument, not part of the test: section 4.3
 // of the paper, an ellipse of semi-axes 3.3 and 1.65 whose upper half moves
