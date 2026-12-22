@@ -471,6 +471,18 @@ private:
     return std::sqrt(3.) * box.half_side;
   }
 
+  /// Whether the box has screened expansions. Those of a box of many
+  /// screening lengths would exceed the range of the numbers, and no pair of
+  /// such boxes needs them: well separated, it is screened out.
+  bool
+  has_screened_expansions(const Box &box) const
+  {
+    return data.kappa * yukawa_radius(box) <= largest_screened_radius;
+  }
+
+  /// The largest radius of a box with expansions, in screening lengths.
+  static constexpr double largest_screened_radius = 100.;
+
   MPI_Comm     mpi_communicator;
   unsigned int n_mpi_processes, this_mpi_process;
 

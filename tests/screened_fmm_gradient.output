@@ -11,3 +11,9 @@ DEAL::kappa 30.0000, order 6, both: relative error of the potential below 1.0000
 DEAL::kappa 30.0000, order 12, charges: relative error of the potential below 1.00000e-11, of the gradient below 1.00000e-12, potential as evaluate() to 0.00000
 DEAL::kappa 30.0000, order 12, dipoles: relative error of the potential below 0.00000, of the gradient below 0.00000, potential as evaluate() to 0.00000
 DEAL::kappa 30.0000, order 12, both: relative error of the potential below 0.00000, of the gradient below 0.00000, potential as evaluate() to 0.00000
+DEAL::kappa 300.000, order 6, charges: relative error of the potential below 0.00000, of the gradient below 0.00000, potential as evaluate() to 0.00000
+DEAL::kappa 300.000, order 6, dipoles: relative error of the potential below 0.00000, of the gradient below 0.00000, potential as evaluate() to 0.00000
+DEAL::kappa 300.000, order 6, both: relative error of the potential below 0.00000, of the gradient below 0.00000, potential as evaluate() to 0.00000
+DEAL::kappa 300.000, order 12, charges: relative error of the potential below 0.00000, of the gradient below 0.00000, potential as evaluate() to 0.00000
+DEAL::kappa 300.000, order 12, dipoles: relative error of the potential below 0.00000, of the gradient below 0.00000, potential as evaluate() to 0.00000
+DEAL::kappa 300.000, order 12, both: relative error of the potential below 0.00000, of the gradient below 0.00000, potential as evaluate() to 0.00000

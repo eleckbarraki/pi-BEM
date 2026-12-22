@@ -148,7 +148,7 @@ LaplaceFMM::reinit(const std::vector<Point<3>> &points_in,
     {
       // Translations between a parent and its child in each octant, level
       // by level; v is the old centre minus the new one. The normalization
-      // of each level.
+      // of each level. The levels of boxes without expansions keep zeros.
       const unsigned int p     = data.order;
       const unsigned int nc    = YE::n_coefficients(p);
       unsigned int       depth = 0;
@@ -156,13 +156,15 @@ LaplaceFMM::reinit(const std::vector<Point<3>> &points_in,
         depth = std::max(depth, box.level);
       yukawa_m2m.assign((depth + 1) * 8 * nc * nc, 0.);
       yukawa_l2l.assign((depth + 1) * 8 * nc * nc, 0.);
-      yukawa_outgoing_scale.resize((depth + 1) * (p + 1));
-      yukawa_local_scale.resize((depth + 1) * (p + 1));
+      yukawa_outgoing_scale.assign((depth + 1) * (p + 1), 0.);
+      yukawa_local_scale.assign((depth + 1) * (p + 1), 0.);
       const double root_half_side = boxes.empty() ? 1. : boxes[0].half_side;
       for (unsigned int level = 0; level <= depth; ++level)
         {
           const double h   = root_half_side / double(1u << level);
           const double rho = std::sqrt(3.) * h;
+          if (data.kappa * rho > largest_screened_radius)
+            continue;
           YE::bessel_k<double>(p,
                                data.kappa * rho,
                                &yukawa_outgoing_scale[level * (p + 1)]);
@@ -172,7 +174,7 @@ LaplaceFMM::reinit(const std::vector<Point<3>> &points_in,
           for (unsigned int n = 0; n <= p; ++n)
             yukawa_outgoing_scale[level * (p + 1) + n] =
               1. / yukawa_outgoing_scale[level * (p + 1) + n];
-          if (level == 0)
+          if (level == 0 || data.kappa * 2. * rho > largest_screened_radius)
             continue;
           for (unsigned int o = 0; o < 8; ++o)
             {
@@ -441,7 +443,9 @@ LaplaceFMM::traverse(const unsigned int a, const unsigned int b)
       ++n_screened_out;
       return;
     }
-  if (A.radius + B.radius < data.theta * distance)
+  if (A.radius + B.radius < data.theta * distance &&
+      (data.kappa == 0. ||
+       (has_screened_expansions(A) && has_screened_expansions(B))))
     {
       m2l_pairs.emplace_back(a, b);
       return;
@@ -2715,6 +2719,8 @@ LaplaceFMM::far_field_yukawa(const std::vector<double>       &q,
   for (const unsigned int leaf : my_leaves)
     {
       const Box    &box = boxes[leaf];
+      if (!has_screened_expansions(box))
+        continue;
       double *const M   = &yukawa_multipoles[leaf * nc];
       const double  rho = yukawa_radius(box);
       for (unsigned int i = box.begin; i < box.end; ++i)
@@ -2832,6 +2838,8 @@ LaplaceFMM::far_field_yukawa(const std::vector<double>       &q,
   for (const unsigned int leaf : my_leaves)
     {
       const Box   &box = boxes[leaf];
+      if (!has_screened_expansions(box))
+        continue;
       const double rho = yukawa_radius(box);
       for (unsigned int i = box.begin; i < box.target_end; ++i)
         {

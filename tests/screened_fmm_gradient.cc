@@ -14,11 +14,11 @@
 
 // LaplaceFMM::evaluate_with_gradient() for the screened kernel with charges,
 // dipoles and both, against the direct sum of the potentials and of their
-// gradients, at kappa = 3 and 30 and two truncation orders, on points of
-// two nearby spheres with targets off them: the gradients of the local
-// expansions (by a complex step) and of the near interactions (from the
-// derivatives of the kernel). The potentials must also agree with
-// evaluate().
+// gradients, at kappa = 3, 30 and 300 (where the large boxes have no
+// expansions) and two truncation orders, on points of two nearby spheres
+// with targets off them: the gradients of the local expansions (by a complex
+// step) and of the near interactions (from the derivatives of the kernel).
+// The potentials must also agree with evaluate().
 
 #include "laplace_fmm.h"
 
@@ -63,7 +63,7 @@ main(int argc, char **argv)
   for (unsigned int i = m; i < n; ++i)
     targets[i] = true;
 
-  for (const double kappa : {3., 30.})
+  for (const double kappa : {3., 30., 300.})
     for (const unsigned int order : {6u, 12u})
       {
         LaplaceFMM                 fmm(MPI_COMM_WORLD);
