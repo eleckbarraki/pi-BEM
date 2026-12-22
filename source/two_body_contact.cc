@@ -1018,7 +1018,8 @@ TwoBodyContact::vary_pressures(const std::vector<double> &gap0,
         }
       AssertThrow(error < 1e-5 * scale,
                   ExcMessage("The pressures that vary within the cells were "
-                             "not found."));
+                             "not found: refine the contact, or keep them "
+                             "constant where it is not smooth."));
 
       std::vector<bool> next    = active;
       bool              changed = false;

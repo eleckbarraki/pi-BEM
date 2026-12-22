@@ -11,3 +11,7 @@ DEAL::two_body_two_body_obstacle_001.vtu written
 DEAL::sphere_box_flipped_gap002, at most 0 linearisations about the deformed bodies
 DEAL::indentation 0.00200, contact 0.00: travel 0.0220, force 0.000100, radius 0.0473 (Hertz ratio 1.05), peak 0.0232 (Hertz ratio 0.982), 16.0 cells
 DEAL::indentation 0.00400, contact 0.00: travel 0.0240, force 0.000280, radius 0.0649 (Hertz ratio 1.02), peak 0.0331 (Hertz ratio 0.994), 30.0 cells
+DEAL::sphere_on_block, at most 0 linearisations about the deformed bodies, pressures reconstructed
+DEAL::indentation 0.00200, contact 0.00: travel 0.0220, force 9.84e-05, radius 0.0447 (Hertz ratio 0.998), peak 0.0234 (Hertz ratio 0.996), 16.0 cells
+DEAL::indentation 0.00400, contact 0.00: travel 0.0240, force 0.000279, radius 0.0634 (Hertz ratio 1.00), peak 0.0331 (Hertz ratio 0.996), 26.0 cells
+DEAL::two_body_two_body_samples_001.csv written

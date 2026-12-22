@@ -227,6 +227,23 @@ namespace
   }
 
 
+  // The pressures over the parts of the cells in contact.
+  void
+  write_samples(const std::string                         &file,
+                const std::vector<TwoBodyContact::Sample> &samples)
+  {
+    std::ofstream csv(file);
+    csv << "x,y,z,area,pressure\n" << std::setprecision(10);
+    for (const auto &sample : samples)
+      if (sample.pressure > 0)
+        {
+          for (unsigned int d = 0; d < 3; ++d)
+            csv << sample.point[d] << ',';
+          csv << sample.area << ',' << sample.pressure << '\n';
+        }
+  }
+
+
   void
   write_fields(const std::string            &file,
                const Triangulation<2, 3>    &tria,
@@ -348,11 +365,13 @@ Driver<dim>::two_body_contact_study()
                                         mpi_communicator);
       const double bodies_time = timer.wall_time() - mesh_time;
 
+      TwoBodyContact::AdditionalData contact_data;
+      contact_data.reconstruct_pressures = reconstruct_pressures;
       DeformedContact deformed({body, mapping, *kelvin_A},
                                {obstacle, mapping, *kelvin_B},
                                kappa,
                                estimate + 1.2 * largest,
-                               TwoBodyContact::AdditionalData());
+                               contact_data);
       // The linearisation about the undeformed bodies; the first update of
       // deformed replaces it.
       const std::vector<unsigned int> candidates =
@@ -468,6 +487,34 @@ Driver<dim>::two_body_contact_study()
               sizes.push_back(diameters[cells[k]]);
               pressures.back()[cells[k]] = solution.pressure[k];
             }
+          // Of each cell the part in contact, its first moment of the
+          // pressure and its peak.
+          const bool varying = !solution.sample_pressure.empty();
+          std::vector<double>       part(cells.size(), 0.), peaks(part);
+          std::vector<Tensor<1, 3>> moments(cells.size());
+          std::vector<TwoBodyContact::Sample> samples;
+          if (varying)
+            {
+              samples = contact.samples(solution);
+              for (const auto &sample : samples)
+                if (sample.pressure > 0)
+                  {
+                    const unsigned int k = sample.candidate;
+                    part[k] += sample.area;
+                    peaks[k] = std::max(peaks[k], sample.pressure);
+                    moments[k] += sample.pressure * sample.area *
+                                  (sample.point - Point<3>());
+                  }
+            }
+          else
+            for (unsigned int k = 0; k < cells.size(); ++k)
+              if (solution.pressure[k] > 0)
+                {
+                  part[k]    = contact.areas()[k];
+                  peaks[k]   = solution.pressure[k];
+                  moments[k] = solution.pressure[k] * part[k] *
+                               (centres[k] - Point<3>());
+                }
           unsigned int n_contacts = 0;
           const auto   contact_of = separate_contacts(centres,
                                                     sizes,
@@ -493,6 +540,10 @@ Driver<dim>::two_body_contact_study()
                   << solution.active_cells << " cells in contact, too few "
                   << "for this indentation: raise the Contact refinement "
                   << "levels." << std::endl;
+          if (reconstruct_pressures && indentation > 0 && !varying)
+            pcout << "Two-body contact: WARNING, too few cells in contact "
+                  << "to reconstruct the pressures: constant on the cells"
+                  << std::endl;
           for (unsigned int c = 0; c < n_contacts; ++c)
             {
               Tensor<1, 3> force;
@@ -504,11 +555,12 @@ Driver<dim>::two_body_contact_study()
                   {
                     const double p = solution.pressure[k] * contact.areas()[k];
                     force += p * contact.normals()[k];
-                    centre += p * (centres[k] - Point<3>());
+                    centre += moments[k];
                     load += p;
-                    area += contact.areas()[k];
-                    peak = std::max(peak, solution.pressure[k]);
-                    ++active;
+                    area += part[k];
+                    peak = std::max(peak, peaks[k]);
+                    // Without the cells that the contact only enters.
+                    active += !varying || solution.centre_pressure[k] > 0;
                   }
               centre /= load;
               const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -577,6 +629,11 @@ Driver<dim>::two_body_contact_study()
                                obstacle,
                                mapping,
                                of_obstacle);
+                  if (varying)
+                    write_samples(name + "_two_body_samples_" +
+                                    Utilities::int_to_string(state, 3) +
+                                    ".csv",
+                                  samples);
                 }
             }
         }

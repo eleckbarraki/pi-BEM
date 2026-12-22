@@ -279,6 +279,7 @@ protected:
   double              cap_height                = 0.5;
   bool                linear_displacements      = true;
   bool                write_contact_fields      = false;
+  bool                reconstruct_pressures     = false;
   unsigned int        linearisation_iterations  = 0;
   double              linearisation_tolerance   = 1e-10;
   bool                linearisation_analysis    = false;

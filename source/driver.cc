@@ -325,7 +325,18 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "the exact gap and the pressures of all the variants "
       "(_kelvin_state_<k>.csv), for visualisation. two-body: the "
       "displacements and the tractions of the two bodies "
-      "(_two_body_{body,obstacle}_<k>.vtu).");
+      "(_two_body_{body,obstacle}_<k>.vtu) and, with Reconstruct pressures, "
+      "the pressures within the cells (_two_body_samples_<k>.csv).");
+    prm.declare_entry(
+      "Reconstruct pressures",
+      "false",
+      Patterns::Bool(),
+      "two-body: the pressures vary within the cells, their square a "
+      "polynomial of degree two (PressureReconstruction), in place of "
+      "constant ones: with ten cells on the radius of the contact some "
+      "fifty times more exact over its area. For smooth surfaces in "
+      "contact, not where it ends on a sharp edge. A contact of fewer than "
+      "nine cells keeps constant pressures.");
     prm.declare_entry(
       "Linearisation iterations",
       "0",
@@ -456,6 +467,7 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     cap_height                = prm.get_double("Cap height");
     linear_displacements      = prm.get_bool("Linear displacements");
     write_contact_fields      = prm.get_bool("Write fields");
+    reconstruct_pressures     = prm.get_bool("Reconstruct pressures");
     linearisation_iterations  = prm.get_integer("Linearisation iterations");
     linearisation_tolerance   = prm.get_double("Linearisation tolerance");
     linearisation_analysis    = prm.get_bool("Linearisation analysis");
