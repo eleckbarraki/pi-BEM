@@ -204,6 +204,35 @@ public:
     return C_B;
   }
 
+  /// Whether the contact is solved by iterations, and their tolerance.
+  bool
+  is_iterative() const
+  {
+    return iterative;
+  }
+
+  double
+  iteration_tolerance() const
+  {
+    return tolerance;
+  }
+
+  /// The displacements u_A - Pi u_B of the candidates of A relative to B
+  /// under these tractions on them, all components, no approach: one
+  /// solution of each body, to a relative accuracy. Collective.
+  std::vector<Tensor<1, 3>>
+  relative_displacements(const std::vector<Tensor<1, 3>> &tractions,
+                         const double                     accuracy) const;
+
+  /// The matrix of relative_displacements(), component a of candidate i in
+  /// row 3 i + a, for bodies with matrices. Collective.
+  FullMatrix<double>
+  relative_compliance() const;
+
+  /// C_0 as a matrix, by iterations only. Collective.
+  FullMatrix<double>
+  half_space_matrix() const;
+
   /// The largest ratio of the diameter of a cell of B to that of a
   /// candidate of A that loads it: at most about one for pressures free of
   /// oscillations.

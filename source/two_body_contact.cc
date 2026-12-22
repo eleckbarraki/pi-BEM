@@ -876,30 +876,101 @@ TwoBodyContact::solve_iteratively(const std::vector<double> &gap0) const
       // share of the pressures asks for.
       const double accuracy =
         std::min(1e-4, std::max(1e-8, 0.1 * tolerance * norm / rest));
-      std::vector<Tensor<1, 3>> t_A(kelvin_A.n_cells()),
-        t_B(kelvin_B.n_cells());
+      std::vector<Tensor<1, 3>> t(N);
       for (unsigned int j = 0; j < N; ++j)
-        {
-          t_A[cells_A[j]] = q[j] * n[j];
-          for (const auto &[m, w] : W[j])
-            t_B[m] += q[j] * w / kelvin_B.area(m) * n[j];
-        }
-      const auto u_A = kelvin_A.solve(
-        t_A, std::vector<Tensor<1, 3>>(kelvin_A.n_cells()), accuracy);
-      const auto u_B = kelvin_B.solve(
-        t_B, std::vector<Tensor<1, 3>>(kelvin_B.n_cells()), accuracy);
+        t[j] = q[j] * n[j];
+      const auto          w = relative_displacements(t, accuracy);
       std::vector<double> e(N);
       apply_half_space_compliance(e, q);
       for (unsigned int i = 0; i < N; ++i)
-        {
-          e[i] = n[i] * u_A[cells_A[i]] - e[i];
-          for (const auto &[l, w] : P[i])
-            e[i] += w / area[i] * (n[i] * u_B[l]);
-        }
+        e[i] = n[i] * w[i] - e[i];
       directions.push_back(std::move(q));
       corrections.push_back(std::move(e));
     }
   return solution;
+}
+
+
+std::vector<Tensor<1, 3>>
+TwoBodyContact::relative_displacements(
+  const std::vector<Tensor<1, 3>> &tractions,
+  const double                     accuracy) const
+{
+  std::vector<Tensor<1, 3>> t_A(kelvin_A.n_cells()), t_B(kelvin_B.n_cells());
+  for (unsigned int j = 0; j < cells_A.size(); ++j)
+    {
+      t_A[cells_A[j]] = tractions[j];
+      for (const auto &[m, w] : W[j])
+        t_B[m] += w / kelvin_B.area(m) * tractions[j];
+    }
+  const auto u_A = kelvin_A.solve(
+    t_A, std::vector<Tensor<1, 3>>(kelvin_A.n_cells()), accuracy);
+  const auto u_B = kelvin_B.solve(
+    t_B, std::vector<Tensor<1, 3>>(kelvin_B.n_cells()), accuracy);
+  std::vector<Tensor<1, 3>> result(cells_A.size());
+  for (unsigned int i = 0; i < cells_A.size(); ++i)
+    {
+      result[i] = u_A[cells_A[i]];
+      for (const auto &[l, w] : P[i])
+        result[i] += w / area[i] * u_B[l];
+    }
+  return result;
+}
+
+
+FullMatrix<double>
+TwoBodyContact::relative_compliance() const
+{
+  AssertThrow(!kelvin_A.is_multipole() && !kelvin_B.is_multipole(),
+              ExcMessage("The compliance needs bodies with matrices."));
+  const unsigned int        N = cells_A.size(), M = cells_B.size();
+  FullMatrix<double>        C(3 * N, 3 * N);
+  std::vector<unsigned int> position(kelvin_B.n_cells(),
+                                     numbers::invalid_unsigned_int);
+  for (unsigned int l = 0; l < M; ++l)
+    position[cells_B[l]] = l;
+  const auto response_A = axis_responses(kelvin_A, cells_A);
+  const auto response_B = axis_responses(kelvin_B, cells_B);
+  const auto mine       = my_range(N, comm);
+  for (unsigned int j = mine.first; j < mine.second; ++j)
+    for (unsigned int b = 0; b < 3; ++b)
+      {
+        std::vector<Tensor<1, 3>> u(M);
+        for (const auto &[m, w] : W[j])
+          for (unsigned int l = 0; l < M; ++l)
+            u[l] += w / kelvin_B.area(m) * response_B[b][position[m]][l];
+        for (unsigned int i = 0; i < N; ++i)
+          {
+            Tensor<1, 3> v = response_A[b][j][i];
+            for (const auto &[l, w] : P[i])
+              v += w / area[i] * u[position[l]];
+            for (unsigned int a = 0; a < 3; ++a)
+              C(3 * i + a, 3 * j + b) = v[a];
+          }
+      }
+  if (Utilities::MPI::n_mpi_processes(comm) > 1)
+    Utilities::MPI::sum(C, comm, C);
+  return C;
+}
+
+
+FullMatrix<double>
+TwoBodyContact::half_space_matrix() const
+{
+  AssertThrow(iterative, ExcMessage("C_0 belongs to the iterations."));
+  const unsigned int N = cells_A.size();
+  FullMatrix<double> C(N, N);
+  for (unsigned int i = 0; i < N; ++i)
+    for (const auto &[j, c] : near_rows[i])
+      C(i, j) = c;
+  if (Utilities::MPI::n_mpi_processes(comm) > 1)
+    Utilities::MPI::sum(C, comm, C);
+  for (unsigned int i = 0; i < N; ++i)
+    for (unsigned int j = 0; j < N; ++j)
+      if (i != j)
+        C(i, j) += point_loads[j] / kelvin_A.centre(cells_A[i])
+                                      .distance(kelvin_A.centre(cells_A[j]));
+  return C;
 }
 
 

@@ -1,0 +1,17 @@
+
+DEAL::By iterations: A 1092 cells, B 3474, 392 candidates
+DEAL::  pressed: force over that without friction 0.9996, tangential force below 1e-3 of it 1
+DEAL::  way 0.0005000: Q / (mu P) 0.3616, radius that sticks over a 0.8494 (Mindlin 0.8610), L2 error of the traction over that of full sliding 0.03147, across the way 0.01291
+DEAL::  way 0.001000: Q / (mu P) 0.6750, radius that sticks over a 0.6934 (Mindlin 0.6875), L2 error of the traction over that of full sliding 0.03369, across the way 0.02262
+DEAL::  way 0.001500: Q / (mu P) 0.9183, radius that sticks over a 0.4385 (Mindlin 0.4340), L2 error of the traction over that of full sliding 0.03006, across the way 0.03029
+DEAL::  way 0.001000: Q / (mu P) 0.5472, radius that sticks over a 0.9433 (Mindlin 0.9339), L2 error of the traction over that of full sliding 0.06561, across the way 0.03382
+DEAL::  way 0.000: Q / (mu P) -0.1336, radius that sticks over a 0.8132 (Mindlin 0.7798), L2 error of the traction over that of full sliding 0.05028, across the way 0.03779
+DEAL::  way 0.005000: Q / (mu P) 1.000, radius that sticks over a 0.000 (Mindlin 0.03049), L2 error of the traction over that of full sliding 0.06412, across the way 0.004263
+DEAL::With matrices: A 420 cells, B 1080, 96 candidates
+DEAL::  pressed: force over that without friction 0.9996, tangential force below 1e-3 of it 1
+DEAL::  way 0.001000: Q / (mu P) 0.6755, radius that sticks over a 0.7588 (Mindlin 0.6872), L2 error of the traction over that of full sliding 0.06429, across the way 0.02696
+DEAL::  way 0.000: Q / (mu P) -0.03807, radius that sticks over a 0.8762 (Mindlin 0.8632), L2 error of the traction over that of full sliding 0.1632, across the way 0.01740
+DEAL::By iterations: A 420 cells, B 1080, 96 candidates
+DEAL::  pressed: force over that without friction 0.9996, tangential force below 1e-3 of it 1
+DEAL::  way 0.001000: Q / (mu P) 0.6755, radius that sticks over a 0.7588 (Mindlin 0.6872), L2 error of the traction over that of full sliding 0.06429, across the way 0.02696
+DEAL::  way 0.000: Q / (mu P) -0.03807, radius that sticks over a 0.8762 (Mindlin 0.8632), L2 error of the traction over that of full sliding 0.1632, across the way 0.01740
