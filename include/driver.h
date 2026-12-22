@@ -210,6 +210,22 @@ public:
   void
   kelvin_contact_study(const ObstacleDistance &distance);
 
+  /// The contact of the body with an elastic obstacle (Driver<dim>/Contact,
+  /// Elastic model = two-body), both finite, of any shape and by Kelvin's
+  /// boundary elements (TwoBodyContact). The gap comes from the screened
+  /// field outside of the obstacle, computed for it on the mesh refined for
+  /// the contact; the distance to the mesh of the obstacle serves only to
+  /// choose the cells to refine. A cap on the far side of the body moves
+  /// along the Direction of the Rigid motion until the undeformed surfaces
+  /// overlap by each of the indentations at the point of the smallest gap,
+  /// the far side of the obstacle is held. Written: <Output file
+  /// name>_two_body_contact.txt, a line for each separate contact at each
+  /// indentation, with Hertz at its force for a spherical body, and
+  /// _two_body_pressure.csv, the pressures on the cells that may touch.
+  /// 3d only.
+  void
+  two_body_contact_study();
+
 protected:
   ConditionalOStream pcout;
 
@@ -255,6 +271,9 @@ protected:
   unsigned int        contact_grid_cells        = 64;
   double              contact_grid_half_width   = 0;
   std::string         elastic_model             = "half-space";
+  double              obstacle_young_modulus    = 1;
+  double              obstacle_poisson_ratio    = 0.3;
+  double              obstacle_cap_height       = 0.5;
   unsigned int        contact_refinement_levels = 4;
   double              contact_refinement_radius = 0.3;
   double              cap_height                = 0.5;

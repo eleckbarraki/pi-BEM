@@ -1005,16 +1005,15 @@ ComputationalDomain<3>::load_cad_objects()
   if (attach_flat_manifold_to_manifold_ids_with_unset_manifold)
     {
       FlatManifold<2, 3> flat_manifold_default;
-      // Manifolds attached before, the spherical ones of read_domain(), of
-      // a spherical obstacle, stay.
-      const std::vector<types::manifold_id> attached = tria.get_manifold_ids();
+      // Manifolds attached before, the spherical ones of read_domain() and of
+      // a spherical obstacle, stay. Triangulation::get_manifold_ids() does
+      // not tell: it lists the ids of the cells, with a manifold or not.
       for (std::set<unsigned int>::iterator it = detected_manifold_ids.begin();
            it != detected_manifold_ids.end();
            it++)
         {
           if ((used_spherical_manifold && *it == 0) ||
-              std::find(attached.begin(), attached.end(), *it) !=
-                attached.end())
+              (obstacle_is_sphere && *it == obstacle_manifold_id))
             continue;
           pcout << "Manifold_id detected: " << *it << std::endl;
           tria.set_manifold(*it, flat_manifold_default);
@@ -2661,6 +2660,8 @@ ComputationalDomain<dim>::split_body_from(
       body_tria.set_manifold(
         0, SphericalManifold<dim - 1, dim>(body_sphere_centre));
     }
+  else
+    body_tria.set_all_manifold_ids(numbers::flat_manifold_id);
   // An obstacle on one sphere: its manifold, under an id that the material
   // ids of read_domain() do not touch, and its exact distance.
   obstacle_is_sphere =

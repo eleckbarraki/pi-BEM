@@ -1,0 +1,42 @@
+# Contact of an elastic sphere of radius 1 with an elastic block, both by
+# Kelvin's boundary elements, against Hertz. Run bem_fma_3d in a copy of this
+# folder two levels below the root of the project, for example
+#   mpirun -np 8 <build>/bem_fma_3d 1
+# Results: sphere_on_block_two_body_contact.txt, _two_body_pressure.csv and,
+# with Write fields, the .vtu of the two bodies.
+subsection ComputationalDomain<3>
+  set Input grid format        = inp
+  set Input grid name          = ../../grids/sphere_on_block
+  set Number of cycles         = 1      # global refinements of the block
+  set Use iges surfaces and curves = false
+end
+subsection BEMProblem<3>
+  set Kernel type              = screened
+  set Screened Kappa           = 40     # of the field that gives the gap
+end
+subsection BoundaryConditions<3>
+  set Output file name         = sphere_on_block
+end
+subsection Driver<3>
+  set Set Global Refinement    = true
+  subsection Obstacle distance
+    set Body material ids      = 1      # the sphere; the rest is the block
+    set Body refinement level  = 0
+  end
+  subsection Rigid motion
+    set Moving material ids    = 1
+    set Direction              = 0, 0, -1
+  end
+  subsection Contact
+    set Elastic model          = two-body
+    set Indentations           = 0.002, 0.004
+    set Young modulus          = 1
+    set Poisson ratio          = 0.3
+    set Cap height             = 0.5
+    set Obstacle Young modulus = 1
+    set Obstacle Poisson ratio = 0.3
+    set Obstacle cap height    = 0.99   # the lower face alone
+    set Contact refinement levels = 4
+    set Write fields           = true
+  end
+end

@@ -1,0 +1,7 @@
+
+DEAL::indentation 0.00200, contact 0.00: travel 0.0220, force 0.000100, radius 0.0473 (Hertz ratio 1.05), peak 0.0234 (Hertz ratio 0.990), 16.0 cells
+DEAL::indentation 0.00400, contact 0.00: travel 0.0240, force 0.000280, radius 0.0649 (Hertz ratio 1.02), peak 0.0330 (Hertz ratio 0.993), 30.0 cells
+DEAL::two_body_two_body_pressure.csv written
+DEAL::two_body_two_body_body_001.vtu written
+DEAL::two_body_two_body_obstacle_001.vtu written
+DEAL::The cavity is refused

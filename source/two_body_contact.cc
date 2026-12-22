@@ -840,3 +840,33 @@ TwoBodyContact::solve(const Tensor<1, 3> &approach) const
       }
   return solution;
 }
+
+
+std::pair<TwoBodyContact::Fields, TwoBodyContact::Fields>
+TwoBodyContact::fields(const Solution     &solution,
+                       const Tensor<1, 3> &approach) const
+{
+  AssertThrow(solution.pressure.size() == cells_A.size(),
+              ExcMessage("The solution is of another contact."));
+  std::vector<Tensor<1, 3>> prescribed_A(kelvin_A.n_cells()),
+    prescribed_B(kelvin_B.n_cells());
+  for (unsigned int i = 0; i < prescribed_A.size(); ++i)
+    if (kelvin_A.is_dirichlet(i))
+      prescribed_A[i] = approach;
+  for (unsigned int j = 0; j < cells_A.size(); ++j)
+    {
+      prescribed_A[cells_A[j]] = solution.pressure[j] * n[j];
+      for (const auto &[m, w] : W[j])
+        prescribed_B[m] -= solution.pressure[j] * w / kelvin_B.area(m) * n[j];
+    }
+  const auto complete = [](const KelvinCollocation         &kelvin,
+                           const std::vector<Tensor<1, 3>> &prescribed) {
+    const auto unknown = kelvin.solve(prescribed);
+    Fields     result{prescribed, prescribed};
+    for (unsigned int i = 0; i < prescribed.size(); ++i)
+      (kelvin.is_dirichlet(i) ? result.traction : result.displacement)[i] =
+        unknown[i];
+    return result;
+  };
+  return {complete(kelvin_A, prescribed_A), complete(kelvin_B, prescribed_B)};
+}

@@ -131,6 +131,18 @@ public:
   Solution
   solve(const Tensor<1, 3> &approach) const;
 
+  /// Of a body, by cell of its KelvinCollocation: the displacements and the
+  /// tractions, on the held cells those that hold it.
+  struct Fields
+  {
+    std::vector<Tensor<1, 3>> displacement, traction;
+  };
+
+  /// The fields of A and of B in a solution of solve(approach). Collective,
+  /// one solution of each body.
+  std::pair<Fields, Fields>
+  fields(const Solution &solution, const Tensor<1, 3> &approach) const;
+
   /// The candidate cells of A, as indices of its KelvinCollocation; the
   /// pressures and the gaps of a Solution, and the arrays below, follow
   /// them.

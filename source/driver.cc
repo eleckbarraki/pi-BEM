@@ -258,16 +258,40 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
     prm.declare_entry(
       "Elastic model",
       "half-space",
-      Patterns::Selection("half-space|kelvin"),
+      Patterns::Selection("half-space|kelvin|two-body"),
       "half-space: the body an elastic half-space on a grid of the contact "
       "plane (HalfSpaceContact); kelvin: the finite body by Kelvin's "
       "boundary elements on its own mesh (KelvinCollocation), loaded by a "
-      "cap of prescribed displacement on the side away from the obstacle.");
+      "cap of prescribed displacement on the side away from the obstacle; "
+      "two-body: the obstacle elastic too (TwoBodyContact), a closed solid "
+      "held on the side away from the body, and the body of any shape. The "
+      "gap comes from the screened field outside of the obstacle, with "
+      "BEMProblem/Screened Kappa, without the study of the obstacle "
+      "distance; the Indentations start from the last of the Displacements "
+      "of the Rigid motion.");
+    prm.declare_entry("Obstacle Young modulus",
+                      "1",
+                      Patterns::Double(0),
+                      "two-body: of the obstacle. The more compliant of the "
+                      "two should be the body.");
+    prm.declare_entry("Obstacle Poisson ratio",
+                      "0.3",
+                      Patterns::Double(-1, 0.5),
+                      "two-body: of the obstacle.");
+    prm.declare_entry("Obstacle cap height",
+                      "0.5",
+                      Patterns::Double(-1, 1),
+                      "two-body: as the Cap height, for the cells of the "
+                      "obstacle that are held; for a block, 0.99 holds the "
+                      "face away from the body alone.");
     prm.declare_entry("Contact refinement levels",
                       "4",
                       Patterns::Integer(0),
                       "kelvin: local refinements of the body about its "
-                      "contact point, after the Body refinement level.");
+                      "contact point, after the Body refinement level. "
+                      "two-body: of the cells of the body that may touch at "
+                      "the largest indentation; the obstacle opposite to "
+                      "them is refined to the same size.");
     prm.declare_entry("Contact refinement radius",
                       "0.3",
                       Patterns::Double(0),
@@ -280,7 +304,9 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
                       "kelvin: cells farther from the centre than this "
                       "fraction of the radius, on the side away from the "
                       "obstacle, have their displacement prescribed: the "
-                      "rigid approach towards the obstacle.");
+                      "rigid approach towards the obstacle. two-body: the "
+                      "same, with half the extent of the body along the "
+                      "Direction and its middle for radius and centre.");
     prm.declare_entry(
       "Linear displacements",
       "true",
@@ -296,7 +322,9 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "kelvin: write the cells of the body (<Output file name>_kelvin_mesh"
       ".csv) and, for every indentation, the displacement of every cell with "
       "the exact gap and the pressures of all the variants "
-      "(_kelvin_state_<k>.csv), for visualisation.");
+      "(_kelvin_state_<k>.csv), for visualisation. two-body: the "
+      "displacements and the tractions of the two bodies "
+      "(_two_body_{body,obstacle}_<k>.vtu).");
     prm.declare_entry(
       "Linearisation iterations",
       "0",
@@ -414,6 +442,9 @@ Driver<dim>::parse_parameters(ParameterHandler &prm)
     contact_grid_cells        = prm.get_integer("Grid cells per side");
     contact_grid_half_width   = prm.get_double("Grid half width");
     elastic_model             = prm.get("Elastic model");
+    obstacle_young_modulus    = prm.get_double("Obstacle Young modulus");
+    obstacle_poisson_ratio    = prm.get_double("Obstacle Poisson ratio");
+    obstacle_cap_height       = prm.get_double("Obstacle cap height");
     contact_refinement_levels = prm.get_integer("Contact refinement levels");
     contact_refinement_radius = prm.get_double("Contact refinement radius");
     cap_height                = prm.get_double("Cap height");
@@ -509,7 +540,10 @@ Driver<dim>::run()
         return;
       }
 
-    if (!body_material_ids.empty())
+    if (!body_material_ids.empty() && !contact_indentations.empty() &&
+        elastic_model == "two-body")
+      two_body_contact_study();
+    else if (!body_material_ids.empty())
       obstacle_distance_study();
     else if (!motion_displacements.empty())
       rigid_motion_sweep();
