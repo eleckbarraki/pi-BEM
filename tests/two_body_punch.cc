@@ -30,8 +30,8 @@
 // field.
 //
 // By hand: <global refinements> <refinements at the edge>. With 3 and 3
-// (3264 cells) the largest errors on the screened field are 8e-4 of the
-// approach for the gap and 0.003 for the normal at the edge.
+// (3264 cells) the largest errors on the screened field are 0.0012 of the
+// approach for the gap at the edge and 0.009 for the normal.
 
 #include <deal.II/base/quadrature_lib.h>
 

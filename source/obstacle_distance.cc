@@ -326,8 +326,9 @@ ObstacleDistance::evaluate(const std::vector<Point<3>> &points,
     }
   if (with_gradient)
     for (unsigned int i = 0; i < n; ++i)
-      result[i].distance_gradient =
-        -potential_gradients[i] / (kappa * potential[i]);
+      if (potential[i] > 0)
+        result[i].distance_gradient =
+          -potential_gradients[i] / (kappa * potential[i]);
   return result;
 }
 

@@ -36,13 +36,26 @@ using namespace dealii;
  * gap, until the foot stays. There grad d is the normal n of the body, and
  * the foot moves by the part of x - z along the surface, is brought back to
  * it by the same steps, and is kept if it is closer to x: otherwise a quarter
- * of the way. On a smooth face one move is enough. At a sharp edge the level
- * sets are round at the height of the distance from it, so that the normal
- * read at any fixed height is wrong at the points closer to the edge than
- * that; the height falls with the length of the moves, and the foot goes to
- * the edge itself when that is the closest. Beyond the edge d grows like
- * r^(2/3), the Newton step is too long by a half, and a foot in the body
- * goes back half the way. The points y stay outside, where phi is smooth.
+ * of the way. On a smooth face one move is enough. The points y stay outside,
+ * where phi is smooth; in the body the integrals give zero but for their
+ * error, and a reading that is larger than the height allows is taken as one
+ * from there.
+ *
+ * Close to a sharp edge this fails: the level sets are round at the height of
+ * the distance from the edge, d grows beyond it like r^(2/3) for a right
+ * angle, and the discrete field does not resolve the last cells. The level
+ * set d = 0 itself is good, to some thousandths of a cell, from a few cells
+ * on. There the faces around the foot are measured, on two ways on each that
+ * lead away from the others: three feet, at three, six and nine cells, and
+ * the parabola through them, give the tangent plane of the face at the edge.
+ * The closest point is that of the intersection of the half-spaces behind
+ * these planes, and lies on a face, on the edge or at the corner. A first
+ * pass, over four ways around the foot, finds the faces; the next ones start
+ * from the foot of the one before until it stays. A last reading over it
+ * confirms it, and on a face, two cells or more from the edge, gives the foot
+ * itself. Where this fails the search above is left: along an edge into the
+ * body, that is never closest, and on faces narrower than some ten cells of
+ * the field.
  *
  * The quotient d / a with the slope a = q / kappa of the field on the body
  * (ObstacleDistance::boundary_slopes) is the first order of the same gap: it
@@ -55,8 +68,9 @@ using namespace dealii;
  * met: the field has its own copy of the mesh of the body, whose cells along
  * the sharp edges are refined edge_refinements times, only within reach of
  * the points where the gap is wanted. The mesh of the body itself is as it
- * was. The gaps hold up to a distance from the edge of the size of those
- * cells, closer to it with a larger kappa.
+ * was. The gaps close to the edge are wrong by some hundredths of the size of
+ * those cells, whatever the gap: a gap smaller than a cell has a normal as
+ * wrong as that error is large against it.
  */
 class ScreenedGap
 {
@@ -132,10 +146,26 @@ private:
   /// The boxes of the cells, widened by the bulge of curved ones.
   using Tree = decltype(pack_rtree(std::vector<BoundingBox<3>>()));
 
+  /// The values at the points, by the cheaper of the two ways.
+  std::vector<ObstacleDistance::Value>
+  read(const std::vector<Point<3>> &x) const;
+
+  /// The gaps of the points close to a sharp edge, from the tangent planes
+  /// of the faces around it; given their first feet, and with whether each
+  /// was found.
+  void
+  search_edges(const std::vector<Point<3>> &points,
+               std::vector<Gap>            &gaps,
+               std::vector<bool>           &found) const;
+
   const double       kappa, reach;
   const unsigned int steps;
   const MPI_Comm     comm;
   Tree               tree;
+  /// The boxes of the cells at the sharp edges, with their sizes.
+  using EdgeTree = decltype(
+    pack_rtree(std::vector<std::pair<BoundingBox<3>, double>>()));
+  EdgeTree edge_tree;
   Triangulation<2, 3>               triangulation;
   std::unique_ptr<MappingQ<2, 3>>   mapping;
   const FE_DGQ<2, 3>                fe;

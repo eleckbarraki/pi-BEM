@@ -102,7 +102,7 @@ public:
     double potential = 0;
     /// -log(phi(x)) / kappa, infinite where phi <= 0
     double distance = 0;
-    /// grad d_kappa, with gradients only
+    /// grad d_kappa, with gradients only; zero where phi <= 0
     Tensor<1, 3> distance_gradient;
   };
 
