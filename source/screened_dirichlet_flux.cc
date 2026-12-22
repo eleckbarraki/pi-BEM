@@ -103,14 +103,16 @@ namespace
         single_layer.apply_patch_preconditioner(dst, src);
       }
     };
-    // From the flux on a plane, sigma kappa phi; the residual relative to the
-    // right-hand side falls below the truncation of the expansions.
+    // From the flux on a plane, sigma kappa phi. The entries of the
+    // right-hand side go with the areas of the cells, so that the small cells
+    // of a graded mesh, where the field is wanted, weigh little in the
+    // residual: it has to fall well below the truncation of the expansions.
     Vector<double> plane(n);
     VectorTools::interpolate(mapping, dof_handler, trace, plane);
     for (const auto i : owned)
       flux(i) = sigma * integrator.get_screening() * plane(i);
     flux.compress(VectorOperation::insert);
-    SolverControl control(1000, 1e-8 * rhs.l2_norm());
+    SolverControl control(1000, 1e-9 * rhs.l2_norm());
     SolverCG<TrilinosWrappers::MPI::Vector> solver(control);
     solver.solve(single_layer, flux, rhs, Patches{single_layer});
     if (iterations != nullptr)

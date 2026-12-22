@@ -84,9 +84,15 @@ public:
     /// The field in the region enclosed by the surface, a cavity, and not
     /// outside of it.
     bool interior = false;
-    /// The multipole method for the flux and the field, or neither.
+    /// The multipole method for the flux and the field, or neither; fmm for
+    /// the flux.
     bool                       use_fmm = true;
     LaplaceFMM::AdditionalData fmm;
+    /// The order of the expansions for the field. Their truncation goes into
+    /// the gaps as it is, at a few points ten times the mean, and there small
+    /// cells turn it into pressures; that of the flux is smoothed. Every two
+    /// orders gain a factor of four or more.
+    unsigned int evaluation_order = 16;
 
     AdditionalData()
     {

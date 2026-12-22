@@ -211,7 +211,7 @@ ScreenedGap::ScreenedGap(const Triangulation<2, 3>   &body,
   ObstacleDistance::AdditionalData distance_data;
   distance_data.exterior  = !data.interior;
   distance_data.use_fmm   = data.use_fmm;
-  distance_data.fmm_order = data.fmm.order;
+  distance_data.fmm_order = data.evaluation_order;
   distance = std::make_unique<ObstacleDistance>(*mapping,
                                                 dof_handler,
                                                 mapping_degree,
