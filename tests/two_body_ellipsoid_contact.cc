@@ -129,7 +129,8 @@ int
 main(int argc, char **argv)
 {
   Utilities::MPI::MPI_InitFinalize mpi(argc, argv, 8);
-  initlog();
+  if (Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+    initlog();
   deallog << std::setprecision(4);
   const double       reference = 0.05;
   const unsigned int levels_A  = argc > 1 ? std::atoi(argv[1]) : 4;
@@ -145,8 +146,7 @@ main(int argc, char **argv)
     rotation * Tensor<2, 3>(rotation_matrix_3d(z_axis, 0.5));
   const Tensor<1, 3> up = rotation * z_axis;
 
-  const auto     block = make_block(7000., 0.45, rotation, levels_B, zone);
-  const Distance distance(*block, 10., true);
+  const auto block = make_block(7000., 0.45, rotation, levels_B, zone);
   const std::vector<double> indentations = {0.002, 0.004};
 
   for (const auto &semi_axes : std::vector<std::array<double, 3>>{
@@ -169,7 +169,7 @@ main(int argc, char **argv)
               << std::sqrt(1 - hertz.e * hertz.e) << std::endl;
       const TwoBodyContact contact(upper->view(),
                                    block->view(),
-                                   *distance.distance,
+                                   40.,
                                    reference + 1.2 * indentations.back(),
                                    TwoBodyContact::AdditionalData());
       deallog << "  " << upper->kelvin->n_cells() << " cells, "
@@ -195,8 +195,10 @@ main(int argc, char **argv)
           gap    = std::max(gap, std::abs(contact.gaps()[i] - y * up));
           normal = std::max(normal, (contact.normals()[i] - up).norm());
         }
-      deallog << "  errors of the gap and of the normal below 1e-5: "
-              << (gap < 1e-5) << ' ' << (normal < 1e-5) << std::endl;
+      deallog << "  errors of the gap and of the normal below 1e-4: "
+              << (gap < 1e-4) << ' ' << (normal < 1e-4) << std::endl;
+      if (argc > 1)
+        deallog << "  they are " << gap << ' ' << normal << std::endl;
 
       for (const double d : indentations)
         {

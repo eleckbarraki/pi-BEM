@@ -1,0 +1,3 @@
+
+DEAL::few cells, 3 and 4 cells per side, closest point: 9 of 9 cells in contact, errors below 1e-4, of the pressure 1, of the force 1
+DEAL::few cells, 3 and 4 cells per side, screened field: 9 of 9 cells in contact, errors of the pressure 0.000398, of the gap 7.36e-05

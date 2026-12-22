@@ -5,7 +5,10 @@
 // cells. The gap comes from the closest point, then from the screened field.
 //
 // The transfer cut along the cells of both meshes passes to the accuracy of
-// the collocation. By hand: <cells per side of A> <of B> <gap> <kappa>.
+// the collocation. The gap of the field is off by the singular flux at the
+// edges of B, by some 1e-5 here: less with kappa, 8e-4 of the pressure with
+// 160, and with the levels. By hand: <cells per side of A> <of B> <gap> <kappa>
+// <levels of the field at the edges>.
 
 #include "two_body_contact_common.h"
 
@@ -62,6 +65,10 @@ main(int argc, char **argv)
                              {"A finer", 7, 5, 1., 0.},
                              {"B stiffer", 5, 7, 3., 0.},
                              {"B distorted", 5, 7, 1., 0.05}};
+#ifdef DEBUG
+  // For the assertions; it takes minutes otherwise.
+  cases = {{"few cells", 3, 4, 1., 0.}};
+#endif
   if (argc > 2)
     cases = {{"by hand",
               static_cast<unsigned int>(std::atoi(argv[1])),
@@ -69,7 +76,8 @@ main(int argc, char **argv)
               1.,
               0.}};
   const double       gap      = argc > 3 ? std::atof(argv[3]) : 0.02;
-  const double       kappa    = argc > 4 ? std::atof(argv[4]) : 10;
+  const double       kappa    = argc > 4 ? std::atof(argv[4]) : 40;
+  const unsigned int levels   = argc > 5 ? std::atoi(argv[5]) : 3;
   const double       approach = 0.01;
   const Tensor<1, 3> up({0., 0., 1.});
 
@@ -80,11 +88,13 @@ main(int argc, char **argv)
       const double exact = approach / (1 + 1 / c.young_B);
       for (const bool screened : {false, true})
         {
-          const Distance                 distance(*B, kappa, screened);
           TwoBodyContact::AdditionalData data;
-          data.screened_gap = screened;
-          const TwoBodyContact contact(
-            A->view(), B->view(), *distance.distance, gap + 0.03, data);
+          data.field.edge_refinements = levels;
+          const TwoBodyContact contact(A->view(),
+                                       B->view(),
+                                       screened ? kappa : 0.,
+                                       gap + 0.03,
+                                       data);
           const auto s     = contact.solve(-(gap + approach) * up);
           double     error = 0, gap_error = 0;
           for (unsigned int i = 0; i < s.pressure.size(); ++i)
@@ -105,6 +115,10 @@ main(int argc, char **argv)
             deallog << ", errors below 1e-4, of the pressure "
                     << (error < 1e-4) << ", of the force "
                     << (std::abs(s.force / exact - 1) < 1e-4) << std::endl;
+          if (argc > 2 && screened)
+            deallog << "  cells of the field " << contact.field()->n_cells()
+                    << ", iterations " << contact.field()->flux_iterations()
+                    << std::endl;
           if (argc > 2)
             deallog << "  " << error << " " << s.force / exact - 1
                     << std::endl;

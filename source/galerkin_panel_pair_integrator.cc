@@ -457,6 +457,19 @@ GalerkinPanelPairIntegrator<spacedim>::singular_order_for(
   const unsigned int  order) const
 {
   unsigned int base = singular_order == 0 ? order : singular_order;
+  if (screened_singular_orders != nullptr)
+    {
+      const double decay = get_screening() * std::max(test_cell->diameter(),
+                                                      trial_cell->diameter());
+      base               = std::max(base,
+                      decay <= 2  ? 0u :
+                      decay <= 4  ? 6u :
+                      decay <= 8 || (!screened_singular_orders(test_cell) &&
+                                     !screened_singular_orders(trial_cell)) ?
+                                    8u :
+                      decay <= 16 ? 10u :
+                                    12u);
+    }
   if (singular_material_ids.count(test_cell->material_id()) != 0 ||
       singular_material_ids.count(trial_cell->material_id()) != 0)
     base = std::max(base, material_singular_order);

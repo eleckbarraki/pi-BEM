@@ -103,6 +103,23 @@ public:
     folded_singular_cosine = cosine;
   }
 
+  /** Raise the order of the singular rules with the screening times the
+   * larger diameter d of the two cells: the kernel e^{-kappa r} / r decays
+   * within a cell when kappa d is large, and the order that integrates 1 / r
+   * no longer does. With the singular order 5 of the constructor up to
+   * kappa d = 2, 6 up to 4, 8 up to 8, 10 up to 16 and 12 beyond, two
+   * coplanar square cells lose about 1e-6 of their block, some 1e-3 beyond
+   * 16, where it is small itself. Pairs of two cells that are not relevant,
+   * from where the field that matters is too far, stop at 8: the cost grows
+   * like the fourth power.
+   */
+  void
+  set_screened_singular_orders(
+    const std::function<bool(const CellIterator &)> &relevant)
+  {
+    screened_singular_orders = relevant;
+  }
+
   /** Promote touching pairs involving any selected material, including
    * coincident pairs. This also covers orthogonal surface--tip contacts,
    * which the folded-pair normal criterion does not select. Empty ids or
@@ -1374,6 +1391,8 @@ private:
   const GalerkinSingularQuadrature             singular_quadrature;
   const unsigned int                           singular_order;
   unsigned int                                 folded_singular_order  = 0;
+  /// Null for the same order whatever the screening.
+  std::function<bool(const CellIterator &)> screened_singular_orders;
   double                                       folded_singular_cosine = -0.5;
   std::set<types::material_id>                 singular_material_ids;
   unsigned int                                 material_singular_order = 0;

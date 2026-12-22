@@ -39,7 +39,9 @@ ObstacleDistance::ObstacleDistance(const Mapping<2, 3>    &mapping,
   // its sign is the orientation of the mesh, opposite with respect to the
   // region outside. Every process holds all cells.
   // The same pass collects the sources of the multipole way.
-  const QGauss<2>     rule(6);
+  // Beyond two diameters of a cell, where they serve, four points in each
+  // direction integrate 1 / r to some 1e-8.
+  const QGauss<2>     rule(4);
   FEValues<2, 3>      values(mapping,
                         dof_handler.get_fe(),
                         rule,
@@ -229,14 +231,17 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points,
 
   // The near cells: out the point sums, in the accurate integrals. The
   // points of this process in threads, as in the direct way.
-  const unsigned int n_mine = rank < n ? (n - rank - 1) / n_ranks + 1 : 0;
+  // Consecutive points, which mostly lie together: each process prepares the
+  // quadrature of the cells near its own alone.
+  const unsigned int first  = std::size_t(n) * rank / n_ranks;
+  const unsigned int n_mine = std::size_t(n) * (rank + 1) / n_ranks - first;
   std::vector<std::vector<unsigned int>> near_of(n_mine);
   parallel::apply_to_subranges(
     0u,
     n_mine,
     [&](const unsigned int begin, const unsigned int end) {
       for (unsigned int k = begin; k < end; ++k)
-        near_of[k] = near_cells(points[rank + k * n_ranks]);
+        near_of[k] = near_cells(points[first + k]);
     },
     16);
   for (const auto &near : near_of)
@@ -247,7 +252,7 @@ ObstacleDistance::potentials(const std::vector<Point<3>> &points,
     [&](const unsigned int begin, const unsigned int end) {
       for (unsigned int k = begin; k < end; ++k)
         {
-          const unsigned int               i    = rank + k * n_ranks;
+          const unsigned int               i    = first + k;
           const Point<3>                  &x    = points[i];
           const std::vector<unsigned int> &near = near_of[k];
           double                          sum  = 0;

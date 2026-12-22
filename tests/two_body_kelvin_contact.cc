@@ -46,17 +46,14 @@ namespace
       : A(A)
       , B(B)
       , hertz(A.material, B.material)
-      , distance(B, 10., screened)
     {
       // The contact ends where the gap was half the indentation.
-      TwoBodyContact::AdditionalData data;
-      data.screened_gap = screened;
-      contact           = std::make_unique<TwoBodyContact>(
+      contact = std::make_unique<TwoBodyContact>(
         A.view(),
         B.view(),
-        *distance.distance,
+        screened ? 40. : 0.,
         reference + 1.2 * largest_indentation,
-        data);
+        TwoBodyContact::AdditionalData());
       for (const unsigned int i : contact->candidates())
         r.push_back(
           std::hypot(A.kelvin->centre(i)[0], A.kelvin->centre(i)[1]));
@@ -133,7 +130,6 @@ namespace
 
     const Body                     &A, &B;
     const Hertz                     hertz;
-    const Distance                  distance;
     std::unique_ptr<TwoBodyContact> contact;
     std::vector<double>             r;
   };
@@ -144,7 +140,8 @@ int
 main(int argc, char **argv)
 {
   Utilities::MPI::MPI_InitFinalize mpi(argc, argv, 8);
-  initlog();
+  if (Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+    initlog();
   deallog << std::setprecision(4);
   const std::vector<double> indentations = {0.002, 0.004};
   const unsigned int        levels       = argc > 1 ? std::atoi(argv[1]) : 5;
@@ -155,9 +152,12 @@ main(int argc, char **argv)
 
   const auto sphere_A = make_sphere(soft, top, up, levels, 0.);
 
-  deallog << "B nearly rigid (E = 1e8): against the one-body contact"
-          << std::endl;
+  // These compare compliance matrices, which large meshes do not have.
+  const bool matrices = argc <= 1;
+  if (matrices)
   {
+    deallog << "B nearly rigid (E = 1e8): against the one-body contact"
+            << std::endl;
     const auto    B = make_sphere({1., 1e8, 0.3}, bottom, -up, levels, 0.2);
     const Contact contact(*sphere_A, *B, indentations.back(), false);
     for (const double d : indentations)
@@ -167,9 +167,10 @@ main(int argc, char **argv)
               << std::endl;
   }
 
-  deallog << "Equal spheres, mirrored meshes: against one sphere on a rigid "
-          << "plane at half the indentation" << std::endl;
+  if (matrices)
   {
+    deallog << "Equal spheres, mirrored meshes: against one sphere on a rigid "
+            << "plane at half the indentation" << std::endl;
     const auto    B = make_sphere(soft, bottom, -up, levels, 0.);
     const Contact contact(*sphere_A, *B, indentations.back(), false);
     for (const double d : indentations)

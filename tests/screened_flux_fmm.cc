@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include "obstacle_distance.h"
 #include "screened_dirichlet_flux.h"
 #include "two_body_contact_common.h"
 
@@ -47,6 +48,28 @@ main(int argc, char **argv)
                                                     MPI_COMM_WORLD,
                                                     &fmm,
                                                     &steps);
+      Vector<double> trace(dof_handler.n_dofs());
+      trace = 1;
+      ObstacleDistance::AdditionalData data;
+      data.exterior = true;
+      const ObstacleDistance direct(body->mapping,
+                                    dof_handler,
+                                    2,
+                                    trace,
+                                    exact,
+                                    kappa,
+                                    MPI_COMM_WORLD,
+                                    data);
+      data.use_fmm   = true;
+      data.fmm_order = fmm.order;
+      const ObstacleDistance fast(body->mapping,
+                                  dof_handler,
+                                  2,
+                                  trace,
+                                  flux,
+                                  kappa,
+                                  MPI_COMM_WORLD,
+                                  data);
       flux -= exact;
       const double error = flux.linfty_norm() / exact.linfty_norm();
 
@@ -57,11 +80,10 @@ main(int argc, char **argv)
           feet.push_back({x, 0., z});
           points.push_back(feet.back() + 0.004 * up);
         }
-      const Distance direct(*body, kappa, true), fast(*body, kappa, true, &fmm);
-      const auto     a = direct.distance->evaluate(points, true),
-                 b     = fast.distance->evaluate(points, true);
-      const auto sa    = direct.distance->boundary_slopes(feet),
-                 sb    = fast.distance->boundary_slopes(feet);
+      const auto a  = direct.evaluate(points, true),
+                 b  = fast.evaluate(points, true);
+      const auto sa = direct.boundary_slopes(feet),
+                 sb = fast.boundary_slopes(feet);
       double gap = 0, gradient = 0;
       for (unsigned int i = 0; i < points.size(); ++i)
         {

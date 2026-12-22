@@ -16,7 +16,7 @@
 // extension along the axis changes nothing in the relation of the two. The
 // flat side on top is held and moves down, instead of the pressure of the
 // paper, until the force per length in the middle is 300. On finer cells the
-// peak tends to 0.7 percent above Hertz's (827 with cells of 0.025): the
+// peak goes to 0.8 percent above Hertz's (829 with cells of 0.025): the
 // contact is a quarter of the radius wide, where the circle leaves the
 // parabola of Hertz.
 //
@@ -28,7 +28,8 @@
 // with a medium that carries load before the bodies touch.
 //
 // By hand: <cylinder or ellipse> <smallest cell> <length> <cells along
-// it before refinement> <screened gap> <file for the pressures in the middle>.
+// it before refinement> <1 for the screened field, 0 for the closest points>
+// <file for the pressures in the middle>.
 
 #include <fstream>
 
@@ -226,16 +227,16 @@ int
 main(int argc, char **argv)
 {
   Utilities::MPI::MPI_InitFinalize mpi(argc, argv, 8);
-  initlog();
+  if (Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+    initlog();
   deallog << std::setprecision(4);
   const bool   ellipse  = argc > 1 && std::string(argv[1]) == "ellipse";
   const double smallest = argc > 2 ? std::atof(argv[2]) : 0.05;
   const double length   = argc > 3 ? std::atof(argv[3]) : 3.;
   // The coarse cells along y.
   const unsigned int slices = argc > 4 ? std::atoi(argv[4]) : 1;
-  const bool   screened = argc > 5 && std::atoi(argv[5]) > 0;
-  TwoBodyContact::AdditionalData data;
-  data.screened_gap = screened;
+  const bool   screened = argc <= 5 || std::atoi(argv[5]) > 0;
+  const TwoBodyContact::AdditionalData data;
 
   if (ellipse)
     {
@@ -255,10 +256,12 @@ main(int argc, char **argv)
                                    1.6501);
       const auto     B =
         make_plate(material, 10., 5., length, 1.5, smallest, 2 * slices);
-      const Distance       distance(*B, 2., screened);
       const TwoBodyContact contact(
-        A->view(), B->view(), *distance.distance, gap + 1.2, data);
+        A->view(), B->view(), screened ? 4. : 0., gap + 1.2, data);
       print_cells(*A, *B, contact);
+      AssertThrow(!contact.compliance_B().empty(),
+                  ExcMessage("The displacement of the block needs its "
+                             "compliance: bodies of at most 2000 cells."));
       const Middle middle(*A, contact, length);
       for (const double u : {0.9, 1., 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8})
         {
@@ -308,9 +311,8 @@ main(int argc, char **argv)
                                1.9499);
   const auto B =
     make_plate(material_B, 2.2, 2., length, 1.2 * half, smallest, 2 * slices);
-  const Distance       distance(*B, 10., screened);
   const TwoBodyContact contact(
-    A->view(), B->view(), *distance.distance, gap + 0.06, data);
+    A->view(), B->view(), screened ? 40. : 0., gap + 0.06, data);
   print_cells(*A, *B, contact);
   const Middle middle(*A, contact, length);
 
@@ -321,7 +323,7 @@ main(int argc, char **argv)
   double f0 = middle.force(s) - load;
   s         = contact.solve(-(gap + x1) * up);
   double f1 = middle.force(s) - load;
-  for (unsigned int i = 0; i < 20 && std::abs(f1) > 1e-6 * load; ++i)
+  for (unsigned int i = 0; i < 20 && std::abs(f1) > 1e-5 * load; ++i)
     {
       const double x2 = x1 - f1 * (x1 - x0) / (f1 - f0);
       x0              = x1;

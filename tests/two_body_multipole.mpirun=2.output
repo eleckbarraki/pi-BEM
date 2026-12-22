@@ -3,6 +3,6 @@ DEAL::Sphere, 138 cells
 DEAL::  order 6: errors below 0.01000 of G t 1, of H u 1, of the solution 1; fewer than 30 iterations 1
 DEAL::  order 10: errors below 0.0005000 of G t 1, of H u 1, of the solution 1; fewer than 30 iterations 1
 DEAL::  order 14: errors below 2.000e-05 of G t 1, of H u 1, of the solution 1; fewer than 30 iterations 1
-DEAL::  cells 228 and 348, indentation 0.004000: force 0.0002453 (Hertz ratio 1.011), radius 0.06468 (ratio 1.019), peak pressure 0.02845 (ratio 0.9787), L2 error of the pressure 0.06021, 22 cells
-DEAL::  iterative: pressures as the direct ones to 1.000e-06 1, steps 6
-DEAL::  multipole: pressures as the direct ones to 0.0005000 1, steps 6
+DEAL::  cells 228 and 348, indentation 0.004000: force 0.0002453 (Hertz ratio 1.011), radius 0.06468 (ratio 1.019), peak pressure 0.02845 (ratio 0.9787), L2 error of the pressure 0.06022, 22 cells
+DEAL::  iterative: pressures as the direct ones to 1.000e-06 1, steps 4
+DEAL::  multipole: pressures as the direct ones to 0.0005000 1, steps 4

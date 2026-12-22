@@ -20,7 +20,8 @@ int
 main(int argc, char **argv)
 {
   Utilities::MPI::MPI_InitFinalize mpi(argc, argv, 8);
-  initlog();
+  if (Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+    initlog();
   deallog << std::setprecision(4);
   const double       reference = 0.005;
   const unsigned int levels_A  = argc > 1 ? std::atoi(argv[1]) : 5;
@@ -43,15 +44,12 @@ main(int argc, char **argv)
 
   for (const bool screened : {false, true})
     {
-      const double                   largest = 0.004;
-      const Distance                 distance(block, 10., screened);
-      TwoBodyContact::AdditionalData data;
-      data.screened_gap = screened;
+      const double         largest = 0.004, kappa = 40.;
       const TwoBodyContact contact(sphere->view(),
                                    block.view(),
-                                   *distance.distance,
+                                   screened ? kappa : 0.,
                                    reference + 1.2 * largest,
-                                   data);
+                                   TwoBodyContact::AdditionalData());
       if (!screened)
         deallog << "Sphere " << sphere->kelvin->n_cells() << " cells, "
                 << contact.candidates().size() << " candidates; block "

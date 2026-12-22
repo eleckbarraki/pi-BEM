@@ -1,11 +1,11 @@
 
 DEAL::matching, 6 and 6 cells per side, closest point: 36 of 36 cells in contact, errors below 1e-4, of the pressure 1, of the force 1
-DEAL::matching, 6 and 6 cells per side, screened field: 36 of 36 cells in contact, errors of the pressure 0.0366, of the gap 0.00365
+DEAL::matching, 6 and 6 cells per side, screened field: 36 of 36 cells in contact, errors of the pressure 0.00214, of the gap 0.000395
 DEAL::A coarser, 5 and 7 cells per side, closest point: 25 of 25 cells in contact, errors below 1e-4, of the pressure 1, of the force 1
-DEAL::A coarser, 5 and 7 cells per side, screened field: 25 of 25 cells in contact, errors of the pressure 0.0645, of the gap 0.00436
+DEAL::A coarser, 5 and 7 cells per side, screened field: 25 of 25 cells in contact, errors of the pressure 0.00106, of the gap 0.000172
 DEAL::A finer, 7 and 5 cells per side, closest point: 49 of 49 cells in contact, errors below 1e-4, of the pressure 1, of the force 1
-DEAL::A finer, 7 and 5 cells per side, screened field: 49 of 49 cells in contact, errors of the pressure 0.177, of the gap 0.00631
+DEAL::A finer, 7 and 5 cells per side, screened field: 49 of 49 cells in contact, errors of the pressure 0.00505, of the gap 0.000661
 DEAL::B stiffer, 5 and 7 cells per side, closest point: 25 of 25 cells in contact, errors below 1e-4, of the pressure 1, of the force 1
-DEAL::B stiffer, 5 and 7 cells per side, screened field: 25 of 25 cells in contact, errors of the pressure 0.0556, of the gap 0.00436
+DEAL::B stiffer, 5 and 7 cells per side, screened field: 25 of 25 cells in contact, errors of the pressure 0.000742, of the gap 0.000172
 DEAL::B distorted, 5 and 7 cells per side, closest point: 25 of 25 cells in contact, errors below 1e-4, of the pressure 1, of the force 1
-DEAL::B distorted, 5 and 7 cells per side, screened field: 25 of 25 cells in contact, errors of the pressure 0.0715, of the gap 0.00504
+DEAL::B distorted, 5 and 7 cells per side, screened field: 25 of 25 cells in contact, errors of the pressure 0.00150, of the gap 0.000112

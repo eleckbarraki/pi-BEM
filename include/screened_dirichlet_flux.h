@@ -41,6 +41,9 @@ using namespace dealii;
  * over the processes, each of which gets the whole flux. The subdomains of
  * the cells are changed and put back. Collective.
  *
+ * relevant, if given, marks the cells near to where the field is wanted: the
+ * integrals between large others are less accurate.
+ *
  * iterations, if given, receives those of the conjugate gradients.
  */
 Vector<double>
@@ -52,6 +55,7 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
                         const unsigned int      quadrature_order = 4,
                         const MPI_Comm          comm = MPI_COMM_WORLD,
                         const LaplaceFMM::AdditionalData *fmm = nullptr,
-                        unsigned int *iterations              = nullptr);
+                        unsigned int *iterations              = nullptr,
+                        const std::vector<bool> &relevant     = {});
 
 #endif

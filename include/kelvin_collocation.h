@@ -52,7 +52,7 @@ using namespace dealii;
  * solved. The matrices are dense: 3 n_cells squared entries, three times.
  *
  * For large meshes assemble_multipole() replaces them by the fast multipole
- * method, and the LU by GMRES. With d = y - x, V[q, m] the Laplace potential
+ * method, and the LU by GCR. With d = y - x, V[q, m] the Laplace potential
  * of the charges q and the dipoles m, sum q / r - m . d / r^3, and
  * S = (n u^T + u n^T) / 2, both layers have the same form,
  *
@@ -159,9 +159,12 @@ public:
     /// Of the expansions of LaplaceFMM.
     unsigned int order               = 10;
     double       theta               = 0.5;
-    unsigned int max_points_per_leaf = 64;
-    /// Reduction of the residual by GMRES.
+    unsigned int max_points_per_leaf = 100;
+    /// Reduction of the residual by the iterations.
     double tolerance = 1e-8;
+    /// The largest number of directions kept from one solution for the next
+    /// ones, 48 bytes each per cell.
+    unsigned int recycled = 200;
   };
 
   /// In place of assemble(), for large meshes: memory and time of an
@@ -201,11 +204,12 @@ public:
   std::vector<Tensor<1, 3>>
   solve(const std::vector<Tensor<1, 3>> &prescribed) const;
 
-  /// The same from an initial guess of the unknowns, which only the
-  /// multipole method uses.
+  /// The same from an initial guess of the unknowns and up to a tolerance,
+  /// 0 for that of MultipoleData; only the multipole method uses them.
   std::vector<Tensor<1, 3>>
   solve(const std::vector<Tensor<1, 3>> &prescribed,
-        const std::vector<Tensor<1, 3>> &guess) const;
+        const std::vector<Tensor<1, 3>> &guess,
+        const double                     tolerance = 0) const;
 
   /// The displacements of the traction cells listed in targets under a unit
   /// traction direction on each of the cells listed in sources (all other
@@ -319,6 +323,9 @@ private:
   std::vector<unsigned int>              my_rows;
   std::vector<LAPACKFullMatrix<double>>  block_inverses;
   mutable unsigned int                   iterations = 0;
+  /// Of the last solutions, directions of the unknowns and their images by the
+  /// matrix, orthonormal; the rows of this process, three for each cell.
+  mutable std::vector<std::vector<double>> krylov_directions, krylov_images;
 
   /// The rows of the cells of a process, three for each.
   std::vector<unsigned int>

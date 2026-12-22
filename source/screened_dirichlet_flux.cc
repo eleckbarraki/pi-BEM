@@ -11,6 +11,8 @@
 #include <deal.II/lac/solver_cg.h>
 #include <deal.II/lac/trilinos_vector.h>
 
+#include <deal.II/numerics/vector_tools.h>
+
 #include "galerkin_fmm_operator.h"
 #include "galerkin_panel_pair_integrator.h"
 
@@ -101,8 +103,14 @@ namespace
         single_layer.apply_patch_preconditioner(dst, src);
       }
     };
-    // Beyond the truncation of the expansions, 1e-8 at best.
-    SolverControl                           control(1000, 1e-9 * rhs.l2_norm());
+    // From the flux on a plane, sigma kappa phi; the residual relative to the
+    // right-hand side falls below the truncation of the expansions.
+    Vector<double> plane(n);
+    VectorTools::interpolate(mapping, dof_handler, trace, plane);
+    for (const auto i : owned)
+      flux(i) = sigma * integrator.get_screening() * plane(i);
+    flux.compress(VectorOperation::insert);
+    SolverControl control(1000, 1e-8 * rhs.l2_norm());
     SolverCG<TrilinosWrappers::MPI::Vector> solver(control);
     solver.solve(single_layer, flux, rhs, Patches{single_layer});
     if (iterations != nullptr)
@@ -121,7 +129,8 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
                         const unsigned int      quadrature_order,
                         const MPI_Comm          comm,
                         const LaplaceFMM::AdditionalData *fmm,
-                        unsigned int                     *iterations)
+                        unsigned int                     *iterations,
+                        const std::vector<bool>          &relevant)
 {
   AssertThrow(kappa > 0,
               ExcMessage("The exterior and the interior field need the "
@@ -160,13 +169,20 @@ screened_dirichlet_flux(const Mapping<2, 3>    &mapping,
     mapping,
     fe,
     GalerkinSingularQuadrature::sauter_schwab,
-    7,
+    5,
     4,
     near_distance_ratio,
     3,
     6);
   integrator.set_screening(kappa);
   integrator.set_light_geometry(true);
+  AssertThrow(relevant.empty() ||
+                relevant.size() ==
+                  dof_handler.get_triangulation().n_active_cells(),
+              ExcMessage("One mark per cell."));
+  integrator.set_screened_singular_orders([&](const auto &cell) {
+    return relevant.empty() || relevant[cell->active_cell_index()];
+  });
   AffineConstraints<double> constraints;
   constraints.close();
 

@@ -1,12 +1,12 @@
 
 DEAL::Sphere
-DEAL::  normals outwards, 132 cells: relative error of the flux outside 0.00736 (largest) 0.000514 (L2), inside 0.0112 0.000791
+DEAL::  normals outwards, 132 cells: relative error of the flux outside 0.00683 (largest) 0.000477 (L2), inside 0.0104 0.000735
 DEAL::    direct: error of d_kappa 3.78e-05, of its gradient 0.000395, of the matched gap 1.15e-05
 DEAL::    fmm: error of d_kappa 3.79e-05, of its gradient 0.000395, of the matched gap 1.15e-05
-DEAL::  normals outwards, 384 cells: relative error of the flux outside 3.17e-05 (largest) 1.12e-05 (L2), inside 3.56e-05 1.22e-05
-DEAL::    direct: error of d_kappa 5.33e-06, of its gradient 9.70e-05, of the matched gap 4.36e-06
-DEAL::    fmm: error of d_kappa 5.33e-06, of its gradient 9.70e-05, of the matched gap 4.36e-06
-DEAL::  normals inwards, 132 cells: relative error of the flux outside 0.00736 (largest) 0.000514 (L2), inside 0.0112 0.000791
+DEAL::  normals outwards, 384 cells: relative error of the flux outside 3.12e-05 (largest) 1.12e-05 (L2), inside 3.54e-05 1.22e-05
+DEAL::    direct: error of d_kappa 5.34e-06, of its gradient 9.70e-05, of the matched gap 4.37e-06
+DEAL::    fmm: error of d_kappa 5.34e-06, of its gradient 9.70e-05, of the matched gap 4.37e-06
+DEAL::  normals inwards, 132 cells: relative error of the flux outside 0.00683 (largest) 0.000477 (L2), inside 0.0104 0.000735
 DEAL::    direct: error of d_kappa 3.78e-05, of its gradient 0.000395, of the matched gap 1.15e-05
 DEAL::    fmm: error of d_kappa 3.79e-05, of its gradient 0.000395, of the matched gap 1.15e-05
 DEAL::Cube

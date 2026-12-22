@@ -4,9 +4,9 @@
 //   held, whose errors fall with the order of the expansions;
 // - the contact of a sphere on a block: the iterations with the dense
 //   matrices reach the pressures of the direct solution, those with the
-//   multipole method up to the truncation. The gap is that of the screened
-//   field, with its flux from the dense matrix in the first two and by the
-//   multipole method in the last.
+//   multipole method up to the truncation. In the first two the gap is that of
+//   the closest points, in the last that of the screened field, with its
+//   flux and its values by the multipole method too.
 //
 // By hand, without the dense matrices: <levels of the sphere> <of the
 // block>, for meshes they cannot hold; the error of the pressures against
@@ -97,16 +97,11 @@ namespace
                                   levels_B,
                                   0.1,
                                   multipole);
-        // The gap from the screened field, its flux and its values by the
-        // multipole method as well.
-        LaplaceFMM::AdditionalData fmm;
-        fmm.order = 12;
-        const Distance distance(*B, 10., true, multipole ? &fmm : nullptr);
         TwoBodyContact::AdditionalData contact_data;
         contact_data.iterative = way == "iterative";
         const TwoBodyContact contact(A->view(),
                                      B->view(),
-                                     *distance.distance,
+                                     multipole ? 40. : 0.,
                                      gap + 1.2 * indentation,
                                      contact_data);
         const auto s = contact.solve(-(gap + indentation) * up);

@@ -10,7 +10,6 @@
 #include <deal.II/fe/fe_values.h>
 
 #include <deal.II/lac/precondition.h>
-#include <deal.II/lac/solver_gmres.h>
 #include <deal.II/lac/vector.h>
 
 #include <algorithm>
@@ -394,6 +393,8 @@ KelvinCollocation::factorize(const std::vector<bool> &dirichlet_cells)
   const unsigned int N = n_cells();
   AssertThrow(dirichlet_cells.size() == N, ExcMessage("One flag per cell."));
   dirichlet = dirichlet_cells;
+  krylov_images.clear();
+  krylov_directions.clear();
   if (is_multipole())
     {
       build_preconditioner();
@@ -460,7 +461,8 @@ KelvinCollocation::solve(const std::vector<Tensor<1, 3>> &prescribed) const
 
 std::vector<Tensor<1, 3>>
 KelvinCollocation::solve(const std::vector<Tensor<1, 3>> &prescribed,
-                         const std::vector<Tensor<1, 3>> &guess) const
+                         const std::vector<Tensor<1, 3>> &guess,
+                         const double                     tolerance) const
 {
   const unsigned int N = n_cells();
   AssertThrow(prescribed.size() == N && guess.size() == N,
@@ -476,52 +478,110 @@ KelvinCollocation::solve(const std::vector<Tensor<1, 3>> &prescribed,
           (dirichlet[j] == unknown ? t : u)[j] = values[j];
         return residual(u, t);
       };
-      struct Operator
-      {
-        std::function<void(Vector<double> &, const Vector<double> &)> action;
-        void
-        vmult(Vector<double> &dst, const Vector<double> &src) const
-        {
-          action(dst, src);
-        }
-      };
-      Operator matrix, preconditioner;
-      matrix.action = [&](Vector<double> &dst, const Vector<double> &src) {
-        Values z(N);
-        for (unsigned int j = 0; j < N; ++j)
+      // GCR, for the first solution the same as GMRES: directions z_k with
+      // orthonormal images c_k = A z_k, the residual orthogonal to them. Those
+      // of the last solutions are kept, and take out of the residual at once
+      // what they span. Here the vectors hold the rows of this process.
+      const unsigned int n   = 3 * my_rows.size();
+      const auto         own = [&](const Values &values) {
+        std::vector<double> part(n);
+        for (unsigned int row = 0; row < my_rows.size(); ++row)
           for (unsigned int b = 0; b < 3; ++b)
-            z[j][b] = src(3 * j + b);
-        const Values r = apply(z, true);
-        for (unsigned int j = 0; j < N; ++j)
-          for (unsigned int b = 0; b < 3; ++b)
-            dst(3 * j + b) = -r[j][b];
+            part[3 * row + b] = values[my_rows[row]][b];
+        return part;
       };
-      preconditioner.action = [&](Vector<double>       &dst,
-                                  const Vector<double> &src) {
-        precondition(dst, src);
+      const auto products = [&](const std::vector<std::vector<double>> &a,
+                                const std::vector<double>              &b) {
+        std::vector<double> result(a.size(), 0.);
+        for (unsigned int k = 0; k < a.size(); ++k)
+          for (unsigned int row = 0; row < n; ++row)
+            result[k] += a[k][row] * b[row];
+        Utilities::MPI::sum(result, comm, result);
+        return result;
       };
-      const Values   known = apply(prescribed, false);
-      Vector<double> rhs(3 * N), z(3 * N);
-      for (unsigned int j = 0; j < N; ++j)
-        for (unsigned int b = 0; b < 3; ++b)
-          {
-            rhs(3 * j + b) = known[j][b];
-            z(3 * j + b)   = guess[j][b];
-          }
-      iterations = 0;
-      if (rhs.l2_norm() == 0)
+      const auto add = [&](std::vector<double>       &a,
+                           const double               factor,
+                           const std::vector<double> &b) {
+        for (unsigned int row = 0; row < n; ++row)
+          a[row] += factor * b[row];
+      };
+      const auto norm = [&](const std::vector<double> &a) {
+        return std::sqrt(products({a}, a)[0]);
+      };
+
+      iterations              = 0;
+      std::vector<double> r   = own(apply(prescribed, false));
+      const double        rhs = norm(r);
+      if (rhs == 0)
         return Values(N);
-      SolverControl control(500, multipole.tolerance * rhs.l2_norm());
-      SolverGMRES<Vector<double>>::AdditionalData gmres;
-      gmres.max_basis_size        = 100;
-      gmres.right_preconditioning = true;
-      SolverGMRES<Vector<double>> solver(control, gmres);
-      solver.solve(matrix, z, rhs, preconditioner);
-      iterations = control.last_step();
+      const double accuracy =
+        (tolerance > 0 ? tolerance : multipole.tolerance) * rhs;
+      std::vector<double> x = own(guess);
+      if (norm(x) > 0)
+        add(r, 1., own(apply(guess, true)));
+      const auto known = products(krylov_images, r);
+      for (unsigned int k = 0; k < known.size(); ++k)
+        {
+          add(x, known[k], krylov_directions[k]);
+          add(r, -known[k], krylov_images[k]);
+        }
+      double residual_norm = norm(r);
+      // The next direction is the residual, preconditioned; the last image if
+      // the residual did not fall, which would give the same direction again.
+      bool stagnates = false;
+      while (residual_norm > accuracy)
+        {
+          AssertThrow(iterations < 500,
+                      ExcMessage("The solution of the body does not converge."));
+          ++iterations;
+          const auto &next = stagnates ? krylov_images.back() : r;
+          Vector<double> source(3 * N), direction(3 * N);
+          for (unsigned int row = 0; row < my_rows.size(); ++row)
+            for (unsigned int b = 0; b < 3; ++b)
+              source(3 * my_rows[row] + b) = next[3 * row + b];
+          precondition(direction, source);
+          Values z(N);
+          for (unsigned int j = 0; j < N; ++j)
+            for (unsigned int b = 0; b < 3; ++b)
+              z[j][b] = direction(3 * j + b);
+          std::vector<double> image = own(apply(z, true)), step = own(z);
+          for (double &value : image)
+            value = -value;
+          for (unsigned int pass = 0; pass < 2; ++pass)
+            {
+              const auto along = products(krylov_images, image);
+              for (unsigned int k = 0; k < along.size(); ++k)
+                {
+                  add(image, -along[k], krylov_images[k]);
+                  add(step, -along[k], krylov_directions[k]);
+                }
+            }
+          const double length = norm(image);
+          AssertThrow(length > 0, ExcMessage("The system is singular."));
+          for (unsigned int row = 0; row < n; ++row)
+            {
+              image[row] /= length;
+              step[row] /= length;
+            }
+          const double factor = products({image}, r)[0];
+          add(x, factor, step);
+          add(r, -factor, image);
+          krylov_images.push_back(std::move(image));
+          krylov_directions.push_back(std::move(step));
+          stagnates     = std::abs(factor) < 1e-3 * residual_norm;
+          residual_norm = norm(r);
+        }
+      // The first ones hold the smooth fields common to all solutions.
+      if (krylov_images.size() > multipole.recycled)
+        {
+          krylov_images.resize(multipole.recycled);
+          krylov_directions.resize(multipole.recycled);
+        }
       Values unknown(N);
-      for (unsigned int j = 0; j < N; ++j)
+      for (unsigned int row = 0; row < my_rows.size(); ++row)
         for (unsigned int b = 0; b < 3; ++b)
-          unknown[j][b] = z(3 * j + b);
+          unknown[my_rows[row]][b] = x[3 * row + b];
+      sum(unknown);
       return unknown;
     }
   std::vector<Tensor<1, 3>> known_u(N), known_t(N);
@@ -668,6 +728,8 @@ KelvinCollocation::assemble_multipole(const bool           linear_displacements,
 {
   const unsigned int N = n_cells();
   multipole            = data;
+  krylov_images.clear();
+  krylov_directions.clear();
   H.reinit(0, 0);
   G.reinit(0, 0);
   stencils = linear_displacements ? gradient_stencils() :

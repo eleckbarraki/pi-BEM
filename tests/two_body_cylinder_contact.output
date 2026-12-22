@@ -1,5 +1,0 @@
-
-DEAL::Hertz: peak pressure 821.8, half width 0.2324
-DEAL::  cylinder 1184 cells, 468 candidates; block 1888 cells, 684 in the contact, largest ratio of the cells 0.9969
-DEAL::  approach 0.1052, force per length in the middle 300.0, over the whole length 284.6
-DEAL::  peak pressure 823.9 (Hertz ratio 1.003), half width 0.2304 (ratio 0.9916), L2 error of the pressure 0.06172

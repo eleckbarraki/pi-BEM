@@ -17,6 +17,7 @@
 #include "half_space_contact.h"
 #include "kelvin_collocation.h"
 #include "obstacle_distance.h"
+#include "screened_gap.h"
 
 using namespace dealii;
 
@@ -49,23 +50,24 @@ using namespace dealii;
  * the load unevenly between the cells of B, with the same effect (the
  * patch test, tests/two_body_patch).
  *
- * The gap and the normals come from an ObstacleDistance on the mesh of B:
- * either the screened field, h = d_kappa / a with a the boundary slope at
- * the closest point and n its normalised gradient, or the closest point of
- * the mesh itself. The field is smooth across the edges of the cells, the
- * closest point is exact where B is smooth. At the sharp edges of B the
- * flux of the field is singular and the gap from it wrong by tens of
- * percent on the first cells: there the closest point takes its place.
+ * The gap and the normals come from the screened field around B
+ * (ScreenedGap), which is computed here, and so do the candidates: the cells
+ * of A whose gap is below the band. With kappa = 0 they come from the closest
+ * points of the mesh of B instead, exact but a search: a reference for the
+ * field. The transfer between the two meshes is geometrical in both cases.
  *
  * With a body whose KelvinCollocation uses the multipole method, or with
  * AdditionalData::iterative, C = C_A + C_B is not formed: a product with
- * the pressures is a solution of each body. With C_0 the compliance of two
+ * the pressures is a solution of each body. C_0 is the compliance of two
  * half-spaces on the same cells and with the same transfer, which contains
- * the local, stiff part of C, the pressures are the limit of
+ * the local, stiff part of C; C - C_0 is smooth and needs few directions.
+ * Each step solves the contact with
  *
- *   p_(k+1) = the contact with C_0 and the gaps h + n . t + (C - C_0) p_k,
+ *   C_k = C_0 + sum_j e_j (q_j, .),  e_j = (C - C_0) q_j,
  *
- * a few steps, since C - C_0 is smooth. C_0 is not formed either: point
+ * q_j orthonormal, equal to C on the pressures met so far, and adds as q_k
+ * the part of its pressures outside of their span, until there is none. The
+ * directions serve the next approaches too. C_0 is not formed either: point
  * loads by the multipole method, with a sparse matrix for the near cells.
  * Memory and time then grow in proportion to the cells.
  *
@@ -93,30 +95,28 @@ public:
 
   struct AdditionalData
   {
-    /// The gap and the normals from the screened field, or from the closest
-    /// point of the mesh of B.
-    bool screened_gap = true;
-    /// The layers of cells of B along its sharp edges where the closest
-    /// point replaces the screened field.
-    unsigned int edge_layers = 2;
+    /// The field for the gap.
+    ScreenedGap::AdditionalData field;
     /// Gauss points in each direction of a cell of A for its part beyond
     /// the edges of B, whose load goes to the closest cell.
     unsigned int transfer_points = 16;
     /// Solve by iterations without C_A and C_B; always with multipoles.
     bool iterative = false;
-    /// Of the iterations, the relative change of the pressures.
-    double tolerance = 1e-6;
+    /// Of the iterations, the part of the pressures whose displacements are
+    /// not computed yet, relative; the truncation of the expansions of
+    /// KelvinCollocation changes them by some 1e-4.
+    double tolerance = 1e-5;
   };
 
   /// The contact between the cells of A with a prescribed traction whose
-  /// gap is below band and B, whose mesh distance_to_B was built on. The
-  /// band must exceed the approaches to solve for; the compliances grow
-  /// with its square. Collective, for the evaluation of distance_to_B.
-  TwoBodyContact(const Body             &A,
-                 const Body             &B,
-                 const ObstacleDistance &distance_to_B,
-                 const double            band,
-                 const AdditionalData   &data);
+  /// gap is below band and B, with the screening kappa of the field, or 0 for
+  /// the closest points. The band must exceed the approaches to solve for;
+  /// the compliances grow with its square. Collective.
+  TwoBodyContact(const Body           &A,
+                 const Body           &B,
+                 const double          kappa,
+                 const double          band,
+                 const AdditionalData &data);
 
   struct Solution : public HalfSpaceContact::Solution
   {
@@ -125,7 +125,9 @@ public:
   };
 
   /// The contact after the rigid approach of A, the translation of its
-  /// prescribed part, B held on its own.
+  /// prescribed part, B held on its own. By iterations, each solution starts
+  /// from what the last ones learnt: a sequence of approaches costs little
+  /// more than one.
   Solution
   solve(const Tensor<1, 3> &approach) const;
 
@@ -165,6 +167,13 @@ public:
     return area;
   }
 
+  /// The screened field around B, null with kappa = 0.
+  const ScreenedGap *
+  field() const
+  {
+    return screened_gap.get();
+  }
+
   /// C_A and C_B, empty if the contact is solved by iterations.
   const FullMatrix<double> &
   compliance_A() const
@@ -192,6 +201,7 @@ private:
   find_candidates(const Body             &A,
                   const Body             &B,
                   const ObstacleDistance &distance_to_B,
+                  const double            kappa,
                   const AdditionalData   &data);
 
   void
@@ -222,6 +232,7 @@ private:
   const MPI_Comm            comm;
   const double              tolerance;
   const double              band;
+  std::unique_ptr<ScreenedGap> screened_gap;
   std::vector<unsigned int> cells_A, cells_B;
   std::vector<double>       h, area;
   std::vector<Tensor<1, 3>> n;
@@ -229,6 +240,11 @@ private:
   Rows                      W, P;
   bool                      iterative;
   FullMatrix<double>        C_A, C_B;
+
+  /// Of the solutions by iterations, the last pressures, the directions q_j
+  /// and the corrections e_j = (C - C_0) q_j.
+  mutable std::vector<double>              last_pressure;
+  mutable std::vector<std::vector<double>> directions, corrections;
 
   /// C_0: the loads p_j times these, at the centres of the cells, through
   /// their potential, the differences of the near cells in the rows of this

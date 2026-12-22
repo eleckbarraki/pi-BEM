@@ -21,8 +21,6 @@
 #include <memory>
 
 #include "kelvin_collocation.h"
-#include "obstacle_distance.h"
-#include "screened_dirichlet_flux.h"
 #include "tests.h"
 #include "two_body_contact.h"
 
@@ -85,7 +83,8 @@ struct Body
   }
 
   // Hold the cells whose centre is farther than depth from the contact
-  // point along the axis of the contact. With multipole, no matrices.
+  // point along the axis of the contact. With multipole, or on meshes too
+  // large for them, no matrices.
   void
   assemble(const Tensor<1, 3>                     &axis,
            const double                            depth,
@@ -100,6 +99,8 @@ struct Body
       held[i] = std::abs((kelvin->centre(i) - pole) * axis) > depth;
     if (multipole != nullptr)
       kelvin->assemble_multipole(true, *multipole);
+    else if (kelvin->n_cells() > 2000)
+      kelvin->assemble_multipole(true, KelvinCollocation::MultipoleData());
     else
       kelvin->assemble(true);
     kelvin->factorize(held);
@@ -207,45 +208,6 @@ make_block(const double        young,
   body->assemble(rotation * Tensor<1, 3>({0., 0., 1.}), 1.99, multipole);
   return body;
 }
-
-
-// The distance to B. With computed_flux the screened field outside of it, by
-// the multipole method where fmm gives the parameters; without, only its
-// closest points.
-struct Distance
-{
-  Distance(const Body                       &B,
-           const double                      kappa,
-           const bool                        computed_flux,
-           const LaplaceFMM::AdditionalData *fmm = nullptr)
-    : fe(1)
-    , dof_handler(B.tria)
-  {
-    dof_handler.distribute_dofs(fe);
-    Vector<double> trace(dof_handler.n_dofs()), flux(dof_handler.n_dofs());
-    trace = 1;
-    if (computed_flux)
-      flux = screened_dirichlet_flux(B.mapping,
-                                     dof_handler,
-                                     Functions::ConstantFunction<3>(1.),
-                                     kappa,
-                                     true,
-                                     4,
-                                     MPI_COMM_WORLD,
-                                     fmm);
-    ObstacleDistance::AdditionalData data;
-    data.exterior = true;
-    data.use_fmm  = fmm != nullptr;
-    if (fmm != nullptr)
-      data.fmm_order = fmm->order;
-    distance      = std::make_unique<ObstacleDistance>(
-      B.mapping, dof_handler, 2, trace, flux, kappa, MPI_COMM_WORLD, data);
-  }
-
-  const FE_DGQ<2, 3>                fe;
-  DoFHandler<2, 3>                  dof_handler;
-  std::unique_ptr<ObstacleDistance> distance;
-};
 
 
 // The solution against Hertz's: the force at the indentation, the contact
