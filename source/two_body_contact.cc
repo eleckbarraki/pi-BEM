@@ -374,14 +374,16 @@ TwoBodyContact::find_candidates(const Body             &A,
                                                    B.deformed);
       const auto read = [&](const std::vector<Point<3>> &x) {
         std::vector<Point<3>>     inquired;
+        std::vector<Tensor<1, 3>> facing;
         std::vector<unsigned int> index;
         for (unsigned int i = 0; i < x.size(); ++i)
           if (outside[i])
             {
               inquired.push_back(x[i]);
+              facing.push_back(A.kelvin.normal(cells[i]));
               index.push_back(i);
             }
-        const auto from_field = screened_gap->evaluate(inquired);
+        const auto from_field = screened_gap->evaluate(inquired, facing);
         std::fill(gap.begin(),
                   gap.end(),
                   std::numeric_limits<double>::infinity());

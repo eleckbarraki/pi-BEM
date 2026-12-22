@@ -1,0 +1,12 @@
+
+DEAL::Closest point
+DEAL::  A 1152 cells, B 896, largest ratio of the cells 1.000
+DEAL::  largest error of the gap over the approach, inside 0.000, at the edge 0.000, of the normal 0.000
+DEAL::  all the cells inside touch 1, part of the force outside 0.000
+DEAL::  force over that on a half-space 1.175
+DEAL::  pressure at the centre over the exact one 1.016, L1 error over the force: cells inside 0.01085, at the edge 0.002660
+DEAL::Screened field
+DEAL::  largest error of the gap over the approach, inside 0.007932, at the edge 0.002099, of the normal 0.004860
+DEAL::  all the cells inside touch 1, part of the force outside 0.000
+DEAL::  force over that on a half-space 1.179
+DEAL::  pressure at the centre over the exact one 1.007, L1 error over the force: cells inside 0.01858, at the edge 0.01069

@@ -58,6 +58,7 @@ ScreenedGap::ScreenedGap(const Triangulation<2, 3>   &body,
   : kappa(kappa)
   , reach(reach)
   , steps(data.steps)
+  , comm(comm)
   , mapping(std::make_unique<MappingQ<2, 3>>(mapping_degree))
   , fe(1)
   , dof_handler(triangulation)
@@ -136,11 +137,21 @@ ScreenedGap::ScreenedGap(const Triangulation<2, 3>   &body,
                                                 kappa,
                                                 comm,
                                                 distance_data);
+  distance_data.use_fmm = false;
+  direct   = std::make_unique<ObstacleDistance>(*mapping,
+                                                dof_handler,
+                                                mapping_degree,
+                                                trace,
+                                                flux,
+                                                kappa,
+                                                comm,
+                                                distance_data);
 }
 
 
 std::vector<ScreenedGap::Gap>
-ScreenedGap::evaluate(const std::vector<Point<3>> &points) const
+ScreenedGap::evaluate(const std::vector<Point<3>>     &points,
+                      const std::vector<Tensor<1, 3>> &facing) const
 {
   std::vector<Gap> gaps(points.size(),
                         {std::numeric_limits<double>::infinity(),
@@ -163,32 +174,128 @@ ScreenedGap::evaluate(const std::vector<Point<3>> &points) const
         }
     }
 
+  // The search from each point: a foot, with the normal measured close to
+  // it, and one on trial.
+  struct Search
+  {
+    Point<3>     foot;
+    Tensor<1, 3> normal;
+    double       distance = std::numeric_limits<double>::infinity();
+    // The height over the foot of the last Newton step, the length of the
+    // way along the surface on trial, 0 before the first, and the part of
+    // the whole way that it is.
+    double height = 0, way = 0, part = 1;
+    // Where the field was last read, outside; the factor of the next height,
+    // and whether nothing was read yet on this way.
+    Point<3> outside;
+    double   closer = 0.1;
+    bool     start  = true;
+  };
+  const double        tolerance = 3e-4;
+  std::vector<Search> best(points.size()), trial(points.size());
   for (unsigned int step = 0; step < steps && !index.empty(); ++step)
     {
-      const auto                values = distance->evaluate(x, true);
+      // Few points against all cells take less than the expansions.
+      const bool few = x.size() * triangulation.n_active_cells() <
+                       1000000 * Utilities::MPI::n_mpi_processes(comm);
+      const auto values = (few ? *direct : *distance).evaluate(x, true);
       std::vector<unsigned int> next;
       std::vector<Point<3>>     next_x;
       for (unsigned int k = 0; k < index.size(); ++k)
         {
-          const unsigned int  i = index[k];
-          const Tensor<1, 3> &g = values[k].distance_gradient;
-          Gap                &gap = gaps[i];
-          // Farther, or inside, where phi is 0.
-          if (step == 0 && !(values[k].distance < farthest))
+          const unsigned int  i     = index[k];
+          const Tensor<1, 3> &g     = values[k].distance_gradient;
+          const double        slope = g.norm();
+          Search             &now = trial[i], &old = best[i];
+          // Not in the body, nor closer to it than the error of the field.
+          const bool valid = std::isfinite(values[k].distance) &&
+                             values[k].distance > 0 && std::isfinite(slope) &&
+                             slope > 0.1;
+          if (step == 0 && !(valid && values[k].distance < farthest))
             continue;
-          // Closer to the body than the error of the field: the last foot.
-          if (step > 0 && !(values[k].distance > 0 && g.norm() > 0.1))
+          double moved = 0;
+          if (valid)
+            {
+              const Point<3> foot =
+                x[k] - values[k].distance / (slope * slope) * g;
+              moved        = step == 0 ? foot.distance(x[k]) :
+                                         foot.distance(now.foot);
+              now.foot     = foot;
+              now.normal   = g / slope;
+              now.distance = points[i].distance(foot);
+              now.outside  = x[k];
+              now.start    = false;
+            }
+          else if (!now.start && now.height > 1e-3 * now.distance)
+            {
+              // Beyond an edge d grows like a power of the distance from it
+              // smaller than one, and the Newton step leads into the body:
+              // half the way back.
+              next_x.push_back(now.outside + 0.5 * (x[k] - now.outside));
+              next.push_back(i);
+              now.height = next_x.back().distance(now.foot);
+              now.closer = 0.5;
+              continue;
+            }
+          const double scale = now.distance;
+          if (!(scale > 0))
+            {
+              old = now;
+              continue;
+            }
+          // Again from closer to the foot, until it stays.
+          const double lowest = 1e-3 * scale;
+          if (valid && moved > 0.1 * std::max(now.way, tolerance * scale) &&
+              (step == 0 || now.height > 1.001 * lowest))
+            {
+              now.height =
+                std::max(lowest,
+                         now.closer * (step == 0 ? scale : now.height));
+              next.push_back(i);
+              next_x.push_back(now.foot + now.height * now.normal);
+              continue;
+            }
+          // A way that does not lead closer was too long.
+          if (now.way == 0 || (valid && now.distance < old.distance))
+            {
+              now.part = std::min(1., 2 * now.part);
+              old      = now;
+            }
+          else
+            old.part = 0.25 * now.part;
+          const Tensor<1, 3> r     = points[i] - old.foot;
+          // Too far, or the face there is turned away: not wanted.
+          if (old.distance > 1.5 * reach ||
+              (!facing.empty() && r * facing[i] > -0.3 * old.distance))
+            {
+              old.distance = std::numeric_limits<double>::infinity();
+              now          = old;
+              continue;
+            }
+          const Tensor<1, 3> along = r - (r * old.normal) * old.normal;
+          now                      = old;
+          now.way                  = old.part * along.norm();
+          if (now.way < tolerance * old.distance)
             continue;
-          gap.foot     = x[k] - values[k].distance / g.norm_square() * g;
-          gap.normal   = points[i] - gap.foot;
-          gap.distance = gap.normal.norm();
-          if (gap.distance > 0)
-            gap.normal /= gap.distance;
+          now.height = std::max(0.1 * now.way, 1e-3 * old.distance);
+          now.foot += old.part * along;
+          now.start = true;
           next.push_back(i);
-          next_x.push_back(gap.foot + 0.1 * (points[i] - gap.foot));
+          next_x.push_back(now.foot + now.height * old.normal);
         }
       index = next;
       x     = next_x;
+    }
+  for (unsigned int i = 0; i < points.size(); ++i)
+    {
+      const Search &found =
+        std::isfinite(best[i].distance) ? best[i] : trial[i];
+      gaps[i].foot     = found.foot;
+      gaps[i].distance = found.distance;
+      if (found.distance > 0 && std::isfinite(found.distance))
+        gaps[i].normal = (points[i] - found.foot) / found.distance;
+      else
+        gaps[i].normal = found.normal;
     }
   for (auto &gap : gaps)
     if (gap.distance > reach)

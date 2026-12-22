@@ -29,13 +29,20 @@ using namespace dealii;
  * mesh: phi, the solution of (-Delta + kappa^2) phi = 0 outside of the body
  * with phi = 1 on it, and d = -log(phi) / kappa.
  *
- * The body is the level set d = 0. From a point x the Newton step
- * y - d(y) grad d / |grad d|^2 leads near to it, and is repeated from a point
- * y a tenth of the way from there to x: with y on the segment, a fixed point
- * z of the step is the foot of the normal of the level set through x, so
- * that |x - z| is the distance and (x - z) / |x - z| the normal. The error of
- * the linearisation falls with the square of the distance of y from the
- * body, whatever kappa. The points y stay outside, where phi is smooth.
+ * The body is the level set d = 0, and the gap of x the smallest distance
+ * |x - z| from its points z. From x the Newton step
+ * y - d(y) grad d / |grad d|^2 leads near to the body, and is repeated from
+ * a tenth of the height above the foot found, down to a thousandth of the
+ * gap, until the foot stays. There grad d is the normal n of the body, and
+ * the foot moves by the part of x - z along the surface, is brought back to
+ * it by the same steps, and is kept if it is closer to x: otherwise a quarter
+ * of the way. On a smooth face one move is enough. At a sharp edge the level
+ * sets are round at the height of the distance from it, so that the normal
+ * read at any fixed height is wrong at the points closer to the edge than
+ * that; the height falls with the length of the moves, and the foot goes to
+ * the edge itself when that is the closest. Beyond the edge d grows like
+ * r^(2/3), the Newton step is too long by a half, and a foot in the body
+ * goes back half the way. The points y stay outside, where phi is smooth.
  *
  * The quotient d / a with the slope a = q / kappa of the field on the body
  * (ObstacleDistance::boundary_slopes) is the first order of the same gap: it
@@ -48,7 +55,8 @@ using namespace dealii;
  * met: the field has its own copy of the mesh of the body, whose cells along
  * the sharp edges are refined edge_refinements times, only within reach of
  * the points where the gap is wanted. The mesh of the body itself is as it
- * was.
+ * was. The gaps hold up to a distance from the edge of the size of those
+ * cells, closer to it with a larger kappa.
  */
 class ScreenedGap
 {
@@ -57,8 +65,8 @@ public:
   {
     /// Levels of the cells along the sharp edges below those of the body.
     unsigned int edge_refinements = 3;
-    /// The Newton steps, from the second one a tenth of the gap away.
-    unsigned int steps = 2;
+    /// At most so many readings of the field for a point.
+    unsigned int steps = 32;
     /// The multipole method for the flux and the field, or neither.
     bool                       use_fmm = true;
     LaplaceFMM::AdditionalData fmm;
@@ -91,9 +99,12 @@ public:
     Tensor<1, 3> normal;
   };
 
-  /// The gaps from the points, on every process.
+  /// The gaps from the points, on every process. With the normals facing of
+  /// the surface on which the points lie, infinite where it does not face the
+  /// body, which saves the search beyond the edges.
   std::vector<Gap>
-  evaluate(const std::vector<Point<3>> &points) const;
+  evaluate(const std::vector<Point<3>>     &points,
+           const std::vector<Tensor<1, 3>> &facing = {}) const;
 
   const ObstacleDistance &
   field() const
@@ -120,12 +131,14 @@ private:
 
   const double       kappa, reach;
   const unsigned int steps;
+  const MPI_Comm     comm;
   Tree               tree;
   Triangulation<2, 3>               triangulation;
   std::unique_ptr<MappingQ<2, 3>>   mapping;
   const FE_DGQ<2, 3>                fe;
   DoFHandler<2, 3>                  dof_handler;
-  std::unique_ptr<ObstacleDistance> distance;
+  /// The field by the multipole method, and by sums over all cells.
+  std::unique_ptr<ObstacleDistance> distance, direct;
   unsigned int                      iterations = 0;
 };
 
