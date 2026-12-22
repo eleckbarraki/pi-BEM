@@ -1,0 +1,19 @@
+
+DEAL::Sphere to ellipsoid
+DEAL::  108 cells: largest error of the displacements 0.0005863, of the gap 0.0003797, of the normal 0.002825
+DEAL::  480 cells: largest error of the displacements 3.578e-05, of the gap 7.132e-06, of the normal 0.0002253
+DEAL::Rigid block
+DEAL::  undeformed: force 0.02165, radius 0.2441, peak 0.1715
+DEAL::  deformed: force 0.02165, radius 0.2441, peak 0.1715
+DEAL::  changes of the pressures by step below 1e-5 below 1e-5; from the third on, less than a third of the last: 1
+DEAL::Rigid sphere
+DEAL::  undeformed: force 0.01563, radius 0.1730, peak 0.2442
+DEAL::  deformed: force 0.01563, radius 0.1730, peak 0.2442
+DEAL::  changes of the pressures by step 0.0002553 below 1e-5; from the third on, less than a third of the last: 1
+DEAL::  exact distance, undeformed: force 0.01563, radius 0.1730, peak 0.2442
+DEAL::  exact distance, deformed: force 0.01563, radius 0.1730, peak 0.2442
+DEAL::  largest difference of a pressure from the exact distance below 1e-4 of the peak: 1
+DEAL::Elastic spheres
+DEAL::  undeformed: force 0.01095, radius 0.1892, peak 0.1442
+DEAL::  deformed: force 0.01106, radius 0.1905, peak 0.1428
+DEAL::  changes of the pressures by step 0.01237 0.008210; from the third on, less than a third of the last: 1

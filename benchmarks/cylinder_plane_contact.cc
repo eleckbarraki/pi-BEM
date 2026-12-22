@@ -7,20 +7,35 @@
 //
 // The compliance of the sides near the contact comes from one solution for
 // each on each body, dealt out to the processes; then an active set for the
-// force 300 per unit length. It prints the peak pressure, the half width
-// from the second moment and the L2 distance to Hertz, and writes the
-// pressures by side, "x0 x1 p", to cylinder_plane_contact.txt.
+// force per unit length, 300 in the test. It prints the peak pressure, the
+// half width from the second moment and the L2 distance to Hertz, and writes
+// the pressures by side, "x0 x1 p", to cylinder_plane_contact.txt.
 //
 // Given the pressures in the middle of the test (its last argument), it
 // prints their L2 distance to the reference averaged on the same cells.
 //
-//   cylinder_plane_contact <side of the cells in the contact> [profiles]
+// With iterations, the gap is that of the deformed surfaces, the elasticity
+// still that of small strains: each step moves both surfaces by the last
+// displacements, takes the foot, the normal and the gap of every quadrature
+// point of the circle on the block there, loads both bodies along these
+// normals at these points, and solves the contact linearised about them. The
+// pressures are per length of the undeformed circle.
+//
+//   cylinder_plane_contact <side of the cells in the contact> <force>
+//                          <iterations of the deformed geometry> [profiles]
 //
 // Ratios to Hertz with sides of 0.0025: peak 1.0099, half width 0.9869, L2
 // distance 3.1 percent (1.0098, 0.9868 and 3.3 with 0.005). With the parabola
 // x^2 / 2 for the gap instead of the circle, on the same bodies, 1.0065,
 // 0.9934 and 1.7 percent: the rest is their finite size. The memory is about
 // 1 GB for each process with 0.005 and 3.3 GB with 0.0025.
+//
+// About the deformed surfaces, with sides of 0.01: at the force 300 the peak
+// goes from 1.0095 to 1.0068 and the half width from 0.9869 to 0.9892; at
+// 1200, from 1.0384 to 1.0329 and from 0.9510 to 0.9554. A step gains a
+// factor of ten. DeformedContact, on cylinders of length 3, 6 and 9 on a
+// longer block with cells of 0.1, lowers the peak at 1200 by 0.39, 0.46 and
+// 0.49 percent, here 0.53.
 
 #include <deal.II/base/function.h>
 #include <deal.II/base/mpi.h>
@@ -57,7 +72,7 @@ using namespace dealii;
 
 namespace
 {
-  const double gap = 0.05, load = 300.;
+  const double gap = 0.05;
 
   // A side of the circle: its load on the degrees of freedom of a body
   // under a unit pressure.
@@ -169,6 +184,20 @@ namespace
         }
     }
 
+    // The displacements under the sum of the loads times the factors.
+    Vector<double>
+    solve(const std::vector<Load> &loads, const std::vector<double> &factors)
+    {
+      Vector<double> x(dof_handler.n_dofs());
+      for (unsigned int j = 0; j < loads.size(); ++j)
+        for (const auto &[dof, value] : loads[j])
+          x(dof) += factors[j] * value;
+      constraints.condense(x);
+      inverse.solve(x);
+      constraints.distribute(x);
+      return x;
+    }
+
     const double                 young, poisson;
     Triangulation<2>             tria;
     const MappingQ<2>            mapping;
@@ -178,6 +207,37 @@ namespace
     SparsityPattern              sparsity;
     SparseMatrix<double>         matrix;
     mutable SparseDirectUMFPACK  inverse;
+  };
+
+
+  // The shape functions at a point of a surface, and on the block their
+  // derivatives along it.
+  struct Trace
+  {
+    struct Entry
+    {
+      types::global_dof_index dof;
+      unsigned int            component;
+      double                  value, derivative;
+    };
+    std::vector<Entry> entries;
+
+    Tensor<1, 2>
+    value(const Vector<double> &u) const
+    {
+      Tensor<1, 2> sum;
+      for (const auto &e : entries)
+        sum[e.component] += e.value * u(e.dof);
+      return sum;
+    }
+    Tensor<1, 2>
+    derivative(const Vector<double> &u) const
+    {
+      Tensor<1, 2> sum;
+      for (const auto &e : entries)
+        sum[e.component] += e.derivative * u(e.dof);
+      return sum;
+    }
   };
 
 
@@ -219,6 +279,8 @@ main(int argc, char **argv)
   Utilities::MPI::MPI_InitFinalize mpi(argc, argv, 1);
   const bool   root = Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0;
   const double side = argc > 1 ? std::atof(argv[1]) : 0.005;
+  const double load = argc > 2 ? std::atof(argv[2]) : 300.;
+  const unsigned int iterations = argc > 3 ? std::atoi(argv[3]) : 0;
 
   Body A(7000., 0.3), B(70000., 0.45);
   const double modulus =
@@ -243,12 +305,34 @@ main(int argc, char **argv)
       if (face->at_boundary() && std::abs(face->center()[1]) < 1e-10)
         top[std::max(face->vertex(0)[0], face->vertex(1)[0])] = cell;
 
+  const auto trace_on_block = [&](const double x) {
+    const auto                           cell = top.lower_bound(x)->second;
+    const Point<2>                       xi =
+      B.mapping.transform_real_to_unit_cell(cell, Point<2>(x, 0.));
+    const double width = cell->extent_in_direction(0);
+    std::vector<types::global_dof_index> dofs(B.fe.n_dofs_per_cell());
+    cell->get_dof_indices(dofs);
+    Trace trace;
+    for (unsigned int i = 0; i < dofs.size(); ++i)
+      {
+        const unsigned int c = B.fe.system_to_component_index(i).first;
+        trace.entries.push_back({dofs[i],
+                                 c,
+                                 B.fe.shape_value_component(i, xi, c),
+                                 B.fe.shape_grad_component(i, xi, c)[0] /
+                                   width});
+      }
+    return trace;
+  };
+
   // The sides of the circle near the contact, by their left end, with their
-  // loads on both bodies and the mean of the gap.
+  // quadrature points.
   struct Side
   {
-    double x0, x1, length, h;
-    Load   on_A, on_B;
+    double                x0, x1, length;
+    std::vector<Point<2>> points;
+    std::vector<double>   weights;
+    std::vector<Trace>    traces;
   };
   std::vector<Side>                    sides;
   const QGauss<1>                      rule(6);
@@ -265,36 +349,26 @@ main(int argc, char **argv)
         if (!face->at_boundary() || face->center()[1] > gap + 0.5 ||
             std::abs(face->center()[0]) > 1.15 * a0)
           continue;
+        values.reinit(cell, f);
+        cell->get_dof_indices(dofs);
         Side s{std::min(face->vertex(0)[0], face->vertex(1)[0]),
                std::max(face->vertex(0)[0], face->vertex(1)[0]),
                0.,
-               0.,
-               {},
+               values.get_quadrature_points(),
+               values.get_JxW_values(),
                {}};
-        values.reinit(cell, f);
-        cell->get_dof_indices(dofs);
-        std::map<types::global_dof_index, double> on_A, on_B;
         for (const unsigned int q : values.quadrature_point_indices())
           {
-            const Point<2> x = values.quadrature_point(q);
-            const double   w = values.JxW(q);
-            s.length += w;
-            s.h += w * x[1];
+            s.length += s.weights[q];
+            Trace trace;
             for (unsigned int i = 0; i < dofs.size(); ++i)
-              if (A.fe.system_to_component_index(i).first == 1)
-                on_A[dofs[i]] += w * values.shape_value_component(i, q, 1);
-            const auto     below = top.lower_bound(x[0])->second;
-            const Point<2> xi    = B.mapping.transform_real_to_unit_cell(
-              below, Point<2>(x[0], 0.));
-            std::vector<types::global_dof_index> dofs_B(dofs.size());
-            below->get_dof_indices(dofs_B);
-            for (unsigned int i = 0; i < dofs.size(); ++i)
-              if (B.fe.system_to_component_index(i).first == 1)
-                on_B[dofs_B[i]] += w * B.fe.shape_value_component(i, xi, 1);
+              {
+                const unsigned int c = A.fe.system_to_component_index(i).first;
+                trace.entries.push_back(
+                  {dofs[i], c, values.shape_value_component(i, q, c), 0.});
+              }
+            s.traces.push_back(trace);
           }
-        s.h /= s.length;
-        s.on_A.assign(on_A.begin(), on_A.end());
-        s.on_B.assign(on_B.begin(), on_B.end());
         sides.push_back(s);
       }
   std::sort(sides.begin(), sides.end(), [](const Side &a, const Side &b) {
@@ -302,67 +376,118 @@ main(int argc, char **argv)
   });
   const unsigned int n = sides.size();
 
-  // g = h - approach + C p, the opposite loads on the two bodies opening the
-  // gap both.
-  FullMatrix<double> C(n, n);
-  {
-    std::vector<Load> loads;
-    for (const auto &s : sides)
-      loads.push_back(s.on_A);
-    A.add_compliance(loads, C);
-    loads.clear();
-    for (const auto &s : sides)
-      loads.push_back(s.on_B);
-    B.add_compliance(loads, C);
-  }
-  Utilities::MPI::sum(C, MPI_COMM_WORLD, C);
-  for (unsigned int i = 0; i < n; ++i)
-    for (unsigned int j = 0; j < n; ++j)
-      C(i, j) /= sides[i].length;
-
-  // The pressures and the approach for the force on the active sides.
-  std::vector<bool> active(n);
+  Vector<double>      u_A(A.dof_handler.n_dofs()), u_B(B.dof_handler.n_dofs());
+  double              approach = 0;
+  std::vector<double> p(n, 0.);
+  std::vector<bool>   active(n);
   for (unsigned int i = 0; i < n; ++i)
     active[i] = std::abs(sides[i].x0 + sides[i].x1) < 2 * a0;
-  std::vector<double> p;
-  double              approach = 0;
-  for (bool changed = true; changed;)
+  for (unsigned int step = 0; step <= iterations; ++step)
     {
-      std::vector<unsigned int> index;
-      for (unsigned int i = 0; i < n; ++i)
-        if (active[i])
-          index.push_back(i);
-      const unsigned int m = index.size();
-      FullMatrix<double> system(m + 1, m + 1);
-      Vector<double>     rhs(m + 1), x(m + 1);
-      for (unsigned int i = 0; i < m; ++i)
-        {
-          for (unsigned int j = 0; j < m; ++j)
-            system(i, j) = C(index[i], index[j]);
-          system(i, m) = -1;
-          system(m, i) = sides[index[i]].length;
-          rhs(i)       = -sides[index[i]].h;
-        }
-      rhs(m) = load;
-      system.gauss_jordan();
-      system.vmult(x, rhs);
-      p.assign(n, 0.);
-      for (unsigned int i = 0; i < m; ++i)
-        p[index[i]] = x(i);
-      approach = x(m);
-      changed  = false;
+      // About the displacements u_A - approach e and u_B, with n the normal
+      // of the block at the foot,
+      //   g = h - new approach (e . n) + C p,
+      // h the gap there less n . (u_A - approach e - u_B): the opposite
+      // loads on the two bodies both open the gap.
+      std::vector<Load>   loads_A(n), loads_B(n);
+      std::vector<double> h(n, 0.), vertical(n, 0.);
       for (unsigned int i = 0; i < n; ++i)
         {
-          double g = sides[i].h - approach;
-          for (unsigned int j = 0; j < n; ++j)
-            g += C(i, j) * p[j];
-          const bool now = active[i] ? p[i] > 0 : g < 0;
-          changed        = changed || now != active[i];
-          active[i]      = now;
+          std::map<types::global_dof_index, double> on_A, on_B;
+          for (unsigned int q = 0; q < sides[i].points.size(); ++q)
+            {
+              const double w = sides[i].weights[q];
+              Tensor<1, 2> v = sides[i].traces[q].value(u_A);
+              v[1] -= approach;
+              const Point<2> x = sides[i].points[q] + v;
+              // The foot, from the point of the block below.
+              double       foot = x[0];
+              Trace        below;
+              Tensor<1, 2> r, tangent, w_B;
+              for (unsigned int newton = 0; newton < 30; ++newton)
+                {
+                  below   = trace_on_block(foot);
+                  w_B     = below.value(u_B);
+                  tangent = below.derivative(u_B);
+                  tangent[0] += 1;
+                  r = x - (Point<2>(foot, 0.) + w_B);
+                  const double change = r * tangent / tangent.norm_square();
+                  if (std::abs(change) < 1e-13)
+                    break;
+                  foot += change;
+                }
+              const Tensor<1, 2> normal =
+                Tensor<1, 2>({-tangent[1], tangent[0]}) / tangent.norm();
+              h[i] += w / sides[i].length * (r * normal - normal * (v - w_B));
+              vertical[i] += w * normal[1];
+              for (const auto &e : sides[i].traces[q].entries)
+                on_A[e.dof] += w * normal[e.component] * e.value;
+              for (const auto &e : below.entries)
+                on_B[e.dof] -= w * normal[e.component] * e.value;
+            }
+          loads_A[i].assign(on_A.begin(), on_A.end());
+          loads_B[i].assign(on_B.begin(), on_B.end());
         }
+      FullMatrix<double> C(n, n);
+      A.add_compliance(loads_A, C);
+      B.add_compliance(loads_B, C);
+      Utilities::MPI::sum(C, MPI_COMM_WORLD, C);
+      for (unsigned int i = 0; i < n; ++i)
+        for (unsigned int j = 0; j < n; ++j)
+          C(i, j) /= sides[i].length;
+
+      // The pressures and the approach for the force on the active sides.
+      const std::vector<double> last = p;
+      for (bool changed = true; changed;)
+        {
+          std::vector<unsigned int> index;
+          for (unsigned int i = 0; i < n; ++i)
+            if (active[i])
+              index.push_back(i);
+          const unsigned int m = index.size();
+          FullMatrix<double> system(m + 1, m + 1);
+          Vector<double>     rhs(m + 1), x(m + 1);
+          for (unsigned int i = 0; i < m; ++i)
+            {
+              for (unsigned int j = 0; j < m; ++j)
+                system(i, j) = C(index[i], index[j]);
+              system(i, m) = -vertical[index[i]] / sides[index[i]].length;
+              system(m, i) = vertical[index[i]];
+              rhs(i)       = -h[index[i]];
+            }
+          rhs(m) = load;
+          system.gauss_jordan();
+          system.vmult(x, rhs);
+          p.assign(n, 0.);
+          for (unsigned int i = 0; i < m; ++i)
+            p[index[i]] = x(i);
+          approach = x(m);
+          changed  = false;
+          for (unsigned int i = 0; i < n; ++i)
+            {
+              double g = h[i] - approach * vertical[i] / sides[i].length;
+              for (unsigned int j = 0; j < n; ++j)
+                g += C(i, j) * p[j];
+              const bool now = active[i] ? p[i] > 0 : g < 0;
+              changed        = changed || now != active[i];
+              active[i]      = now;
+            }
+        }
+      AssertThrow(!active.front() && !active.back(),
+                  ExcMessage("The contact reaches the last sides."));
+      u_A = A.solve(loads_A, p);
+      u_B = B.solve(loads_B, p);
+      double change = 0;
+      for (unsigned int i = 0; i < n; ++i)
+        change = std::max(change, std::abs(p[i] - last[i]));
+      if (root)
+        std::cout << "step " << step << ": approach " << approach - gap
+                  << ", peak " << *std::max_element(p.begin(), p.end()) / p0
+                  << " of Hertz's, largest change of a pressure "
+                  << change / p0 << std::endl;
+      if (change < 1e-8 * p0)
+        break;
     }
-  AssertThrow(!active.front() && !active.back(),
-              ExcMessage("The contact reaches the last sides."));
 
   if (!root)
     return 0;
@@ -393,7 +518,7 @@ main(int argc, char **argv)
             << std::endl;
 
   // The profiles "x p ..." of the test, several cells at each |x|.
-  for (int k = 2; k < argc; ++k)
+  for (int k = 4; k < argc; ++k)
     {
       std::map<double, std::pair<double, unsigned int>> strips;
       std::ifstream                                     in(argv[k]);

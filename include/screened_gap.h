@@ -18,6 +18,7 @@
 #include <memory>
 #include <vector>
 
+#include "deformed_surface.h"
 #include "laplace_fmm.h"
 #include "obstacle_distance.h"
 
@@ -70,14 +71,17 @@ public:
 
   /// The field around the closed surface body, the gaps wanted within reach
   /// of it from points like the given ones. The mapping is of the degree
-  /// mapping_degree on the manifolds of the mesh. Collective, as all here.
+  /// mapping_degree on the manifolds of the mesh. With deformed, built on
+  /// body, the field is that around the deformed surface: the refined mesh
+  /// is moved. Collective, as all here.
   ScreenedGap(const Triangulation<2, 3>   &body,
               const unsigned int           mapping_degree,
               const double                 kappa,
               const std::vector<Point<3>> &points,
               const double                 reach,
               const MPI_Comm               comm = MPI_COMM_WORLD,
-              const AdditionalData        &data = AdditionalData());
+              const AdditionalData        &data = AdditionalData(),
+              const DeformedSurface       *deformed = nullptr);
 
   struct Gap
   {
@@ -118,7 +122,7 @@ private:
   const unsigned int steps;
   Tree               tree;
   Triangulation<2, 3>               triangulation;
-  const MappingQ<2, 3>              mapping;
+  std::unique_ptr<MappingQ<2, 3>>   mapping;
   const FE_DGQ<2, 3>                fe;
   DoFHandler<2, 3>                  dof_handler;
   std::unique_ptr<ObstacleDistance> distance;

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <numeric>
 
 namespace
@@ -32,6 +33,31 @@ namespace
           cells, std::vector<Tensor<1, 3>>(cells.size(), axis), cells);
       }
     return result;
+  }
+
+
+  // The surface of a body, moved if it is deformed.
+  const Triangulation<2, 3> &
+  mesh_of(const TwoBodyContact::Body &body)
+  {
+    return body.deformed != nullptr ? body.deformed->triangulation() :
+                                      body.triangulation;
+  }
+
+  const Mapping<2, 3> &
+  mapping_of(const TwoBodyContact::Body &body)
+  {
+    if (body.deformed != nullptr)
+      return body.deformed->mapping();
+    return body.mapping;
+  }
+
+  Point<3>
+  centre_of(const TwoBodyContact::Body &body, const unsigned int i)
+  {
+    if (body.deformed != nullptr)
+      return body.kelvin.centre(i) + body.deformed->displacement(i);
+    return body.kelvin.centre(i);
   }
 
 
@@ -221,15 +247,20 @@ TwoBodyContact::TwoBodyContact(const Body           &A,
                          "mesh."));
   // The closest points of B; the densities of its field are not used.
   const FE_DGQ<2, 3> constants(0);
-  DoFHandler<2, 3>   dof_handler(B.triangulation);
+  DoFHandler<2, 3>   dof_handler(mesh_of(B));
   dof_handler.distribute_dofs(constants);
   const Vector<double>             none(dof_handler.n_dofs());
   ObstacleDistance::AdditionalData geometry;
   geometry.exterior = true;
   const ObstacleDistance distance_to_B(
-    B.mapping, dof_handler, 2, none, none, 1., comm, geometry);
+    mapping_of(B), dof_handler, 2, none, none, 1., comm, geometry);
   find_candidates(A, B, distance_to_B, kappa, data);
   assemble_transfer(A, B, distance_to_B, data.transfer_points);
+  // The gaps linearised about the displacements, at zero displacements.
+  if (B.deformed != nullptr)
+    for (unsigned int i = 0; i < cells_A.size(); ++i)
+      for (const auto &[l, w] : P[i])
+        h[i] += w / area[i] * (n[i] * B.deformed->displacement(l));
   if (iterative)
     assemble_half_space_compliance(A, B);
   else
@@ -246,12 +277,28 @@ TwoBodyContact::find_candidates(const Body             &A,
 {
   std::vector<Point<3>>     points;
   std::vector<unsigned int> cells;
-  for (unsigned int i = 0; i < A.kelvin.n_cells(); ++i)
-    if (!A.kelvin.is_dirichlet(i))
+  // Deformed surfaces touch, or cross by the error of the last step, where
+  // the field does not tell the gap. Read first a little inside of A, it
+  // tells the normal of the face of B before A, not of one round the edge;
+  // then along this normal, on which it does not change, the gap plus the
+  // way there.
+  const bool          deformed = A.deformed != nullptr || B.deformed != nullptr;
+  std::vector<double> back;
+  double              farthest = 0;
+  for (const auto &cell : A.triangulation.active_cell_iterators())
+    if (const unsigned int i = cell->active_cell_index();
+        !A.kelvin.is_dirichlet(i))
       {
         cells.push_back(i);
-        points.push_back(A.kelvin.centre(i));
+        back.push_back(deformed ? 0.25 * cell->diameter() : 0.);
+        points.push_back(centre_of(A, i) - back.back() * A.kelvin.normal(i));
+        farthest = std::max(farthest, back.back());
       }
+
+  // Surfaces that touch have opposite normals, unlike the sides of A.
+  const auto opposite = [](const Tensor<1, 3> &a, const Tensor<1, 3> &b) {
+    return a * b < -0.5;
+  };
 
   // The closest points, on this process its part of them.
   std::vector<double>       gap(points.size(), 0.);
@@ -276,18 +323,43 @@ TwoBodyContact::find_candidates(const Body             &A,
         }
     },
     8);
+  const auto from_all = [&]() {
+    std::vector<double> all(4 * points.size(), 0.);
+    for (unsigned int i = mine.first; i < mine.second; ++i)
+      {
+        all[4 * i] = gap[i];
+        for (unsigned int c = 0; c < 3; ++c)
+          all[4 * i + 1 + c] = normal[i][c];
+      }
+    Utilities::MPI::sum(all, comm, all);
+    for (unsigned int i = 0; i < points.size(); ++i)
+      {
+        gap[i] = all[4 * i];
+        for (unsigned int c = 0; c < 3; ++c)
+          normal[i][c] = all[4 * i + 1 + c];
+      }
+  };
 
   if (kappa > 0)
     {
-      // The field knows nothing of the inside of B.
-      unsigned int inside = 0;
-      for (unsigned int i = mine.first; i < mine.second; ++i)
-        if (gap[i] <= 0)
-          ++inside;
-      AssertThrow(Utilities::MPI::sum(inside, comm) == 0,
-                  ExcMessage("The screened field needs the undeformed bodies "
-                             "apart: start from a gap and add it to the "
-                             "approach."));
+      from_all();
+      // The field knows nothing of the inside of B. The sides of A may end
+      // up there, behind an edge of B, but nothing that touches it.
+      std::vector<bool> outside(points.size());
+      for (unsigned int i = 0; i < points.size(); ++i)
+        {
+          outside[i] = gap[i] > 0;
+          AssertThrow(outside[i] ||
+                        (deformed &&
+                         !opposite(normal[i], A.kelvin.normal(cells[i]))),
+                      ExcMessage(deformed ?
+                                   "The deformed bodies overlap by more than "
+                                   "a quarter of a cell: reach the approach "
+                                   "in smaller steps." :
+                                   "The screened field needs the undeformed "
+                                   "bodies apart: start from a gap and add "
+                                   "it to the approach."));
+        }
       const auto *mapping =
         dynamic_cast<const MappingQ<2, 3> *>(&B.mapping);
       AssertThrow(mapping != nullptr,
@@ -296,37 +368,57 @@ TwoBodyContact::find_candidates(const Body             &A,
                                                    mapping->get_degree(),
                                                    kappa,
                                                    points,
-                                                   band,
+                                                   band + farthest,
                                                    comm,
-                                                   data.field);
-      const auto from_field = screened_gap->evaluate(points);
-      for (unsigned int i = 0; i < points.size(); ++i)
+                                                   data.field,
+                                                   B.deformed);
+      const auto read = [&](const std::vector<Point<3>> &x) {
+        std::vector<Point<3>>     inquired;
+        std::vector<unsigned int> index;
+        for (unsigned int i = 0; i < x.size(); ++i)
+          if (outside[i])
+            {
+              inquired.push_back(x[i]);
+              index.push_back(i);
+            }
+        const auto from_field = screened_gap->evaluate(inquired);
+        std::fill(gap.begin(),
+                  gap.end(),
+                  std::numeric_limits<double>::infinity());
+        for (unsigned int k = 0; k < index.size(); ++k)
+          {
+            gap[index[k]]    = from_field[k].distance;
+            normal[index[k]] = from_field[k].normal;
+          }
+      };
+      read(points);
+      if (deformed)
         {
-          gap[i]    = from_field[i].distance;
-          normal[i] = from_field[i].normal;
+          for (unsigned int i = 0; i < points.size(); ++i)
+            {
+              outside[i] = std::isfinite(gap[i]) &&
+                           opposite(normal[i], A.kelvin.normal(cells[i]));
+              points[i] +=
+                back[i] * (A.kelvin.normal(cells[i]) + normal[i]);
+            }
+          const auto way = normal;
+          read(points);
+          for (unsigned int i = 0; i < points.size(); ++i)
+            gap[i] -= back[i] * (normal[i] * way[i]);
         }
     }
   else
-    {
-      std::vector<double> all(4 * points.size(), 0.);
-      for (unsigned int i = mine.first; i < mine.second; ++i)
-        {
-          all[4 * i] = gap[i];
-          for (unsigned int c = 0; c < 3; ++c)
-            all[4 * i + 1 + c] = normal[i][c];
-        }
-      Utilities::MPI::sum(all, comm, all);
-      for (unsigned int i = 0; i < points.size(); ++i)
-        {
-          gap[i] = all[4 * i];
-          for (unsigned int c = 0; c < 3; ++c)
-            normal[i][c] = all[4 * i + 1 + c];
-        }
-    }
+    from_all();
 
   for (unsigned int i = 0; i < points.size(); ++i)
-    if (gap[i] < band)
+    if (std::isfinite(gap[i]))
       {
+        if (!opposite(normal[i], A.kelvin.normal(cells[i])))
+          continue;
+        if (A.deformed != nullptr)
+          gap[i] -= normal[i] * A.deformed->displacement(cells[i]);
+        if (!(gap[i] < band))
+          continue;
         cells_A.push_back(cells[i]);
         area.push_back(A.kelvin.area(cells[i]));
         h.push_back(gap[i]);
@@ -356,7 +448,7 @@ TwoBodyContact::assemble_transfer(const Body             &A,
   std::vector<double>   weights, diameters_A, diameters_B;
   std::vector<unsigned int> cell_of_A, cell_of_B;
   std::vector<Triangulation<2, 3>::active_cell_iterator> iterators_B;
-  for (const auto &cell : B.triangulation.active_cell_iterators())
+  for (const auto &cell : mesh_of(B).active_cell_iterators())
     {
       iterators_B.push_back(cell);
       diameters_B.push_back(cell->diameter());
@@ -365,7 +457,7 @@ TwoBodyContact::assemble_transfer(const Body             &A,
   std::vector<std::pair<BoundingBox<3>, unsigned int>> boxes_B;
   for (unsigned int l = 0; l < iterators_B.size(); ++l)
     {
-      const Point<3> centre = B.kelvin.centre(l);
+      const Point<3> centre = centre_of(B, l);
       Tensor<1, 3>   half;
       for (unsigned int c = 0; c < 3; ++c)
         half[c] = diameters_B[l];
@@ -374,7 +466,7 @@ TwoBodyContact::assemble_transfer(const Body             &A,
   const auto tree_B = pack_rtree(boxes_B);
 
   std::vector<Triangulation<2, 3>::active_cell_iterator> iterators_A;
-  for (const auto &cell : A.triangulation.active_cell_iterators())
+  for (const auto &cell : mesh_of(A).active_cell_iterators())
     if (iterators_A.size() < cells_A.size() &&
         cells_A[iterators_A.size()] == cell->active_cell_index())
       {
@@ -388,7 +480,7 @@ TwoBodyContact::assemble_transfer(const Body             &A,
       const auto         cell       = iterators_A[i];
       const unsigned int cell_index = cells_A[i];
       const double       size       = diameters_A[i];
-      const Point<3>     centre  = A.kelvin.centre(cell_index);
+      const Point<3>     centre  = centre_of(A, cell_index);
       const auto         closest = distance_to_B.closest_point(centre);
       const Tensor<1, 3> normal_A = A.kelvin.normal(cell_index);
       // Beyond an edge of B the closest point may be on another face.
@@ -430,7 +522,7 @@ TwoBodyContact::assemble_transfer(const Body             &A,
       std::sort(near.begin(), near.end());
       for (const unsigned int l : near)
         {
-          if (B.kelvin.centre(l).distance(closest.point) >
+          if (centre_of(B, l).distance(closest.point) >
                 2 * size + diameters_B[l] ||
               B.kelvin.normal(l) * normal < 1e-3)
             continue;
@@ -489,7 +581,7 @@ TwoBodyContact::assemble_transfer(const Body             &A,
         }
 
       // The weights add up to the area, which keeps the force.
-      FEValues<2, 3> cell_values(A.mapping,
+      FEValues<2, 3> cell_values(mapping_of(A),
                                  fe,
                                  Quadrature<2>(unit, factors),
                                  update_quadrature_points | update_JxW_values);
@@ -532,7 +624,7 @@ TwoBodyContact::assemble_transfer(const Body             &A,
     {
       const unsigned int i = cell_of_A[k], l = cell_of_B[k];
       W[i].emplace_back(l, weights[k]);
-      const Tensor<1, 3> offset  = feet[k] - B.kelvin.centre(l);
+      const Tensor<1, 3> offset  = feet[k] - centre_of(B, l);
       const auto        &stencil = stencils[l];
       double             own     = weights[k];
       for (unsigned int s = 0; s < stencil.cells.size(); ++s)
@@ -869,4 +961,93 @@ TwoBodyContact::fields(const Solution     &solution,
     return result;
   };
   return {complete(kelvin_A, prescribed_A), complete(kelvin_B, prescribed_B)};
+}
+
+
+DeformedContact::DeformedContact(const TwoBodyContact::Body           &A,
+                                 const TwoBodyContact::Body           &B,
+                                 const double                          kappa,
+                                 const double                          band,
+                                 const TwoBodyContact::AdditionalData &data)
+  : A(A)
+  , B(B)
+  , kappa(kappa)
+  , band(band)
+  , data(data)
+{
+  AssertThrow(A.deformed == nullptr && B.deformed == nullptr,
+              ExcMessage("From the undeformed bodies."));
+  contact = std::make_unique<TwoBodyContact>(A, B, kappa, band, data);
+}
+
+
+void
+DeformedContact::update(const TwoBodyContact::Solution &solution,
+                        const Tensor<1, 3>             &approach)
+{
+  const auto [on_A, on_B] = contact->fields(solution, approach);
+  const auto degree_of    = [](const Mapping<2, 3> &mapping) {
+    const auto *polynomial = dynamic_cast<const MappingQ<2, 3> *>(&mapping);
+    AssertThrow(polynomial != nullptr,
+                ExcMessage("The deformed surfaces need a MappingQ."));
+    return polynomial->get_degree();
+  };
+  // The contact keeps nothing of the surfaces.
+  const DeformedSurface surface_A(A.triangulation,
+                                  degree_of(A.mapping),
+                                  A.kelvin,
+                                  on_A.displacement),
+    surface_B(B.triangulation,
+              degree_of(B.mapping),
+              B.kelvin,
+              on_B.displacement);
+  contact = std::make_unique<TwoBodyContact>(
+    TwoBodyContact::Body{A.triangulation, A.mapping, A.kelvin, &surface_A},
+    TwoBodyContact::Body{B.triangulation, B.mapping, B.kelvin, &surface_B},
+    kappa,
+    band,
+    data);
+}
+
+
+std::vector<double>
+DeformedContact::pressures(const TwoBodyContact::Solution &solution) const
+{
+  std::vector<double> p(A.kelvin.n_cells(), 0.);
+  for (unsigned int k = 0; k < solution.pressure.size(); ++k)
+    p[contact->candidates()[k]] = solution.pressure[k];
+  return p;
+}
+
+
+TwoBodyContact::Solution
+DeformedContact::solve(const Tensor<1, 3>  &approach,
+                       const unsigned int   steps,
+                       const double         tolerance,
+                       std::vector<double> *changes)
+{
+  auto solution = contact->solve(approach);
+  auto last     = pressures(solution);
+  if (changes != nullptr)
+    changes->clear();
+  for (unsigned int step = 0; step < steps; ++step)
+    {
+      update(solution, approach);
+      solution        = contact->solve(approach);
+      const auto next = pressures(solution);
+      double     difference = 0, norm = 0;
+      for (unsigned int i = 0; i < next.size(); ++i)
+        {
+          difference +=
+            A.kelvin.area(i) * (next[i] - last[i]) * (next[i] - last[i]);
+          norm += A.kelvin.area(i) * next[i] * next[i];
+        }
+      last                = next;
+      const double change = norm > 0 ? std::sqrt(difference / norm) : 0.;
+      if (changes != nullptr)
+        changes->push_back(change);
+      if (change < tolerance)
+        break;
+    }
+  return solution;
 }

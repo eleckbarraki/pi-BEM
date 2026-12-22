@@ -53,11 +53,12 @@ ScreenedGap::ScreenedGap(const Triangulation<2, 3>   &body,
                          const std::vector<Point<3>> &points,
                          const double                 reach,
                          const MPI_Comm               comm,
-                         const AdditionalData        &data)
+                         const AdditionalData        &data,
+                         const DeformedSurface       *deformed)
   : kappa(kappa)
   , reach(reach)
   , steps(data.steps)
-  , mapping(mapping_degree)
+  , mapping(std::make_unique<MappingQ<2, 3>>(mapping_degree))
   , fe(1)
   , dof_handler(triangulation)
 {
@@ -68,7 +69,7 @@ ScreenedGap::ScreenedGap(const Triangulation<2, 3>   &body,
   const auto tree_of_points = pack_rtree(points);
   for (unsigned int level = 0; level < data.edge_refinements; ++level)
     {
-      const auto sharp = touch_sharp_edges(triangulation, mapping);
+      const auto sharp = touch_sharp_edges(triangulation, *mapping);
       bool       any   = false;
       for (const auto &cell : triangulation.active_cell_iterators())
         if (sharp[cell->active_cell_index()])
@@ -86,6 +87,12 @@ ScreenedGap::ScreenedGap(const Triangulation<2, 3>   &body,
       if (!any)
         break;
       triangulation.execute_coarsening_and_refinement();
+    }
+  if (deformed != nullptr)
+    {
+      auto moved = std::make_unique<MappingQCache<2, 3>>(mapping_degree);
+      deformed->move(triangulation, *moved);
+      mapping = std::move(moved);
     }
   dof_handler.distribute_dofs(fe);
   std::vector<BoundingBox<3>> boxes;
@@ -107,7 +114,7 @@ ScreenedGap::ScreenedGap(const Triangulation<2, 3>   &body,
   Vector<double> trace(dof_handler.n_dofs());
   trace = 1;
   const Vector<double> flux =
-    screened_dirichlet_flux(mapping,
+    screened_dirichlet_flux(*mapping,
                             dof_handler,
                             Functions::ConstantFunction<3>(1.),
                             kappa,
@@ -121,7 +128,7 @@ ScreenedGap::ScreenedGap(const Triangulation<2, 3>   &body,
   distance_data.exterior  = true;
   distance_data.use_fmm   = data.use_fmm;
   distance_data.fmm_order = data.fmm.order;
-  distance = std::make_unique<ObstacleDistance>(mapping,
+  distance = std::make_unique<ObstacleDistance>(*mapping,
                                                 dof_handler,
                                                 mapping_degree,
                                                 trace,

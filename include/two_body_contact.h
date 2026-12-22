@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "deformed_surface.h"
 #include "half_space_contact.h"
 #include "kelvin_collocation.h"
 #include "obstacle_distance.h"
@@ -91,6 +92,9 @@ public:
     const Triangulation<2, 3> &triangulation;
     const Mapping<2, 3>       &mapping;
     const KelvinCollocation   &kelvin;
+    /// The surface moved by the displacements about which the contact is
+    /// linearised, or null for the undeformed one (DeformedContact).
+    const DeformedSurface *deformed = nullptr;
   };
 
   struct AdditionalData
@@ -160,7 +164,8 @@ public:
     return cells_B;
   }
 
-  /// The undeformed gaps h and the normals n.
+  /// The undeformed gaps h and the normals n; about deformed surfaces, the
+  /// linearised gaps at zero displacements.
   const std::vector<double> &
   gaps() const
   {
@@ -264,6 +269,70 @@ private:
   std::unique_ptr<LaplaceFMM> fmm;
   std::vector<double>         point_loads, diagonal;
   Rows                        near_rows;
+};
+
+/**
+ * The contact with the gap of the deformed bodies. The elasticity stays that
+ * of small strains, on the undeformed meshes, with the pressures per area of
+ * the undeformed A; the gap, the normals and the transfer between the
+ * meshes are those of the surfaces moved by the displacements. Each step
+ * moves them by the last ones (DeformedSurface), computes the screened field
+ * around the deformed B, and solves the contact linearised about them,
+ *
+ *   g = g_k + n_k . (u_A - u_A,k) - n_k . Pi_k (u_B - u_B,k),
+ *
+ * a TwoBodyContact again. At a fixed point the conditions of contact hold
+ * for the gap of the deformed surfaces. The steps after the first two, which
+ * also turn the directions of the pressures, gain a factor of 4 to 10 each,
+ * more where B is much stiffer than A.
+ *
+ * A should not reach over a sharp edge of B: a cell with its centre beyond
+ * the edge has no face of B before it, and the steps may not settle.
+ *
+ * One object follows a sequence of approaches: each starts from the surfaces
+ * of the last.
+ */
+class DeformedContact
+{
+public:
+  /// As TwoBodyContact, whose first linearisation this is. The bodies must
+  /// outlive it. Collective, as all here.
+  DeformedContact(const TwoBodyContact::Body           &A,
+                  const TwoBodyContact::Body           &B,
+                  const double                          kappa,
+                  const double                          band,
+                  const TwoBodyContact::AdditionalData &data);
+
+  /// The present linearisation.
+  const TwoBodyContact &
+  linearised() const
+  {
+    return *contact;
+  }
+
+  /// Linearise about the surfaces deformed by a solution of linearised().
+  void
+  update(const TwoBodyContact::Solution &solution,
+         const Tensor<1, 3>             &approach);
+
+  /// Up to this many updates, until the pressures change by less than
+  /// tolerance in the L2 norm, relative; the changes, if wanted. The solution
+  /// is one of linearised().
+  TwoBodyContact::Solution
+  solve(const Tensor<1, 3>  &approach,
+        const unsigned int   steps,
+        const double         tolerance,
+        std::vector<double> *changes = nullptr);
+
+private:
+  /// By cell of A, whatever the candidates.
+  std::vector<double>
+  pressures(const TwoBodyContact::Solution &solution) const;
+
+  const TwoBodyContact::Body           A, B;
+  const double                         kappa, band;
+  const TwoBodyContact::AdditionalData data;
+  std::unique_ptr<TwoBodyContact>      contact;
 };
 
 #endif
