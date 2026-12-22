@@ -18,6 +18,7 @@
 #include "half_space_contact.h"
 #include "kelvin_collocation.h"
 #include "obstacle_distance.h"
+#include "pressure_reconstruction.h"
 #include "screened_gap.h"
 
 using namespace dealii;
@@ -75,6 +76,22 @@ using namespace dealii;
  * loads by the multipole method, with a sparse matrix for the near cells.
  * Memory and time then grow in proportion to the cells.
  *
+ * With AdditionalData::reconstruct_pressures the pressures vary within the
+ * cells, as the square root of polynomials (PressureReconstruction), for
+ * smooth surfaces in contact: constant ones are first order at the edge of the
+ * contact. The bodies still see the means of the pressures over the cells,
+ * pbar; what the variation adds is local, and that of two half-spaces,
+ *
+ *   g = h + n . t + C pbar + K p - C_0 pbar,
+ *
+ * K p the displacements of two half-spaces at the centres under the varying
+ * pressures. It also takes the errors of the transfer to B out of the near
+ * part of C, the loads constant on the cells of B and the mean of u_B over a
+ * cell of A. The conditions are g = 0 at the centres in contact, by Newton's
+ * method for the squares of the pressures there. The pressures are then so
+ * accurate that the linearisation shows: about surfaces a gap h apart the
+ * curvature of B is that at the distance h, an error of some h / R.
+ *
  * The search of the candidates, the transfer, the compliances and the
  * solutions of the bodies are split over the processes of the
  * KelvinCollocation of A, and the calls are collective; every process has
@@ -113,6 +130,11 @@ public:
     /// not computed yet, relative; the truncation of the expansions of
     /// KelvinCollocation changes them by some 1e-4.
     double tolerance = 1e-5;
+    /// Pressures that vary within the cells, not for those that are
+    /// singular at the edge of the contact: A and B smooth there.
+    bool reconstruct_pressures = false;
+    /// The parts of a cell for them, in each direction.
+    unsigned int pressure_subdivisions = 8;
   };
 
   /// The contact between the cells of A with a prescribed traction whose
@@ -129,6 +151,11 @@ public:
   {
     /// The force of B on A, sum_i p_i |A_i| n_i.
     Tensor<1, 3> resultant;
+    /// With reconstruct_pressures, whose pressure above is the mean over
+    /// each cell: the pressure at its centre, and on its parts (samples()).
+    /// Empty where the pressures stay constant, in a contact of fewer than
+    /// nine cells.
+    std::vector<double> centre_pressure, sample_pressure;
   };
 
   /// The contact after the rigid approach of A, the translation of its
@@ -137,6 +164,28 @@ public:
   /// more than one.
   Solution
   solve(const Tensor<1, 3> &approach) const;
+
+  /// The pressure of a solution over the cells, a small part of a cell
+  /// each.
+  struct Sample
+  {
+    Point<3>     point;
+    double       area;
+    unsigned int candidate;
+    double       pressure;
+  };
+
+  /// Only with reconstruct_pressures, but also of the solution of another
+  /// contact with the same candidates and constant pressures.
+  std::vector<Sample>
+  samples(const Solution &solution) const;
+
+  /// The variation of the pressures in the cells, null if they are constant.
+  const PressureReconstruction *
+  reconstruction() const
+  {
+    return varying.get();
+  }
 
   /// Of a body, by cell of its KelvinCollocation: the displacements and the
   /// tractions, on the held cells those that hold it.
@@ -266,13 +315,38 @@ private:
   void
   assemble_half_space_compliance(const Body &A, const Body &B);
 
-  /// The product with C_0.
+  /// The product with C_0, and with dipoles at the centres of the cells if
+  /// given.
   void
-  apply_half_space_compliance(std::vector<double>       &gap,
-                              const std::vector<double> &pressure) const;
+  apply_half_space_compliance(
+    std::vector<double>             &gap,
+    const std::vector<double>       &pressure,
+    const std::vector<Tensor<1, 3>> &dipoles = {}) const;
 
   Solution
   solve_iteratively(const std::vector<double> &gap0) const;
+
+  /// The part of the pressures where C_k is not C, relative; if larger than
+  /// the tolerance it becomes a direction.
+  double
+  learn(const std::vector<double> &pressure) const;
+
+  /// The product with C_k - C_0.
+  void
+  add_corrections(std::vector<double>       &gap,
+                  const std::vector<double> &pressure) const;
+
+  /// From the solution with constant pressures, that with varying ones; a
+  /// contact of fewer than nine cells stays as it is.
+  void
+  vary_pressures(const std::vector<double> &gap0, Solution &solution) const;
+
+  /// The gaps of the pressures of these samples but for gap0, with C_k in
+  /// place of C if iterative; the means of the samples.
+  void
+  apply_to_samples(std::vector<double>       &gap,
+                   std::vector<double>       &means,
+                   const std::vector<double> &samples) const;
 
   /// Rows of a sparse matrix from the candidates of A to the cells of B.
   using Rows = std::vector<std::vector<std::pair<unsigned int, double>>>;
@@ -301,6 +375,12 @@ private:
   std::unique_ptr<LaplaceFMM> fmm;
   std::vector<double>         point_loads, diagonal;
   Rows                        near_rows;
+
+  /// The varying pressures, two half-spaces under a unit one, and what their
+  /// uniform part adds to C_0 on the near cells, in the rows of this process.
+  std::unique_ptr<PressureReconstruction> varying;
+  double                                  half_spaces = 0;
+  Rows                                    uniform_rows;
 };
 
 /**

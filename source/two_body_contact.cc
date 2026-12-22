@@ -9,12 +9,19 @@
 #include <deal.II/fe/fe_values.h>
 #include <deal.II/fe/mapping_q.h>
 
+#include <deal.II/lac/solver_control.h>
+#include <deal.II/lac/solver_gmres.h>
+#include <deal.II/lac/vector.h>
+
 #include <deal.II/numerics/rtree.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <numeric>
+
+#include "flat_polygon.h"
 
 namespace
 {
@@ -106,22 +113,7 @@ namespace
   }
 
 
-  using Polygon = std::vector<Point<2>>;
-
-  double
-  cross(const Tensor<1, 2> &a, const Tensor<1, 2> &b)
-  {
-    return a[0] * b[1] - a[1] * b[0];
-  }
-
-  double
-  signed_area(const Polygon &polygon)
-  {
-    double sum = 0;
-    for (unsigned int i = 1; i + 1 < polygon.size(); ++i)
-      sum += cross(polygon[i] - polygon[0], polygon[i + 1] - polygon[0]) / 2;
-    return sum;
-  }
+  using namespace FlatPolygon;
 
   // The part of a polygon inside a convex, counterclockwise one
   // (Sutherland and Hodgman).
@@ -156,26 +148,6 @@ namespace
     return true;
   }
 
-  // The corners of a cell, in the order of a polygon.
-  std::array<Point<3>, 4>
-  corners(const Triangulation<2, 3>::active_cell_iterator &cell)
-  {
-    return {{cell->vertex(0), cell->vertex(1), cell->vertex(3),
-             cell->vertex(2)}};
-  }
-
-  // Points projected on the plane through origin of the given axes.
-  Polygon
-  project(const std::array<Point<3>, 4>     &x,
-          const Point<3>                    &origin,
-          const std::array<Tensor<1, 3>, 2> &axes)
-  {
-    Polygon polygon;
-    for (const auto &y : x)
-      polygon.emplace_back(axes[0] * (y - origin), axes[1] * (y - origin));
-    return polygon;
-  }
-
   // The unit coordinates of a point of a quadrilateral, the corners in the
   // order of project(), and the determinant of its bilinear map there.
   std::pair<Point<2>, double>
@@ -198,30 +170,6 @@ namespace
           break;
       }
     return {xi, determinant};
-  }
-
-
-  // The integral of 1 / |x - y| over a flat polygon, y in its plane: for each
-  // side, h its distance from x and t the coordinates of its ends along it,
-  // h (asinh(t2 / |h|) - asinh(t1 / |h|)).
-  double
-  inverse_distance_integral(const Polygon &polygon, const Point<2> &x)
-  {
-    double sum = 0;
-    for (unsigned int e = 0; e < polygon.size(); ++e)
-      {
-        const Tensor<1, 2> a    = polygon[e] - x,
-                           b    = polygon[(e + 1) % polygon.size()] - x;
-        const double length = (b - a).norm();
-        if (length == 0)
-          continue;
-        const Tensor<1, 2> t = (b - a) / length;
-        const double       h = cross(a, t);
-        if (std::abs(h) > 1e-12 * length)
-          sum += h * (std::asinh((b * t) / std::abs(h)) -
-                      std::asinh((a * t) / std::abs(h)));
-      }
-    return std::abs(sum);
   }
 
 
@@ -261,9 +209,12 @@ TwoBodyContact::TwoBodyContact(const Body           &A,
     for (unsigned int i = 0; i < cells_A.size(); ++i)
       for (const auto &[l, w] : P[i])
         h[i] += w / area[i] * (n[i] * B.deformed->displacement(l));
-  if (iterative)
+  if (data.reconstruct_pressures)
+    varying = std::make_unique<PressureReconstruction>(
+      A.triangulation, A.kelvin, cells_A, data.pressure_subdivisions);
+  if (iterative || varying != nullptr)
     assemble_half_space_compliance(A, B);
-  else
+  if (!iterative)
     assemble_compliances(A, B);
 }
 
@@ -498,11 +449,7 @@ TwoBodyContact::assemble_transfer(const Body             &A,
             foot.normal * normal > 0.9 ? foot.normal : normal;
           x -= ((x - foot.point) * n) * n;
         }
-      std::array<Tensor<1, 3>, 2> axes;
-      axes[0] = cell->vertex(1) - cell->vertex(0);
-      axes[0] -= (axes[0] * normal) * normal;
-      axes[0] /= axes[0].norm();
-      axes[1]      = cross_product_3d(normal, axes[0]);
+      auto axes = tangent_axes(cell, normal);
       Polygon quad = project(feet_of_corners, closest.point, axes);
       // Counterclockwise.
       if (signed_area(quad) < 0)
@@ -741,12 +688,7 @@ TwoBodyContact::assemble_half_space_compliance(const Body &A, const Body &B)
       const double distance = x.distance(body.kelvin.centre(m));
       if (distance > 3 * diameters[m])
         return body.kelvin.area(m) / distance;
-      const Tensor<1, 3>         &normal = body.kelvin.normal(m);
-      std::array<Tensor<1, 3>, 2> axes;
-      axes[0] = cells[m]->vertex(1) - cells[m]->vertex(0);
-      axes[0] -= (axes[0] * normal) * normal;
-      axes[0] /= axes[0].norm();
-      axes[1]              = cross_product_3d(normal, axes[0]);
+      const auto axes = tangent_axes(cells[m], body.kelvin.normal(m));
       const Tensor<1, 3> r = x - body.kelvin.centre(m);
       return inverse_distance_integral(
         project(corners(cells[m]), body.kelvin.centre(m), axes),
@@ -756,6 +698,7 @@ TwoBodyContact::assemble_half_space_compliance(const Body &A, const Body &B)
   const auto   integral_A = integrals(A), integral_B = integrals(B);
   const double c_A = A.kelvin.half_space_compliance(),
                c_B = B.kelvin.half_space_compliance();
+  half_spaces = c_A + c_B;
 
   // Far cells are point loads, for both bodies.
   const unsigned int    N = cells_A.size();
@@ -770,6 +713,7 @@ TwoBodyContact::assemble_half_space_compliance(const Body &A, const Body &B)
   fmm->reinit(centres, LaplaceFMM::AdditionalData());
 
   near_rows.assign(N, {});
+  uniform_rows.assign(varying != nullptr ? N : 0, {});
   diagonal.assign(N, 0.);
   const auto mine = my_range(N, comm);
   parallel::apply_to_subranges(
@@ -782,11 +726,14 @@ TwoBodyContact::assemble_half_space_compliance(const Body &A, const Body &B)
             const double distance = centres[i].distance(centres[j]);
             if (distance > 4 * (std::sqrt(area[i]) + std::sqrt(area[j])))
               continue;
-            double c = c_A * integral_A(centres[i], cells_A[j]);
+            const double own = integral_A(centres[i], cells_A[j]);
+            double       c   = c_A * own;
             for (const auto &[l, w] : P[i])
               for (const auto &[m, v] : W[j])
                 c += c_B * w / area[i] * v / B.kelvin.area(m) *
                      integral_B(B.kelvin.centre(l), m);
+            if (varying != nullptr)
+              uniform_rows[i].emplace_back(j, (c_A + c_B) * own - c);
             if (i == j)
               diagonal[i] = c;
             else
@@ -801,14 +748,15 @@ TwoBodyContact::assemble_half_space_compliance(const Body &A, const Body &B)
 
 void
 TwoBodyContact::apply_half_space_compliance(
-  std::vector<double>       &gap,
-  const std::vector<double> &pressure) const
+  std::vector<double>             &gap,
+  const std::vector<double>       &pressure,
+  const std::vector<Tensor<1, 3>> &dipoles) const
 {
   const unsigned int  N = cells_A.size();
   std::vector<double> loads(N), near(N, 0.);
   for (unsigned int j = 0; j < N; ++j)
     loads[j] = point_loads[j] * pressure[j];
-  fmm->evaluate(loads, {}, gap);
+  fmm->evaluate(loads, dipoles, gap);
   const auto mine = my_range(N, comm);
   for (unsigned int i = mine.first; i < mine.second; ++i)
     for (const auto &[j, c] : near_rows[i])
@@ -819,35 +767,79 @@ TwoBodyContact::apply_half_space_compliance(
 }
 
 
-TwoBodyContact::Solution
-TwoBodyContact::solve_iteratively(const std::vector<double> &gap0) const
+void
+TwoBodyContact::add_corrections(std::vector<double>       &gap,
+                                const std::vector<double> &pressure) const
 {
-  const unsigned int N    = cells_A.size();
-  const auto         dot  = [&](const std::vector<double> &a,
+  const unsigned int N = cells_A.size();
+  for (unsigned int j = 0; j < directions.size(); ++j)
+    {
+      double product = 0;
+      for (unsigned int i = 0; i < N; ++i)
+        product += area[i] * directions[j][i] * pressure[i];
+      for (unsigned int i = 0; i < N; ++i)
+        gap[i] += product * corrections[j][i];
+    }
+}
+
+
+double
+TwoBodyContact::learn(const std::vector<double> &pressure) const
+{
+  const unsigned int N   = cells_A.size();
+  const auto         dot = [&](const std::vector<double> &a,
                        const std::vector<double> &b) {
     double sum = 0;
     for (unsigned int i = 0; i < N; ++i)
       sum += area[i] * a[i] * b[i];
     return sum;
   };
-  const auto add = [&](std::vector<double>       &a,
-                       const double               factor,
-                       const std::vector<double> &b) {
-    for (unsigned int i = 0; i < N; ++i)
-      a[i] += factor * b[i];
-  };
+  std::vector<double> q    = pressure;
+  const double        norm = std::sqrt(dot(q, q));
+  for (unsigned int pass = 0; pass < 2; ++pass)
+    for (const auto &direction : directions)
+      {
+        const double product = dot(direction, q);
+        for (unsigned int i = 0; i < N; ++i)
+          q[i] -= product * direction[i];
+      }
+  const double rest = std::sqrt(dot(q, q));
+  if (rest <= tolerance * norm)
+    return norm > 0 ? rest / norm : 0.;
+  for (double &value : q)
+    value /= rest;
 
+  // The displacements of the two bodies under it, as accurate as its
+  // share of the pressures asks for.
+  const double accuracy =
+    std::min(1e-4, std::max(1e-8, 0.1 * tolerance * norm / rest));
+  std::vector<Tensor<1, 3>> t(N);
+  for (unsigned int j = 0; j < N; ++j)
+    t[j] = q[j] * n[j];
+  const auto          w = relative_displacements(t, accuracy);
+  std::vector<double> e(N);
+  apply_half_space_compliance(e, q);
+  for (unsigned int i = 0; i < N; ++i)
+    e[i] = n[i] * w[i] - e[i];
+  directions.push_back(std::move(q));
+  corrections.push_back(std::move(e));
+  return rest / norm;
+}
+
+
+TwoBodyContact::Solution
+TwoBodyContact::solve_iteratively(const std::vector<double> &gap0) const
+{
   Solution solution;
   if (last_pressure.empty())
-    last_pressure.assign(N, 0.);
+    last_pressure.assign(cells_A.size(), 0.);
   for (unsigned int step = 1; step <= 100; ++step)
     {
       // The contact with C_k = C_0 + sum_j e_j (q_j, .).
       static_cast<HalfSpaceContact::Solution &>(solution) = solve_signorini(
         [&](std::vector<double> &y, const std::vector<double> &x) {
           apply_half_space_compliance(y, x);
-          for (unsigned int j = 0; j < directions.size(); ++j)
-            add(y, dot(directions[j], x), corrections[j]);
+          add_corrections(y, x);
         },
         diagonal,
         gap0,
@@ -858,38 +850,254 @@ TwoBodyContact::solve_iteratively(const std::vector<double> &gap0) const
       solution.converged  = false;
       solution.iterations = step;
       last_pressure       = solution.pressure;
-
-      // The part of the pressures where C_k is not C.
-      std::vector<double> q    = solution.pressure;
-      const double        norm = std::sqrt(dot(q, q));
-      for (unsigned int pass = 0; pass < 2; ++pass)
-        for (const auto &direction : directions)
-          add(q, -dot(direction, q), direction);
-      const double rest = std::sqrt(dot(q, q));
-      if (rest <= tolerance * norm)
+      if (learn(solution.pressure) <= tolerance)
         {
           solution.converged = true;
           return solution;
         }
-      for (double &value : q)
-        value /= rest;
-
-      // The displacements of the two bodies under it, as accurate as its
-      // share of the pressures asks for.
-      const double accuracy =
-        std::min(1e-4, std::max(1e-8, 0.1 * tolerance * norm / rest));
-      std::vector<Tensor<1, 3>> t(N);
-      for (unsigned int j = 0; j < N; ++j)
-        t[j] = q[j] * n[j];
-      const auto          w = relative_displacements(t, accuracy);
-      std::vector<double> e(N);
-      apply_half_space_compliance(e, q);
-      for (unsigned int i = 0; i < N; ++i)
-        e[i] = n[i] * w[i] - e[i];
-      directions.push_back(std::move(q));
-      corrections.push_back(std::move(e));
     }
   return solution;
+}
+
+
+void
+TwoBodyContact::apply_to_samples(std::vector<double>       &gap,
+                                 std::vector<double>       &means,
+                                 const std::vector<double> &samples) const
+{
+  const unsigned int        N = cells_A.size();
+  std::vector<Tensor<1, 3>> moments;
+  varying->integrate(samples, means, moments);
+  std::vector<double> near(N);
+  varying->near_field(samples, means, moments, near);
+  for (double &value : near)
+    value *= half_spaces;
+  const auto mine = my_range(N, comm);
+  for (unsigned int i = mine.first; i < mine.second; ++i)
+    {
+      for (const auto &[j, c] : uniform_rows[i])
+        near[i] += c * means[j];
+      if (!iterative)
+        for (unsigned int j = 0; j < N; ++j)
+          near[i] += (C_A(i, j) + C_B(i, j)) * means[j];
+    }
+  for (auto &moment : moments)
+    moment *= half_spaces;
+  if (iterative)
+    {
+      apply_half_space_compliance(gap, means, moments);
+      add_corrections(gap, means);
+    }
+  else
+    fmm->evaluate({}, moments, gap);
+  Utilities::MPI::sum(near, comm, near);
+  for (unsigned int i = 0; i < N; ++i)
+    gap[i] += near[i];
+}
+
+
+void
+TwoBodyContact::vary_pressures(const std::vector<double> &gap0,
+                               Solution                  &solution) const
+{
+  // The unknowns are z = p^2 at the centres in contact, which may be slightly
+  // negative where the edge passes close to a centre: a cell leaves the
+  // contact, or enters it, when z changes sign by more than this part of its
+  // change over the cell. Without it the two states may alternate, equally
+  // good.
+  constexpr double band_of_edge = 0.03;
+  // A cell may leave this many times, then it stays out.
+  constexpr unsigned int most_exits = 3;
+  // Fewer tell nothing of the variation of the pressures.
+  constexpr int fewest_cells = 9;
+
+  const unsigned int  N = cells_A.size();
+  std::vector<bool>   active(N);
+  std::vector<double> z(N), dz(N), samples, trial, means, change(N), gap(N);
+  double              scale = 0;
+  for (unsigned int i = 0; i < N; ++i)
+    {
+      active[i] = solution.pressure[i] > 0;
+      z[i]      = solution.pressure[i] * solution.pressure[i];
+      scale     = std::max(scale, -gap0[i]);
+    }
+  if (std::count(active.begin(), active.end(), true) < fewest_cells)
+    return;
+  const double accuracy = (iterative ? 1e-2 * tolerance : 1e-8) * scale;
+
+  std::vector<unsigned int> exits(N, 0), set;
+  const auto                residual = [&](const std::vector<double> &at,
+                            std::vector<double>       &result) {
+    varying->evaluate(at, result);
+    apply_to_samples(gap, means, result);
+    double sum = 0;
+    for (unsigned int i = 0; i < N; ++i)
+      gap[i] += gap0[i];
+    for (const unsigned int i : set)
+      sum += gap[i] * gap[i];
+    return std::sqrt(sum / set.size());
+  };
+
+  solution.converged = false;
+  for (unsigned int step = 1; step <= 100 && !solution.converged; ++step)
+    {
+      set.clear();
+      for (unsigned int i = 0; i < N; ++i)
+        if (active[i])
+          set.push_back(i);
+      AssertThrow(!set.empty(),
+                  ExcMessage("The contact has too few cells for pressures "
+                             "that vary within them."));
+      varying->set_contact(active);
+
+      double error = residual(z, samples);
+      for (unsigned int newton = 0; newton < 30 && error > accuracy; ++newton)
+        {
+          // In place of z, dz = 2 p dp, whose matrix is close to C.
+          double largest = 0;
+          for (const unsigned int i : set)
+            largest = std::max(largest, z[i]);
+          Vector<double> weight(N);
+          for (const unsigned int i : set)
+            weight(i) =
+              2 * std::sqrt(std::max(z[i], 2.5e-3 * largest)) /
+              (iterative ? diagonal[i] : C_A(i, i) + C_B(i, i));
+          struct Operator
+          {
+            std::function<void(Vector<double> &, const Vector<double> &)>
+              action;
+            void
+            vmult(Vector<double> &dst, const Vector<double> &src) const
+            {
+              action(dst, src);
+            }
+          } matrix, preconditioner;
+          std::vector<double> change_of_means;
+          matrix.action = [&](Vector<double> &dst, const Vector<double> &src) {
+            for (unsigned int a = 0; a < set.size(); ++a)
+              dz[set[a]] = src(a);
+            varying->differentiate(z, dz, trial);
+            apply_to_samples(change, change_of_means, trial);
+            for (unsigned int a = 0; a < set.size(); ++a)
+              dst(a) = change[set[a]];
+          };
+          preconditioner.action = [&](Vector<double>       &dst,
+                                      const Vector<double> &src) {
+            for (unsigned int a = 0; a < set.size(); ++a)
+              dst(a) = src(a) * weight(set[a]);
+          };
+          Vector<double> rhs(set.size()), step_z(set.size());
+          for (unsigned int a = 0; a < set.size(); ++a)
+            rhs(a) = -gap[set[a]];
+          std::fill(dz.begin(), dz.end(), 0.);
+          SolverControl control(1000, 1e-3 * rhs.l2_norm());
+          SolverGMRES<Vector<double>>::AdditionalData data;
+          data.max_basis_size        = 100;
+          data.right_preconditioning = true;
+          SolverGMRES<Vector<double>>(control, data)
+            .solve(matrix, step_z, rhs, preconditioner);
+
+          const std::vector<double> from  = z;
+          const double              last  = error;
+          double                    share = 1;
+          for (;; share /= 2)
+            {
+              for (unsigned int a = 0; a < set.size(); ++a)
+                z[set[a]] = from[set[a]] + share * step_z(a);
+              error = residual(z, samples);
+              if (error < (1 - 1e-4 * share) * last || share < 0.02)
+                break;
+            }
+          if (error >= last)
+            {
+              // No better: the parts of the cells change sign one by one.
+              z     = from;
+              error = residual(z, samples);
+              break;
+            }
+        }
+      AssertThrow(error < 1e-5 * scale,
+                  ExcMessage("The pressures that vary within the cells were "
+                             "not found."));
+
+      std::vector<bool> next    = active;
+      bool              changed = false;
+      for (const unsigned int i : set)
+        if (z[i] < -band_of_edge * varying->around(z, i).second)
+          {
+            next[i] = false;
+            changed = true;
+            ++exits[i];
+          }
+      if (!changed)
+        for (unsigned int i = 0; i < N; ++i)
+          if (!active[i] && exits[i] < most_exits)
+            {
+              const auto [value, slope] = varying->around(z, i);
+              if (value > band_of_edge * slope ||
+                  (gap[i] < -10 * std::max(accuracy, 1e-7 * scale) &&
+                   exits[i] == 0))
+                {
+                  next[i] = true;
+                  changed = true;
+                  z[i]    = std::max(0., value);
+                }
+            }
+      if (changed)
+        {
+          active = next;
+          for (unsigned int i = 0; i < N; ++i)
+            if (!active[i])
+              z[i] = 0;
+          continue;
+        }
+      solution.iterations += 1;
+      if (iterative && learn(means) > tolerance)
+        continue;
+      solution.converged = true;
+    }
+
+  solution.pressure        = means;
+  solution.sample_pressure = samples;
+  solution.gap             = gap;
+  solution.centre_pressure.assign(N, 0.);
+  solution.force         = 0;
+  solution.contact_area  = 0;
+  solution.peak_pressure = 0;
+  solution.active_cells  = set.size();
+  for (const unsigned int i : set)
+    solution.centre_pressure[i] = std::sqrt(std::max(0., z[i]));
+  for (unsigned int i = 0; i < N; ++i)
+    {
+      solution.force += area[i] * means[i];
+      for (unsigned int s = 0; s < varying->n_parts(); ++s)
+        if (const double p = samples[i * varying->n_parts() + s]; p > 0)
+          {
+            solution.contact_area += varying->part_area(i, s);
+            solution.peak_pressure = std::max(solution.peak_pressure, p);
+          }
+    }
+}
+
+
+std::vector<TwoBodyContact::Sample>
+TwoBodyContact::samples(const Solution &solution) const
+{
+  AssertThrow(varying != nullptr,
+              ExcMessage("Only with pressures that vary within the cells."));
+  const unsigned int N = cells_A.size(), parts = varying->n_parts();
+  AssertThrow(solution.pressure.size() == N,
+              ExcMessage("The solution is of another contact."));
+  std::vector<Sample> result;
+  for (unsigned int i = 0; i < N; ++i)
+    for (unsigned int s = 0; s < parts; ++s)
+      result.push_back({varying->point(i, s),
+                        varying->part_area(i, s),
+                        i,
+                        solution.sample_pressure.empty() ?
+                          solution.pressure[i] :
+                          solution.sample_pressure[i * parts + s]});
+  return result;
 }
 
 
@@ -995,6 +1203,13 @@ TwoBodyContact::solve(const Tensor<1, 3> &approach) const
       false);
   AssertThrow(solution.converged,
               ExcMessage("The iterations of the contact did not converge."));
+  if (varying != nullptr)
+    {
+      vary_pressures(gap0, solution);
+      AssertThrow(solution.converged,
+                  ExcMessage("The iterations of the contact did not "
+                             "converge."));
+    }
   // A contact that ends where the candidates do is cut by the band; the gap
   // the bodies start from does not count.
   const double smallest = *std::min_element(h.begin(), h.end());

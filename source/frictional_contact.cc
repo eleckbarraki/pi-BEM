@@ -34,6 +34,8 @@ FrictionalContact::FrictionalContact(const TwoBodyContact &contact,
   , friction(friction)
 {
   AssertThrow(friction >= 0, ExcMessage("A coefficient of friction."));
+  AssertThrow(contact.reconstruction() == nullptr,
+              ExcMessage("Friction needs pressures constant on the cells."));
   const unsigned int N = contact.candidates().size();
   tractions.resize(N);
   displacements.resize(N);

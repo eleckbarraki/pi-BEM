@@ -1,0 +1,13 @@
+
+DEAL::Square root of a polynomial, 84 cells, 28 centres in contact: exact to 1e-10 1
+DEAL::  derivative that of differences to 1e-5 1
+DEAL::Sphere on a block, 138 centres in contact, Hertz ratio of the force 0.9994
+DEAL::  errors against Hertz: pressures below 0.003 1, those constant on the cells above 0.05 1; peak below 0.001 1, area below 0.001 1
+DEAL::  force that of the samples to 1e-12 1
+DEAL::  a contact of 4 cells keeps them constant 1
+DEAL::  iterative: as with matrices to 1e-5 1
+DEAL::  about the deformed bodies: changes of the last step below 1e-3 1, contracting 1
+DEAL::  multipole, gap from the screened field: as with matrices to 1e-3 1
+DEAL::Two spheres, 368 centres in contact, Hertz ratio of the force 0.9966
+DEAL::  errors against Hertz: pressures below 0.003 1, those constant on the cells above 0.05 1; peak below 0.001 1, area below 0.001 1
+DEAL::  force that of the samples to 1e-12 1
