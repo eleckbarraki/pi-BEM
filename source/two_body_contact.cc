@@ -251,7 +251,7 @@ TwoBodyContact::TwoBodyContact(const Body           &A,
   dof_handler.distribute_dofs(constants);
   const Vector<double>             none(dof_handler.n_dofs());
   ObstacleDistance::AdditionalData geometry;
-  geometry.exterior = true;
+  geometry.exterior = !B.kelvin.is_exterior();
   const ObstacleDistance distance_to_B(
     mapping_of(B), dof_handler, 2, none, none, 1., comm, geometry);
   find_candidates(A, B, distance_to_B, kappa, data);
@@ -364,13 +364,15 @@ TwoBodyContact::find_candidates(const Body             &A,
         dynamic_cast<const MappingQ<2, 3> *>(&B.mapping);
       AssertThrow(mapping != nullptr,
                   ExcMessage("The screened field needs a MappingQ on B."));
+      auto field     = data.field;
+      field.interior = B.kelvin.is_exterior();
       screened_gap         = std::make_unique<ScreenedGap>(B.triangulation,
                                                    mapping->get_degree(),
                                                    kappa,
                                                    points,
                                                    band + farthest,
                                                    comm,
-                                                   data.field,
+                                                   field,
                                                    B.deformed);
       const auto read = [&](const std::vector<Point<3>> &x) {
         std::vector<Point<3>>     inquired;

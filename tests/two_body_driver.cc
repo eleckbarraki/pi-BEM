@@ -2,8 +2,8 @@
 // model = two-body): a sphere on a block, against Hertz at the computed
 // force, on grids/sphere_on_block. The block has to be refined by the driver
 // as finely as the sphere, and the files have to be there. The same with the
-// gap of the deformed bodies. Then the sphere in a box, a cavity and not a
-// solid, which the driver must refuse.
+// gap of the deformed bodies. Then the sphere in a box, a cavity in an
+// elastic medium, against Hertz on its flat wall.
 
 #include <fstream>
 #include <sstream>
@@ -73,65 +73,49 @@ main(int argc, char **argv)
     initlog();
   deallog << std::setprecision(3);
 
-#ifdef DEBUG
-  const std::vector<unsigned int> studies = {0, 1};
-#else
-  const std::vector<unsigned int> studies = {0, 3};
-#endif
-  for (const unsigned int linearisations : studies)
+  // Run and print the table of the contacts.
+  const auto run = [&](const std::string &grid, const unsigned int steps) {
+    if (root)
+      write_parameters("two_body.prm", grid, steps);
+    MPI_Barrier(MPI_COMM_WORLD);
     {
-      if (root)
-        write_parameters("solid.prm", "sphere_on_block", linearisations);
-      MPI_Barrier(MPI_COMM_WORLD);
       Driver<3> driver;
-      ParameterAcceptor::initialize("solid.prm");
+      ParameterAcceptor::initialize("two_body.prm");
       driver.run();
       ParameterAcceptor::clear();
-      if (!root)
-        continue;
-      deallog << "At most " << linearisations
-              << " linearisations about the deformed bodies" << std::endl;
-      std::ifstream table("two_body_two_body_contact.txt");
-      std::string   line;
-      while (std::getline(table, line))
-        if (line[0] != '#')
-          {
-            std::istringstream  row(line);
-            std::vector<double> x(16);
-            for (double &value : x)
-              row >> value;
-            deallog << "indentation " << x[0] << ", contact " << x[2]
-                    << ": travel " << x[1] << ", force " << x[5]
-                    << ", radius " << x[9] << " (Hertz ratio " << x[9] / x[10]
-                    << "), peak " << x[11] << " (Hertz ratio "
-                    << x[11] / x[12] << "), " << x[13] << " cells"
-                    << std::endl;
-          }
     }
+    if (!root)
+      return;
+    deallog << grid << ", at most " << steps
+            << " linearisations about the deformed bodies" << std::endl;
+    std::ifstream table("two_body_two_body_contact.txt");
+    std::string   line;
+    while (std::getline(table, line))
+      if (line[0] != '#')
+        {
+          std::istringstream  row(line);
+          std::vector<double> x(16);
+          for (double &value : x)
+            row >> value;
+          deallog << "indentation " << x[0] << ", contact " << x[2]
+                  << ": travel " << x[1] << ", force "
+                  << std::sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5])
+                  << ", radius " << x[9] << " (Hertz ratio " << x[9] / x[10]
+                  << "), peak " << x[11] << " (Hertz ratio "
+                  << x[11] / x[12] << "), " << x[13] << " cells" << std::endl;
+        }
+  };
+  run("sphere_on_block", 0);
+#ifdef DEBUG
+  run("sphere_on_block", 1);
+#else
+  run("sphere_on_block", 3);
+#endif
   if (root)
-    {
-      for (const std::string file : {"two_body_two_body_pressure.csv",
-                                     "two_body_two_body_body_001.vtu",
-                                     "two_body_two_body_obstacle_001.vtu"})
-        deallog << file << (std::ifstream(file).good() ? " written" : " missing")
-                << std::endl;
-      write_parameters("cavity.prm", "sphere_box_flipped_gap002");
-    }
-  MPI_Barrier(MPI_COMM_WORLD);
-
-  {
-    Driver<3> driver;
-    ParameterAcceptor::initialize("cavity.prm");
-    bool refused = false;
-    try
-      {
-        driver.run();
-      }
-    catch (const ExceptionBase &)
-      {
-        refused = true;
-      }
-    deallog << "The cavity is " << (refused ? "refused" : "accepted")
-            << std::endl;
-  }
+    for (const std::string file : {"two_body_two_body_pressure.csv",
+                                   "two_body_two_body_body_001.vtu",
+                                   "two_body_two_body_obstacle_001.vtu"})
+      deallog << file << (std::ifstream(file).good() ? " written" : " missing")
+              << std::endl;
+  run("sphere_box_flipped_gap002", 0);
 }

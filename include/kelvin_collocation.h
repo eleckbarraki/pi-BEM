@@ -46,6 +46,11 @@ using namespace dealii;
  * cells by subdivided Gauss rules, far ones by low-order Gauss rules, the
  * order chosen by the distance in cell diameters.
  *
+ * With exterior the body is the unbounded medium around the surface, a
+ * cavity: the normals point into the cavity, and as u decays at infinity a
+ * translation is no solution of the identity any more, whose rows of H sum
+ * to one instead of zero. Nothing needs to be held.
+ *
  * Each cell has either its displacement (Dirichlet) or its traction
  * prescribed. The matrix of the unknowns, H on the traction cells and -G on
  * the Dirichlet ones, is factorised once by LU, then any number of loads is
@@ -78,13 +83,21 @@ class KelvinCollocation
 {
 public:
   /// Geometry of the cells from the mapping; the normals are oriented out
-  /// of the closed surface. The triangulation and the mapping must live as
+  /// of the body, the region in the closed surface or, exterior, the rest of
+  /// the space. The triangulation and the mapping must live as
   /// long as the object.
   KelvinCollocation(const Triangulation<2, 3> &triangulation,
                     const Mapping<2, 3>       &mapping,
                     const double               young_modulus,
                     const double               poisson_ratio,
-                    const MPI_Comm             comm = MPI_COMM_WORLD);
+                    const MPI_Comm             comm     = MPI_COMM_WORLD,
+                    const bool                 exterior = false);
+
+  bool
+  is_exterior() const
+  {
+    return exterior;
+  }
 
   unsigned int
   n_cells() const
@@ -228,7 +241,8 @@ private:
   const Mapping<2, 3>       &mapping;
   const MPI_Comm             comm;
   double                     mu, nu;
-  /// Whether the normals of the mapping point inside.
+  const bool                 exterior;
+  /// Whether the normals of the mapping point into the body.
   bool inward = false;
 
   std::vector<Triangulation<2, 3>::active_cell_iterator> cells;

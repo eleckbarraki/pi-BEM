@@ -67,6 +67,9 @@ public:
     unsigned int edge_refinements = 3;
     /// At most so many readings of the field for a point.
     unsigned int steps = 32;
+    /// The field in the region enclosed by the surface, a cavity, and not
+    /// outside of it.
+    bool interior = false;
     /// The multipole method for the flux and the field, or neither.
     bool                       use_fmm = true;
     LaplaceFMM::AdditionalData fmm;

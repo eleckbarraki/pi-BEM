@@ -12,8 +12,6 @@
 //
 // ---------------------------------------------------------------------
 
-// Contact of two elastic spheres (TwoBodyContact, each a KelvinCollocation
-
 // Coulomb friction (FrictionalContact): two equal elastic spheres pressed
 // together, then moved sideways, against Cattaneo and Mindlin.
 //
@@ -26,8 +24,9 @@
 // Back from the largest force Q* to Q it is t(Q*) - 2 t((Q* - Q) / 2)
 // (Mindlin and Deresiewicz), which checks the history; a long way gives full
 // sliding, Q = mu P. The middle of the contact of equal spheres moves by
-// half of the way of A, on A itself back by the other half. The bodies with their matrices and, with fewer cells,
-// by the iterations of the multipole method.
+// half of the way of A, on A itself back by the other half. The bodies by the
+// iterations of the multipole method and, with fewer cells, also with their
+// matrices.
 //
 // The error along the way falls with the cells, 0.099, 0.031, 0.019 of full
 // sliding for the first way with 5, 6 and 7 levels. The traction across it,

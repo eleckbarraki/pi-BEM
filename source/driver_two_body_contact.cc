@@ -110,7 +110,8 @@ namespace
 
 
   // The collocation of a body, held on the cells farther along away from its
-  // middle than cap times half its extent.
+  // middle than cap times half its extent; of the medium around a cavity,
+  // held at infinity alone.
   std::unique_ptr<KelvinCollocation>
   make_kelvin(const Triangulation<2, 3> &tria,
               const Mapping<2, 3>       &mapping,
@@ -119,10 +120,11 @@ namespace
               const Tensor<1, 3>        &away,
               const double               cap,
               const bool                 linear_displacements,
+              const bool                 cavity,
               const MPI_Comm             comm)
   {
     auto kelvin = std::make_unique<KelvinCollocation>(
-      tria, mapping, young_modulus, poisson_ratio, comm);
+      tria, mapping, young_modulus, poisson_ratio, comm, cavity);
     double lower = std::numeric_limits<double>::max(), upper = -lower;
     for (const auto &cell : tria.active_cell_iterators())
       for (const unsigned int v : cell->vertex_indices())
@@ -133,10 +135,11 @@ namespace
         }
     std::vector<bool> held(kelvin->n_cells());
     for (unsigned int i = 0; i < held.size(); ++i)
-      held[i] = away * (kelvin->centre(i) - Point<3>()) -
-                  0.5 * (lower + upper) >
-                cap * 0.5 * (upper - lower);
-    AssertThrow(std::count(held.begin(), held.end(), true) > 0,
+      held[i] = !cavity && away * (kelvin->centre(i) - Point<3>()) -
+                               0.5 * (lower + upper) >
+                             cap * 0.5 * (upper - lower);
+    AssertThrow(cavity ||
+                  std::count(held.begin(), held.end(), true) > 0,
                 ExcMessage("Two-body contact: no cell of a body is held; "
                            "lower its cap height."));
     if (kelvin->n_cells() > largest_dense)
@@ -299,14 +302,10 @@ Driver<dim>::two_body_contact_study()
         computational_domain.translate_body(motion_displacements.back() *
                                             push);
 
-      // KelvinCollocation takes the normals out of the enclosed region, so
-      // that a cavity would become the solid that fills it.
-      AssertThrow(!is_inside(obstacle,
-                             mapping,
-                             body.begin_active()->center()),
-                  ExcMessage("Two-body contact: the obstacle surrounds the "
-                             "body. An elastic obstacle must be a closed "
-                             "solid next to it, not a cavity."));
+      // An obstacle that surrounds the body is a cavity in a medium without
+      // end.
+      const bool cavity =
+        is_inside(obstacle, mapping, body.begin_active()->center());
 
       // The meshes: the body where it may touch, then the obstacle opposite.
       Timer timer;
@@ -326,8 +325,8 @@ Driver<dim>::two_body_contact_study()
       refine_opposite(obstacle, zone);
       const double mesh_time = timer.wall_time();
       pcout << "Two-body contact: the body has " << body.n_active_cells()
-            << " cells, the obstacle " << obstacle.n_active_cells()
-            << std::endl;
+            << " cells, the obstacle" << (cavity ? ", a cavity, " : " ")
+            << obstacle.n_active_cells() << std::endl;
 
       const auto kelvin_A = make_kelvin(body,
                                         mapping,
@@ -336,6 +335,7 @@ Driver<dim>::two_body_contact_study()
                                         -push,
                                         cap_height,
                                         linear_displacements,
+                                        false,
                                         mpi_communicator);
       const auto kelvin_B = make_kelvin(obstacle,
                                         mapping,
@@ -344,6 +344,7 @@ Driver<dim>::two_body_contact_study()
                                         push,
                                         obstacle_cap_height,
                                         linear_displacements,
+                                        cavity,
                                         mpi_communicator);
       const double bodies_time = timer.wall_time() - mesh_time;
 
@@ -551,14 +552,19 @@ Driver<dim>::two_body_contact_study()
               };
               const Tensor<1, 3> &force = solution.resultant;
               if (force.norm() > 0)
-                pcout << "  forces that hold the bodies against that of the "
-                      << "contact, relative errors "
-                      << (reaction(*kelvin_A, of_body) + force).norm() /
-                           force.norm()
-                      << " and "
-                      << (reaction(*kelvin_B, of_obstacle) - force).norm() /
-                           force.norm()
-                      << std::endl;
+                {
+                  pcout << "  forces that hold the bodies against that of the "
+                        << "contact, relative errors "
+                        << (reaction(*kelvin_A, of_body) + force).norm() /
+                             force.norm();
+                  // Nothing holds a cavity.
+                  if (!cavity)
+                    pcout << " and "
+                          << (reaction(*kelvin_B, of_obstacle) - force)
+                                 .norm() /
+                               force.norm();
+                  pcout << std::endl;
+                }
               if (this_mpi_process == 0)
                 {
                   const std::string end =

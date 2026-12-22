@@ -12,8 +12,6 @@
 //
 // ---------------------------------------------------------------------
 
-// Contact of two elastic spheres (TwoBodyContact, each a KelvinCollocation
-
 // Contact right at a sharp edge: a rigid circular punch with a flat face
 // (body B, nearly rigid) against the flat face of an elastic body A.
 //

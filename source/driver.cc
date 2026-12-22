@@ -264,8 +264,9 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "boundary elements on its own mesh (KelvinCollocation), loaded by a "
       "cap of prescribed displacement on the side away from the obstacle; "
       "two-body: the obstacle elastic too (TwoBodyContact), a closed solid "
-      "held on the side away from the body, and the body of any shape. The "
-      "gap comes from the screened field outside of the obstacle, with "
+      "held on the side away from the body or, if it surrounds the body, an "
+      "unbounded medium with that cavity; and the body of any shape. The "
+      "gap comes from the screened field between them, with "
       "BEMProblem/Screened Kappa, without the study of the obstacle "
       "distance; the Indentations start from the last of the Displacements "
       "of the Rigid motion.");

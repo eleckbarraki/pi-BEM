@@ -1,0 +1,11 @@
+
+DEAL::Cavity under pressure
+DEAL::  96 cells, matrices: largest relative error of the displacements 0.002835
+DEAL::  96 cells, multipole: largest relative error of the displacements 0.002835
+DEAL::  384 cells, matrices: largest relative error of the displacements 0.001502
+DEAL::  384 cells, multipole: largest relative error of the displacements 0.001502
+DEAL::Sphere of radius 1 in a cavity of radius 1.500: 504 and 1080 cells
+DEAL::  closest point: largest error of the gap over the indentation 5.376e-08, of the normal 4.370e-08
+DEAL::  closest point, indentation 0.002000: force 0.0001512 (Hertz ratio 1.017), radius 0.07656 (ratio 0.9828), peak pressure 0.01189 (ratio 0.9999), L2 error of the pressure 0.02402, 122 cells
+DEAL::  screened field: largest error of the gap over the indentation 4.274e-06, of the normal 2.777e-07
+DEAL::  screened field, indentation 0.002000: force 0.0001512 (Hertz ratio 1.017), radius 0.07656 (ratio 0.9828), peak pressure 0.01189 (ratio 0.9999), L2 error of the pressure 0.02402, 122 cells

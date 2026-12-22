@@ -57,6 +57,9 @@ using namespace dealii;
  * points of the mesh of B instead, exact but a search: a reference for the
  * field. The transfer between the two meshes is geometrical in both cases.
  *
+ * B may be the medium around a cavity that holds A (KelvinCollocation,
+ * exterior): the field is then that inside the cavity.
+ *
  * With a body whose KelvinCollocation uses the multipole method, or with
  * AdditionalData::iterative, C = C_A + C_B is not formed: a product with
  * the pressures is a solution of each body. C_0 is the compliance of two

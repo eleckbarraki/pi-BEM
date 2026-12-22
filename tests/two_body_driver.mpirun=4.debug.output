@@ -1,11 +1,13 @@
 
-DEAL::At most 0 linearisations about the deformed bodies
+DEAL::sphere_on_block, at most 0 linearisations about the deformed bodies
 DEAL::indentation 0.00200, contact 0.00: travel 0.0220, force 5.62e-05, radius 0.0658 (Hertz ratio 1.77), peak 0.00528 (Hertz ratio 0.271), 2.00 cells
 DEAL::indentation 0.00400, contact 0.00: travel 0.0240, force 0.000312, radius 0.0953 (Hertz ratio 1.45), peak 0.0172 (Hertz ratio 0.498), 4.00 cells
-DEAL::At most 1 linearisations about the deformed bodies
+DEAL::sphere_on_block, at most 1 linearisations about the deformed bodies
 DEAL::indentation 0.00200, contact 0.00: travel 0.0220, force 5.49e-05, radius 0.0658 (Hertz ratio 1.79), peak 0.00512 (Hertz ratio 0.265), 2.00 cells
 DEAL::indentation 0.00400, contact 0.00: travel 0.0240, force 0.000308, radius 0.0953 (Hertz ratio 1.46), peak 0.0168 (Hertz ratio 0.489), 4.00 cells
 DEAL::two_body_two_body_pressure.csv written
 DEAL::two_body_two_body_body_001.vtu written
 DEAL::two_body_two_body_obstacle_001.vtu written
-DEAL::The cavity is refused
+DEAL::sphere_box_flipped_gap002, at most 0 linearisations about the deformed bodies
+DEAL::indentation 0.00200, contact 0.00: travel 0.0220, force 5.62e-05, radius 0.0658 (Hertz ratio 1.77), peak 0.00529 (Hertz ratio 0.272), 2.00 cells
+DEAL::indentation 0.00400, contact 0.00: travel 0.0240, force 0.000311, radius 0.0953 (Hertz ratio 1.45), peak 0.0173 (Hertz ratio 0.501), 4.00 cells

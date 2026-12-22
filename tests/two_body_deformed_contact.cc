@@ -12,8 +12,6 @@
 //
 // ---------------------------------------------------------------------
 
-// Contact of two elastic spheres (TwoBodyContact, each a KelvinCollocation
-
 // Contact with the gap of the deformed bodies (DeformedSurface,
 // DeformedContact).
 //

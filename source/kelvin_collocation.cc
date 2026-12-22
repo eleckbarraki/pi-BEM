@@ -52,12 +52,14 @@ KelvinCollocation::KelvinCollocation(const Triangulation<2, 3> &triangulation,
                                      const Mapping<2, 3>       &mapping,
                                      const double               young_modulus,
                                      const double               poisson_ratio,
-                                     const MPI_Comm             comm)
+                                     const MPI_Comm             comm,
+                                     const bool                 exterior)
   : triangulation(triangulation)
   , mapping(mapping)
   , comm(comm)
   , mu(young_modulus / (2 * (1 + poisson_ratio)))
   , nu(poisson_ratio)
+  , exterior(exterior)
 {
   AssertThrow(young_modulus > 0 && poisson_ratio > -1 && poisson_ratio < 0.5,
               ExcMessage("Kelvin's solution needs E > 0, -1 < nu < 1/2."));
@@ -94,7 +96,8 @@ KelvinCollocation::KelvinCollocation(const Triangulation<2, 3> &triangulation,
       areas.push_back(area);
     }
 
-  // Normals out of the enclosed region: int n . (x - x0) = 3 |Omega| > 0.
+  // Normals out of the enclosed region: int n . (x - x0) = 3 |Omega| > 0;
+  // into it for the medium around.
   Point<3> centroid;
   double   total = 0;
   for (unsigned int i = 0; i < centres.size(); ++i)
@@ -106,7 +109,7 @@ KelvinCollocation::KelvinCollocation(const Triangulation<2, 3> &triangulation,
   double flux = 0;
   for (unsigned int i = 0; i < centres.size(); ++i)
     flux += areas[i] * (normals[i] * (centres[i] - centroid));
-  inward = flux < 0;
+  inward = (flux < 0) != exterior;
   if (inward)
     {
       for (auto &n : normals)
@@ -367,7 +370,7 @@ KelvinCollocation::assemble(const bool linear_displacements)
                   add(H, j, c, -1.);
                 }
           }
-        // A rigid translation: the rows of H sum to zero.
+        // A rigid translation: the rows of H sum to zero, or to one.
         for (unsigned int a = 0; a < 3; ++a)
           for (unsigned int b = 0; b < 3; ++b)
             {
@@ -375,7 +378,7 @@ KelvinCollocation::assemble(const bool linear_displacements)
               for (unsigned int j = 0; j < N; ++j)
                 if (j != i)
                   sum += H(3 * row + a, 3 * j + b);
-              H(3 * row + a, 3 * i + b) = -sum;
+              H(3 * row + a, 3 * i + b) = (exterior && a == b ? 1. : 0.) - sum;
             }
       }
   };
@@ -400,7 +403,9 @@ KelvinCollocation::factorize(const std::vector<bool> &dirichlet_cells)
       build_preconditioner();
       return;
     }
-  AssertThrow(H.n() == 3 * N, ExcMessage("Assemble before factorising."));
+  // With more processes than groups of cells some have no rows.
+  AssertThrow(my_rows.empty() || H.n() == 3 * N,
+              ExcMessage("Assemble before factorising."));
   // The rows of the unknowns, gathered on process 0, one cell at a time.
   const unsigned int  rank  = Utilities::MPI::this_mpi_process(comm),
                      ranks = Utilities::MPI::n_mpi_processes(comm);
@@ -851,7 +856,7 @@ KelvinCollocation::assemble_multipole(const bool           linear_displacements,
         }
     }
 
-  // A rigid translation: the rows of H sum to zero.
+  // A rigid translation: the rows of H sum to zero, or to one.
   diagonal_H.assign(N, Tensor<2, 3>());
   std::vector<Tensor<2, 3>> sums(N);
   for (unsigned int b = 0; b < 3; ++b)
@@ -862,7 +867,7 @@ KelvinCollocation::assemble_multipole(const bool           linear_displacements,
                               std::vector<Tensor<1, 3>>(N));
       for (unsigned int i = 0; i < N; ++i)
         for (unsigned int a = 0; a < 3; ++a)
-          sums[i][a][b] = r[i][a];
+          sums[i][a][b] = r[i][a] + (exterior && a == b ? 1. : 0.);
     }
   diagonal_H = sums;
 }
