@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <limits>
 #include <numeric>
+#include <set>
 
 #include "../include/driver.h"
 #include "../include/kelvin_collocation.h"
@@ -346,53 +347,49 @@ Driver<dim>::two_body_contact_study()
                                         mpi_communicator);
       const double bodies_time = timer.wall_time() - mesh_time;
 
-      const TwoBodyContact contact({body, mapping, *kelvin_A},
-                                   {obstacle, mapping, *kelvin_B},
-                                   kappa,
-                                   estimate + 1.2 * largest,
-                                   TwoBodyContact::AdditionalData());
-      const auto          &candidates = contact.candidates();
-      const unsigned int   n          = candidates.size();
-      const double         modulus =
+      DeformedContact deformed({body, mapping, *kelvin_A},
+                               {obstacle, mapping, *kelvin_B},
+                               kappa,
+                               estimate + 1.2 * largest,
+                               TwoBodyContact::AdditionalData());
+      // The linearisation about the undeformed bodies; the first update of
+      // deformed replaces it.
+      const std::vector<unsigned int> candidates =
+        deformed.linearised().candidates();
+      const std::vector<Tensor<1, 3>> normals =
+        deformed.linearised().normals();
+      const std::vector<double> gaps = deformed.linearised().gaps();
+      const unsigned int        n    = candidates.size();
+      const double              modulus =
         1. / ((1 - poisson_ratio * poisson_ratio) / young_modulus +
               (1 - obstacle_poisson_ratio * obstacle_poisson_ratio) /
                 obstacle_young_modulus);
 
       // The point of the first contact: the smallest gap on a grid of the
       // cells around the candidate with the smallest one at its centre.
-      std::vector<Point<3>> centres;
-      std::vector<double>   diameters;
-      for (const unsigned int i : candidates)
-        centres.push_back(kelvin_A->centre(i));
+      std::vector<double> diameters;
+      for (const auto &cell : body.active_cell_iterators())
+        diameters.push_back(cell->diameter());
       const unsigned int closest =
-        std::min_element(contact.gaps().begin(), contact.gaps().end()) -
-        contact.gaps().begin();
+        candidates[std::min_element(gaps.begin(), gaps.end()) - gaps.begin()];
       std::vector<Point<3>> grid;
       {
-        std::vector<int> candidate_of(kelvin_A->n_cells(), -1);
-        for (unsigned int k = 0; k < n; ++k)
-          candidate_of[candidates[k]] = k;
-        diameters.resize(n);
+        const std::set<unsigned int> candidate(candidates.begin(),
+                                               candidates.end());
+        const unsigned int           m = 16;
         for (const auto &cell : body.active_cell_iterators())
           {
-            const int k = candidate_of[cell->active_cell_index()];
-            if (k < 0)
-              continue;
-            diameters[k] = cell->diameter();
-          }
-        const unsigned int m = 16;
-        for (const auto &cell : body.active_cell_iterators())
-          {
-            const int k = candidate_of[cell->active_cell_index()];
-            if (k >= 0 && centres[k].distance(centres[closest]) <
-                            0.8 * (diameters[k] + diameters[closest]))
+            const unsigned int i = cell->active_cell_index();
+            if (candidate.count(i) > 0 &&
+                kelvin_A->centre(i).distance(kelvin_A->centre(closest)) <
+                  0.8 * (diameters[i] + diameters[closest]))
               for (unsigned int a = 0; a <= m; ++a)
                 for (unsigned int b = 0; b <= m; ++b)
                   grid.push_back(mapping.transform_unit_to_real_cell(
                     cell, Point<2>(double(a) / m, double(b) / m)));
           }
       }
-      const auto   on_grid = contact.field()->evaluate(grid);
+      const auto   on_grid = deformed.linearised().field()->evaluate(grid);
       const auto   first   = *std::min_element(on_grid.begin(),
                                            on_grid.end(),
                                            [](const auto &a, const auto &b) {
@@ -413,10 +410,10 @@ Driver<dim>::two_body_contact_study()
       pcout << "Two-body contact: " << held(*kelvin_A) << " and "
             << held(*kelvin_B) << " cells held, " << n
             << " cells of the body that may touch and "
-            << contact.opposite_cells().size()
+            << deformed.linearised().opposite_cells().size()
             << " opposite to them, largest ratio of their sizes "
-            << contact.largest_cell_ratio() << "; screened field with kappa "
-            << kappa << " on " << contact.field()->n_cells()
+            << deformed.linearised().largest_cell_ratio() << "; screened field with kappa "
+            << kappa << " on " << deformed.linearised().field()->n_cells()
             << " cells, smallest gap " << first.distance << " at "
             << first.foot << std::endl;
       if (young_modulus / (1 - poisson_ratio * poisson_ratio) >
@@ -442,27 +439,54 @@ Driver<dim>::two_body_contact_study()
                    "body on a flat or spherical obstacle, else nan\n"
                 << "# indentation travel contact force_x force_y force_z "
                    "centre_x centre_y centre_z contact_radius hertz_radius "
-                   "peak_pressure hertz_peak active_cells iterations\n"
+                   "peak_pressure hertz_peak active_cells iterations "
+                   "linearisations last_change\n"
                 << std::setprecision(10);
         }
 
+      // By cell of the body, for each indentation.
       std::vector<std::vector<double>> pressures;
       for (unsigned int state = 0; state < contact_indentations.size();
            ++state)
         {
           const double indentation = contact_indentations[state];
           const double travel      = (first.distance + indentation) / rate;
-          const auto   solution    = contact.solve(travel * push);
-          pressures.push_back(solution.pressure);
+          std::vector<double> changes;
+          const auto          solution = deformed.solve(travel * push,
+                                               linearisation_iterations,
+                                               linearisation_tolerance,
+                                               &changes);
+          const TwoBodyContact &contact = deformed.linearised();
+          const auto           &cells   = contact.candidates();
+          std::vector<Point<3>> centres;
+          std::vector<double>   sizes;
+          pressures.emplace_back(kelvin_A->n_cells(), 0.);
+          for (unsigned int k = 0; k < cells.size(); ++k)
+            {
+              centres.push_back(kelvin_A->centre(cells[k]));
+              sizes.push_back(diameters[cells[k]]);
+              pressures.back()[cells[k]] = solution.pressure[k];
+            }
           unsigned int n_contacts = 0;
           const auto   contact_of = separate_contacts(centres,
-                                                    diameters,
+                                                    sizes,
                                                     solution.pressure,
                                                     n_contacts);
           pcout << "Two-body contact: indentation " << indentation
                 << ", force " << solution.resultant << ", " << n_contacts
                 << " contact(s), " << solution.iterations << " iterations"
                 << std::endl;
+          if (!changes.empty())
+            {
+              pcout << "  about the deformed bodies, relative changes of the "
+                    << "pressures";
+              for (const double change : changes)
+                pcout << ' ' << change;
+              pcout << std::endl;
+              if (changes.back() >= linearisation_tolerance)
+                pcout << "Two-body contact: WARNING, the tolerance of the "
+                      << "linearisation is not reached" << std::endl;
+            }
           if (indentation > 0 && solution.active_cells < 12 * n_contacts + 1)
             pcout << "Two-body contact: WARNING, only "
                   << solution.active_cells << " cells in contact, too few "
@@ -474,7 +498,7 @@ Driver<dim>::two_body_contact_study()
               Tensor<1, 3> centre;
               double       load = 0, area = 0, peak = 0;
               unsigned int active = 0;
-              for (unsigned int k = 0; k < n; ++k)
+              for (unsigned int k = 0; k < cells.size(); ++k)
                 if (contact_of[k] == c)
                   {
                     const double p = solution.pressure[k] * contact.areas()[k];
@@ -507,7 +531,9 @@ Driver<dim>::two_body_contact_study()
                 table << indentation << ' ' << travel << ' ' << c << ' '
                       << force << ' ' << centre << ' ' << a << ' ' << a_hertz
                       << ' ' << peak << ' ' << p_hertz << ' ' << active << ' '
-                      << solution.iterations << std::endl;
+                      << solution.iterations << ' ' << changes.size() << ' '
+                      << (changes.empty() ? nan : changes.back())
+                      << std::endl;
             }
 
           if (write_contact_fields)
@@ -556,15 +582,28 @@ Driver<dim>::two_body_contact_study()
           for (const double indentation : contact_indentations)
             csv << ",pressure_" << indentation;
           csv << '\n' << std::setprecision(10);
+          // Any other cell that touches once the bodies are deformed has
+          // no undeformed gap.
+          std::vector<int> row(kelvin_A->n_cells(), -1);
           for (unsigned int k = 0; k < n; ++k)
+            row[candidates[k]] = k;
+          for (unsigned int i = 0; i < kelvin_A->n_cells(); ++i)
             {
+              const int k = row[i];
+              if (k < 0 && std::none_of(pressures.begin(),
+                                        pressures.end(),
+                                        [i](const std::vector<double> &p) {
+                                          return p[i] > 0;
+                                        }))
+                continue;
+              const double nan = std::numeric_limits<double>::quiet_NaN();
               for (unsigned int d = 0; d < 3; ++d)
-                csv << centres[k][d] << ',';
+                csv << kelvin_A->centre(i)[d] << ',';
               for (unsigned int d = 0; d < 3; ++d)
-                csv << contact.normals()[k][d] << ',';
-              csv << contact.areas()[k] << ',' << contact.gaps()[k];
+                csv << (k < 0 ? nan : normals[k][d]) << ',';
+              csv << kelvin_A->area(i) << ',' << (k < 0 ? nan : gaps[k]);
               for (const auto &pressure : pressures)
-                csv << ',' << pressure[k];
+                csv << ',' << pressure[i];
               csv << '\n';
             }
         }

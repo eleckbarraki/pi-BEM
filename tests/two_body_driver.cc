@@ -1,8 +1,9 @@
 // The contact of two elastic bodies from a parameter file (Driver, Elastic
 // model = two-body): a sphere on a block, against Hertz at the computed
 // force, on grids/sphere_on_block. The block has to be refined by the driver
-// as finely as the sphere, and the files have to be there. Then the sphere in
-// a box, a cavity and not a solid, which the driver must refuse.
+// as finely as the sphere, and the files have to be there. The same with the
+// gap of the deformed bodies. Then the sphere in a box, a cavity and not a
+// solid, which the driver must refuse.
 
 #include <fstream>
 #include <sstream>
@@ -13,7 +14,9 @@
 namespace
 {
   void
-  write_parameters(const std::string &file, const std::string &grid)
+  write_parameters(const std::string &file,
+                   const std::string &grid,
+                   const unsigned int linearisations = 0)
   {
 #ifdef DEBUG
     // For the assertions; the contact is one or two cells wide.
@@ -53,7 +56,10 @@ namespace
          "    set Obstacle cap height = 0.99\n"
          "    set Write fields = true\n"
          "    set Contact refinement levels = "
-      << levels << "\n  end\nend\n";
+      << levels
+      << "\n    set Linearisation tolerance = 1e-4\n"
+         "    set Linearisation iterations = "
+      << linearisations << "\n  end\nend\n";
   }
 } // namespace
 
@@ -67,24 +73,31 @@ main(int argc, char **argv)
     initlog();
   deallog << std::setprecision(3);
 
-  if (root)
-    write_parameters("solid.prm", "sphere_on_block");
-  MPI_Barrier(MPI_COMM_WORLD);
-  {
-    Driver<3> driver;
-    ParameterAcceptor::initialize("solid.prm");
-    driver.run();
-    ParameterAcceptor::clear();
-  }
-  if (root)
+#ifdef DEBUG
+  const std::vector<unsigned int> studies = {0, 1};
+#else
+  const std::vector<unsigned int> studies = {0, 3};
+#endif
+  for (const unsigned int linearisations : studies)
     {
+      if (root)
+        write_parameters("solid.prm", "sphere_on_block", linearisations);
+      MPI_Barrier(MPI_COMM_WORLD);
+      Driver<3> driver;
+      ParameterAcceptor::initialize("solid.prm");
+      driver.run();
+      ParameterAcceptor::clear();
+      if (!root)
+        continue;
+      deallog << "At most " << linearisations
+              << " linearisations about the deformed bodies" << std::endl;
       std::ifstream table("two_body_two_body_contact.txt");
       std::string   line;
       while (std::getline(table, line))
         if (line[0] != '#')
           {
             std::istringstream  row(line);
-            std::vector<double> x(15);
+            std::vector<double> x(16);
             for (double &value : x)
               row >> value;
             deallog << "indentation " << x[0] << ", contact " << x[2]
@@ -94,6 +107,9 @@ main(int argc, char **argv)
                     << x[11] / x[12] << "), " << x[13] << " cells"
                     << std::endl;
           }
+    }
+  if (root)
+    {
       for (const std::string file : {"two_body_two_body_pressure.csv",
                                      "two_body_two_body_body_001.vtu",
                                      "two_body_two_body_obstacle_001.vtu"})

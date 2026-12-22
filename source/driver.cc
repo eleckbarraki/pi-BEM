@@ -334,13 +334,18 @@ Driver<dim>::declare_parameters(ParameterHandler &prm)
       "candidate cells by the computed displacement, evaluate the gap and "
       "its normal there, solve the linearised contact again "
       "(<Output file name>_kelvin_iterations.txt). Zero: one step only. "
-      "Needs one process.");
+      "Needs one process. two-body: linearise the contact at most this many "
+      "times about the deformed bodies, the screened field, the gap and the "
+      "normals recomputed around them (DeformedContact); on any number of "
+      "processes.");
     prm.declare_entry("Linearisation tolerance",
                       "1e-10",
                       Patterns::Double(0),
                       "kelvin: the iteration stops when the largest change of "
                       "a candidate displacement is below this fraction of "
-                      "the largest indentation.");
+                      "the largest indentation. two-body: when the relative "
+                      "change of the pressures in the L2 norm is below this; "
+                      "each step gains about a digit.");
     prm.declare_entry(
       "Linearisation extrapolation",
       "selective",
