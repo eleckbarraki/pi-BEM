@@ -14,8 +14,9 @@
 //   the gap and the normal after the Newton steps,
 //   the gap and the normal of the closest point,
 //
-// and the times of the flux, of the evaluation and of the closest points,
-// for the points of all sets together.
+// the times of the flux, of the evaluation and of the closest points, for
+// the points of all sets together, and the errors of the gap and of the
+// normal that nine points of ten do not exceed.
 //
 //   mpirun -np <n> screened_distance <study: kappa, mesh, edge or steps>
 
@@ -32,6 +33,7 @@
 #include <deal.II/grid/manifold_lib.h>
 #include <deal.II/grid/tria.h>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <string>
@@ -190,13 +192,14 @@ namespace
             const double s         = set.distances[j];
             double       raw_error = 0, gap = 0, normal = 0, gap_closest = 0,
                    normal_closest = 0;
+            std::vector<double> gap_errors, normal_errors;
             for (unsigned int k = j; k < set.points.size(); k += 5)
               {
                 const unsigned int i = first + k;
                 raw_error = std::max(raw_error, std::abs(raw[i].distance - s));
-                gap       = std::max(gap, std::abs(gaps[i].distance - s));
-                normal =
-                  std::max(normal, (gaps[i].normal - set.normals[k]).norm());
+                gap_errors.push_back(std::abs(gaps[i].distance - s));
+                normal_errors.push_back(
+                  (gaps[i].normal - set.normals[k]).norm());
                 gap_closest =
                   std::max(gap_closest, std::abs(closest[4 * i] - s));
                 normal_closest =
@@ -207,6 +210,11 @@ namespace
                             set.normals[k])
                              .norm());
               }
+            std::sort(gap_errors.begin(), gap_errors.end());
+            std::sort(normal_errors.begin(), normal_errors.end());
+            const unsigned int most = (9 * gap_errors.size() - 1) / 10;
+            gap                     = gap_errors.back();
+            normal                  = normal_errors.back();
             if (rank == 0)
               std::cout << study << ',' << set.name << ',' << s << ','
                         << tria.n_active_cells() << ',' << field.n_cells()
@@ -217,7 +225,9 @@ namespace
                         << normal << ',' << gap_closest << ','
                         << normal_closest << ',' << field.flux_iterations()
                         << ',' << flux_time << ',' << time << ','
-                        << closest_time << ',' << n << std::endl;
+                        << closest_time << ',' << n << ','
+                        << gap_errors[most] << ',' << normal_errors[most]
+                        << std::endl;
           }
         first += set.points.size();
       }
@@ -234,7 +244,7 @@ main(int argc, char **argv)
     std::cout << "study,points,distance,cells,field_cells,cell_size,kappa,"
                  "edge_levels,steps,distance_error,gap_error,normal_error,closest_gap_"
                  "error,closest_normal_error,iterations,flux_time,gap_time,"
-                 "closest_time,n_points"
+                 "closest_time,n_points,most_gap_error,most_normal_error"
               << std::endl;
   if (study == "kappa")
     for (const std::string body : {"sphere", "torus", "block"})
