@@ -169,8 +169,9 @@ public:
 
   struct MultipoleData
   {
-    /// Of the expansions of LaplaceFMM.
-    unsigned int order               = 10;
+    /// Of the expansions of LaplaceFMM. With 10 their truncation changes the
+    /// peak pressure of a sphere on a block by 5e-4, with 13 by some 1e-5.
+    unsigned int order               = 13;
     double       theta               = 0.5;
     unsigned int max_points_per_leaf = 100;
     /// Reduction of the residual by the iterations.

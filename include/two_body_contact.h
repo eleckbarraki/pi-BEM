@@ -128,7 +128,7 @@ public:
     bool iterative = false;
     /// Of the iterations, the part of the pressures whose displacements are
     /// not computed yet, relative; the truncation of the expansions of
-    /// KelvinCollocation changes them by some 1e-4.
+    /// KelvinCollocation changes them by some 1e-5.
     double tolerance = 1e-5;
     /// Pressures that vary within the cells, not for those that are
     /// singular at the edge of the contact: A and B smooth there.
